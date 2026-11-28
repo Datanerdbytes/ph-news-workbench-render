@@ -15,6 +15,9 @@ export type TextModel = {
 // Facebook posts. The free list rotates often — if an id starts returning
 // 404/429-only errors, swap it for another ":free" entry from
 // openrouter.ai/models (input+output price 0).
+// The last entry answers the whole chain's retries, so it must be a
+// non-reasoning model: a reasoning-mandatory endpoint can burn its output
+// budget on a hidden trace and end the walk with nothing left to try.
 export const TEXT_MODELS: TextModel[] = [
   {
     id: "google/gemma-4-26b-a4b-it:free",
@@ -27,15 +30,20 @@ export const TEXT_MODELS: TextModel[] = [
     detail: "Dense 31B model; a solid all-round default",
   },
   {
-    id: "inclusionai/ling-3.2-flash:free",
-    label: "Ling 3.2 Flash",
-    detail: "Hybrid reasoning model with a 1M-token context window",
+    id: "nvidia/nemotron-3.5-lightning:free",
+    label: "Nemotron 3.5 Lightning",
+    detail: "Fast NVIDIA model with a 1M-token context window",
   },
   {
     id: "baidu/ernie-5.5-flash-preview:free",
     label: "ERNIE 5.5 Flash",
     detail: "280B MoE in preview; 1M-token context window",
     reasoning: "mandatory",
+  },
+  {
+    id: "particle-ai/particle-1:free",
+    label: "Particle 1",
+    detail: "General-purpose model with a 1M-token context window",
   },
 ];
 
