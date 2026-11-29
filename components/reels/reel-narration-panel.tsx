@@ -10,6 +10,7 @@ export function ReelNarrationPanel({
   caption,
   narration,
   mediaKind = "video",
+  originalAudioMuted = false,
   showWaveform = true,
   onShowWaveformChange = () => {},
   disabled,
@@ -17,6 +18,7 @@ export function ReelNarrationPanel({
   caption: string;
   narration: TtsNarrationController;
   mediaKind?: "video" | "photos";
+  originalAudioMuted?: boolean;
   showWaveform?: boolean;
   onShowWaveformChange?: (show: boolean) => void;
   disabled: boolean;
@@ -40,7 +42,7 @@ export function ReelNarrationPanel({
       onSpeedChange={narration.setSpeed}
       originalVolume={narration.originalVolume}
       onOriginalVolumeChange={narration.setOriginalVolume}
-      showOriginalVolume={mediaKind === "video"}
+      showOriginalVolume={mediaKind === "video" && !originalAudioMuted}
       audio={narration.audio}
       generating={narration.generating}
       error={narration.error || narration.validationError}

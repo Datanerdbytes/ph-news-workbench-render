@@ -527,6 +527,23 @@ describe("bakeReelAnimation", () => {
     expect(recorder.start).toHaveBeenCalledWith(250);
   });
 
+  it("records a muted reel without animation attachments", async () => {
+    installBrowserStubs((element) => {
+      setTimeout(() => element.onended?.(new Event("ended")), 0);
+      return Promise.resolve();
+    });
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      originalAudioVolume: 0,
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(recorder.start).toHaveBeenCalledWith(250);
+  });
+
   it("rejects an unknown ambient effect before recording", async () => {
     installBrowserStubs(() => Promise.resolve());
     await expect(

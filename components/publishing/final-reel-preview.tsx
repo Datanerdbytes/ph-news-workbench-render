@@ -61,6 +61,7 @@ export function FinalReelPreview({
   narrationDuration = 0,
   originalAudioVolume = 1,
   narrationState = 'off',
+  muteOriginalAudio = false,
   photoSources = null,
   photoPresetId = 'straight',
   photoLoop = false,
@@ -80,6 +81,7 @@ export function FinalReelPreview({
   narrationDuration?: number;
   originalAudioVolume?: number;
   narrationState?: 'off' | 'generating' | 'ready' | 'stale' | 'error';
+  muteOriginalAudio?: boolean;
   photoSources?: string[] | null;
   photoPresetId?: string;
   photoLoop?: boolean;
@@ -295,8 +297,8 @@ export function FinalReelPreview({
     const requested = Number.isFinite(originalAudioVolume)
       ? Math.max(0, Math.min(1, originalAudioVolume))
       : 1;
-    video.volume = hasNarration ? requested : 1;
-  }, [hasNarration, originalAudioVolume, videoUrl]);
+    video.volume = muteOriginalAudio ? 0 : hasNarration ? requested : 1;
+  }, [hasNarration, originalAudioVolume, videoUrl, muteOriginalAudio]);
 
   useEffect(() => {
     const video = videoRef.current;

@@ -120,6 +120,7 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
   } = options;
   const hasNarration = Boolean(narration);
   const hasEffect = Boolean(getReelEffect(effectId));
+  const mutesOriginalAudio = originalAudioVolume === 0;
   if (effectId && !hasEffect) {
     throw new Error('Unknown reel effect.');
   }
@@ -134,13 +135,13 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
       preset.slots.includes(attachment.slot)
     );
   });
-  if (!usable && !hasNarration && !hasEffect) {
+  if (!usable && !hasNarration && !hasEffect && !mutesOriginalAudio) {
     throw new Error('Unknown animation preset.');
   }
   const mimeType = pickMimeType();
   if (!mimeType || typeof HTMLCanvasElement === 'undefined') {
     throw new Error(
-      hasNarration || hasEffect
+      hasNarration || hasEffect || mutesOriginalAudio
         ? 'This browser cannot record the reel.'
         : 'This browser cannot record the animation.',
     );

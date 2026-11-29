@@ -105,6 +105,32 @@ describe("FinalReelPreview narration", () => {
     );
   });
 
+  it("mutes source audio immediately without muting narration", () => {
+    const { rerender } = render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        originalAudioVolume={0.25}
+        narrationState="ready"
+        muteOriginalAudio
+      />,
+    );
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    expect(video.volume).toBe(0);
+    expect(screen.getByLabelText("Narration preview audio")).toBeInTheDocument();
+
+    rerender(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        originalAudioVolume={0.25}
+        narrationState="ready"
+        muteOriginalAudio={false}
+      />,
+    );
+    expect(video.volume).toBe(0.25);
+  });
+
   it("keeps stale narration out of the preview and restores source volume", () => {
     const { rerender } = render(
       <FinalReelPreview

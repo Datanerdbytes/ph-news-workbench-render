@@ -15,6 +15,7 @@ vi.mock("@/lib/blob-cleanup", () => ({
 vi.mock("@/lib/reels/browser-normalize", () => ({
   normalizeVideo: vi.fn(),
   finalizeBakedVideo: vi.fn(),
+  stripAudioInBrowser: vi.fn(),
 }));
 vi.mock("@/lib/reels/bake", () => ({
   bakeReelAnimation: vi.fn(),
@@ -166,6 +167,7 @@ import { prepareReelPhoto, revokeReelPhoto } from "@/lib/reels/photos";
 import {
   finalizeBakedVideo,
   normalizeVideo,
+  stripAudioInBrowser,
 } from "@/lib/reels/browser-normalize";
 import { toast } from "sonner";
 import ReelsPage from "./page";
@@ -175,6 +177,7 @@ const deleteStagedBlobMock = deleteStagedBlob as unknown as Mock;
 const bakeMock = bakeReelAnimation as unknown as Mock;
 const finalizeMock = finalizeBakedVideo as unknown as Mock;
 const normalizeMock = normalizeVideo as unknown as Mock;
+const stripAudioMock = stripAudioInBrowser as unknown as Mock;
 const photoBakeMock = bakeReelPhotoSlideshow as unknown as Mock;
 const preparePhotoMock = prepareReelPhoto as unknown as Mock;
 const revokePhotoMock = revokeReelPhoto as unknown as Mock;
@@ -186,10 +189,11 @@ async function flush() {
 
 function stageVideo() {
   const file = new File(["bytes"], "clip.mp4", { type: "video/mp4" });
-  Object.defineProperty(file, "size", { value: 1024 });
+  Object.defineProperty(file, "size", { value: 1024, configurable: true });
   normalizeMock.mockResolvedValue({ file, normalized: false, error: undefined });
   const input = document.querySelector<HTMLInputElement>("#reel-video")!;
   fireEvent.change(input, { target: { files: [file] } });
+  return file;
 }
 
 async function stagePhotos(count = 2) {
@@ -298,6 +302,9 @@ beforeEach(() => {
   stageUploadMock.mockResolvedValue({
     url: "https://bucket.public.blob.vercel-storage.com/reels/clip.mp4",
   });
+  stripAudioMock.mockResolvedValue(
+    new File(["muted"], "muted.mp4", { type: "video/mp4" }),
+  );
   preparePhotoMock.mockImplementation(async (file: File) => ({
     id: file.name,
     file,
@@ -1061,6 +1068,111 @@ describe("ReelsPage composer", () => {
       expect(toast.error).toHaveBeenCalledWith(
         "Reel upload failed",
         expect.objectContaining({ description: "Effect rendering failed." }),
+      ),
+    );
+    expect(stageUploadMock).not.toHaveBeenCalled();
+    expect(reelPost()).toBeUndefined();
+    expect(screen.getByRole("button", { name: /Publish reel/ })).toBeEnabled();
+  });
+
+  it("strips audio from a raw muted video before staging", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute original audio" }));
+    const muted = new File(["muted"], "muted.mp4", { type: "video/mp4" });
+    stripAudioMock.mockResolvedValue(muted);
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(stripAudioMock).toHaveBeenCalledWith(
+      expect.any(File),
+      "clip.mp4",
+      expect.any(Function),
+    );
+    expect(bakeMock).not.toHaveBeenCalled();
+    expect(stageUploadMock.mock.calls[0][1]).toBe(muted);
+  });
+
+  it("mutes original audio in an animation bake", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Attach animation" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Mute original audio" }));
+    mockNarratedBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ originalAudioVolume: 0 }),
+    );
+    expect(stripAudioMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps narration audible while muting original audio", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    await enableNarration();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute original audio" }));
+    mockNarratedBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.any(Blob),
+        originalAudioVolume: 0,
+      }),
+    );
+  });
+
+  it("rejects raw browser muting above the safe size limit", async () => {
+    render(<ReelsPage />);
+    await flush();
+    const file = stageVideo();
+    Object.defineProperty(file, "size", {
+      value: 256 * 1024 * 1024 + 1,
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute original audio" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Reel upload failed",
+        expect.objectContaining({
+          description: expect.stringContaining("up to 256 MB"),
+        }),
+      ),
+    );
+    expect(stripAudioMock).not.toHaveBeenCalled();
+    expect(stageUploadMock).not.toHaveBeenCalled();
+    expect(reelPost()).toBeUndefined();
+  });
+
+  it("fails closed when raw audio stripping fails", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute original audio" }));
+    stripAudioMock.mockRejectedValue(new Error("Audio stripping failed."));
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Reel upload failed",
+        expect.objectContaining({ description: "Audio stripping failed." }),
       ),
     );
     expect(stageUploadMock).not.toHaveBeenCalled();

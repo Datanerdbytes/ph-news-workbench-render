@@ -119,6 +119,20 @@ describe("ReelNarrationPanel", () => {
     expect(narration.cancel).toHaveBeenCalledTimes(1);
   });
 
+  it("hides the original-volume slider when source audio is muted", () => {
+    render(
+      <ReelNarrationPanel
+        caption=""
+        narration={controller()}
+        originalAudioMuted
+        disabled={false}
+      />,
+    );
+    expect(
+      screen.queryByRole("slider", { name: /Original video volume/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("uses photo-specific copy, hides source volume, and exposes waveform controls", () => {
     const onShowWaveformChange = vi.fn();
     render(

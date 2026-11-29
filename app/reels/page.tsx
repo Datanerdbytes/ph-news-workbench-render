@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Images, Video } from 'lucide-react';
+import { Images, Video, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { stageUpload } from '@/lib/stage-client';
 import { deleteStagedBlob } from '@/lib/blob-cleanup';
@@ -37,11 +37,13 @@ import { bakeReelPhotoSlideshow } from '@/lib/reels/photo-slideshow';
 import {
   finalizeBakedVideo,
   normalizeVideo,
+  stripAudioInBrowser,
 } from '@/lib/reels/browser-normalize';
 import { parseVideoParam } from '@/lib/reels/import-download';
 import { openDownloadedVideoForReel } from '@/lib/reels/download-handoff';
 import {
   DEFAULT_REEL_PHOTO_SECONDS,
+  MAX_BROWSER_AUDIO_STRIP_BYTES,
   MAX_REEL_BYTES,
   MAX_REEL_PHOTOS,
   MIN_REEL_SECONDS,
@@ -95,6 +97,7 @@ export default function ReelsPage() {
   );
   const [loopPhotos, setLoopPhotos] = useState(false);
   const [effectId, setEffectId] = useState<string | null>(null);
+  const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
   const [caption, setCaption] = useState('');
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledFor, setScheduledFor] = useState(defaultScheduleValue);
@@ -175,6 +178,7 @@ export default function ReelsPage() {
     attachments.length ? 'animations' : null,
     sourceMode === 'photos' ? 'photos' : null,
     getReelEffect(effectId)?.name ?? null,
+    sourceMode === 'video' && muteOriginalAudio ? 'muted audio' : null,
   ]
     .filter(Boolean)
     .join(' + ') || attachmentLabel;
@@ -458,6 +462,7 @@ export default function ReelsPage() {
     const submitLoopPhotos = effectiveLoopPhotos;
     const submitShowWaveform = showWaveform;
     const submitEffectId = effectId;
+    const submitMuteOriginalAudio = muteOriginalAudio;
     const submitCaption = caption;
     const submitAttachments = attachments;
     const submitValues = presetValues;
@@ -523,11 +528,15 @@ export default function ReelsPage() {
               attachments: submitAttachments,
               values: submitValues,
               narration: submitNarration?.blob,
-              originalAudioVolume: submitNarration ? submitOriginalVolume : undefined,
+              originalAudioVolume: submitMuteOriginalAudio
+                ? 0
+                : submitNarration
+                  ? submitOriginalVolume
+                  : undefined,
               effectId: submitEffectId,
               onProgress: setRenderPct,
             });
-          const baked = submitNarration || submitEffectId
+          const baked = submitNarration || submitEffectId || submitMuteOriginalAudio
             ? await bake()
             : await bake().catch((error: unknown) => {
                 toast.warning('Posting without the animation', {
@@ -556,7 +565,9 @@ export default function ReelsPage() {
                   : undefined,
               );
             } catch (error) {
-              if (submitNarration || submitEffectId) throw error;
+              if (submitNarration || submitEffectId || submitMuteOriginalAudio) {
+                throw error;
+              }
               toast.warning('Posting without the animation', {
                 description:
                   error instanceof Error
@@ -564,6 +575,21 @@ export default function ReelsPage() {
                     : 'The baked reel could not be finalized.',
               });
             }
+          }
+        } else if (submitMuteOriginalAudio) {
+          if (submitFile.size > MAX_BROWSER_AUDIO_STRIP_BYTES) {
+            throw new Error(
+              'Browser audio stripping supports clips up to 256 MB. Use a smaller clip or local processing.',
+            );
+          }
+          uploadFile = await stripAudioInBrowser(
+            submitFile,
+            submitFile.name,
+            setRenderPct,
+          );
+          if (generation !== pickGeneration.current) {
+            setRenderPct(null);
+            return;
           }
         }
       }
@@ -684,6 +710,7 @@ export default function ReelsPage() {
         setSlideshowPresetId(DEFAULT_SLIDESHOW_PRESET_ID);
         setLoopPhotos(false);
         setEffectId(null);
+        setMuteOriginalAudio(false);
         setCaption('');
         narration.reset();
         setScheduleOn(false);
@@ -767,6 +794,32 @@ export default function ReelsPage() {
                   : 'Normalizing the video to H.264 1080×1920… (a few seconds)'}
               </p>
             )}
+            {file ? (
+              <div className="rounded-lg border border-border/80 bg-muted/20 p-3">
+                <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-semibold">
+                  <span className="flex items-center gap-2">
+                    <VolumeX className="size-4 text-muted-foreground" aria-hidden />
+                    Mute original audio
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={muteOriginalAudio}
+                    onChange={(event) => setMuteOriginalAudio(event.target.checked)}
+                    disabled={busy || normalizing}
+                    className="size-4 accent-[var(--brand)]"
+                  />
+                </label>
+                <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                  Removes the attached video’s audio from the published Reel. Voice-over narration stays audible.
+                </p>
+                {file.size > MAX_BROWSER_AUDIO_STRIP_BYTES ? (
+                  <p role="alert" className="mt-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300">
+                    Browser audio stripping supports clips up to 256 MB. Muting this raw video requires a smaller clip or local processing.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
           </>
         ) : (
           <ReelPhotoPicker
@@ -841,6 +894,7 @@ export default function ReelsPage() {
           caption={caption}
           narration={narration}
           mediaKind={sourceMode}
+          originalAudioMuted={muteOriginalAudio}
           showWaveform={showWaveform}
           onShowWaveformChange={setShowWaveform}
           disabled={busy || normalizing || photosBusy}
@@ -898,7 +952,9 @@ export default function ReelsPage() {
               ? 'Uploading the video to storage — do not close this tab.'
               : renderPct != null
               ? `Baking ${renderLabel} into the reel — keep this tab open.`
-              : effectId
+              : muteOriginalAudio
+                ? 'Original audio is removed when you post; narration stays audible.'
+                : effectId
                 ? `${getReelEffect(effectId)?.name ?? 'The effect'} runs for the whole reel when you post.`
                 : narration.enabled
                 ? 'Narration is rendered into the reel when you post.'
@@ -938,6 +994,7 @@ export default function ReelsPage() {
             narrationDuration={narration.ready ? narration.audio?.duration : 0}
             originalAudioVolume={narration.originalVolume}
             narrationState={narrationPreviewState}
+            muteOriginalAudio={muteOriginalAudio}
             photoSources={sourceMode === 'photos' ? photos.map((photo) => photo.url) : null}
             photoPresetId={slideshowPresetId}
             photoLoop={effectiveLoopPhotos}
