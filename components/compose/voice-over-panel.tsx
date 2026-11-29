@@ -25,6 +25,7 @@ import {
   type TtsProviderId,
 } from "@/lib/tts/providers";
 import { MAX_TTS_SPEED, MIN_TTS_SPEED } from "@/lib/tts/voices";
+import type { TtsWordBoundary } from "@/lib/tts/boundaries";
 import { computeNarrationPeaks } from "@/lib/videos/waveform";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +38,7 @@ export type VoiceOverAudio = {
   language: "en" | "tl";
   speed: number;
   duration: number;
+  wordBoundaries?: TtsWordBoundary[];
 };
 
 type VoiceOverPanelProps = {

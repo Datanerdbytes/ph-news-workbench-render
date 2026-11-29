@@ -265,7 +265,7 @@ beforeEach(() => {
   vi.stubGlobal("HTMLCanvasElement", class {});
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:reel");
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  fetchMock.mockImplementation(async (url: string) => {
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === "/api/workspace") {
       return {
         ok: true,
@@ -277,13 +277,33 @@ beforeEach(() => {
       };
     }
     if (url === "/api/tts") {
+      const payload = JSON.parse(String(init?.body)) as { text: string };
+      const words = payload.text.split(/\s+/).filter(Boolean).slice(0, 4);
+      const formData = new FormData();
+      formData.append(
+        "audio",
+        new Blob(["speech"], { type: "audio/mpeg" }),
+        "narration.mp3",
+      );
+      formData.append(
+        "metadata",
+        JSON.stringify({
+          wordBoundaries: words.map((text, index) => ({
+            text,
+            offsetMs: index * 250,
+            durationMs: 250,
+          })),
+        }),
+      );
       return {
         ok: true,
         headers: new Headers({
+          "Content-Type": "multipart/form-data; boundary=test",
           "X-TTS-Provider": "azure",
           "X-TTS-Voice": "en-PH-RosaNeural",
+          "X-TTS-Word-Boundaries": String(words.length),
         }),
-        blob: async () => new Blob(["speech"], { type: "audio/mpeg" }),
+        formData: async () => formData,
       };
     }
     return {
@@ -663,6 +683,16 @@ describe("ReelsPage composer", () => {
         attachments: [],
         narration: expect.any(Blob),
         originalAudioVolume: 0.25,
+        captionCues: [
+          {
+            words: [
+              { text: "Spoken", offsetMs: 0, durationMs: 250 },
+              { text: "intro", offsetMs: 250, durationMs: 250 },
+            ],
+            startMs: 0,
+            endMs: 500,
+          },
+        ],
       }),
     );
     expect(finalizeMock).toHaveBeenCalledWith(
@@ -674,6 +704,23 @@ describe("ReelsPage composer", () => {
     expect(screen.getByRole("switch", { name: /Voice-over/ })).toHaveAttribute(
       "aria-checked",
       "false",
+    );
+  });
+
+  it("omits caption cues when animated subtitles are disabled", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    await enableNarration();
+    fireEvent.click(screen.getByRole("switch", { name: /Animated subtitles/ }));
+    mockNarratedBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ captionCues: [] }),
     );
   });
 
@@ -881,6 +928,7 @@ describe("ReelsPage composer", () => {
       expect.objectContaining({
         attachments: [expect.objectContaining({ presetId: "headline" })],
         narration: expect.any(Blob),
+        captionCues: expect.any(Array),
       }),
     );
     expect(bakeMock).not.toHaveBeenCalled();

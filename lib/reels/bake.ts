@@ -1,4 +1,8 @@
 import { createAudioMix } from '@/lib/videos/audio-mix';
+import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+} from '@/lib/narration-captions';
 import { drawReelEffect, getReelEffect } from './effects';
 import { MAX_REEL_SECONDS, MIN_REEL_SECONDS } from './limits';
 import {
@@ -68,6 +72,7 @@ export type BakeOptions = {
   values: Record<string, PresetValues>;
   narration?: Blob;
   originalAudioVolume?: number;
+  captionCues?: NarrationCaptionCue[];
   effectId?: string | null;
   onProgress?: (fraction: number) => void;
 };
@@ -85,7 +90,9 @@ export function composeFrame(
   videoTime: number,
   drawFootage: (zoom: number) => void,
   effectId?: string | null,
-  effectTime = videoTime
+  effectTime = videoTime,
+  captionCues?: NarrationCaptionCue[],
+  narrationTime = 0,
 ): void {
   let zoom = 1;
   const frames = plannedFrames(effects, videoTime);
@@ -101,6 +108,12 @@ export function composeFrame(
     draw(ctx, local, effect.preset.duration, effect.values);
     ctx.restore();
   }
+  if (captionCues?.length) {
+    drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
+      width: DESIGN_W,
+      height: DESIGN_H,
+    });
+  }
 }
 
 /**
@@ -115,6 +128,7 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
     values,
     narration,
     originalAudioVolume,
+    captionCues,
     effectId,
     onProgress,
   } = options;
@@ -310,6 +324,8 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
             (zoom) => drawFootage(ctx, video, zoom),
             effectId,
             Math.max(playhead, narrationElapsed()),
+            captionCues,
+            narrationElapsed(),
           );
           const sourceProgress = sourceDuration
             ? Math.min(1, playhead / sourceDuration)

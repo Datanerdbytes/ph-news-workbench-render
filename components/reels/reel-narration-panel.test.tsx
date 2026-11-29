@@ -133,6 +133,38 @@ describe("ReelNarrationPanel", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("exposes an Azure subtitle toggle", () => {
+    const onSubtitlesEnabledChange = vi.fn();
+    render(
+      <ReelNarrationPanel
+        caption=""
+        narration={controller()}
+        subtitlesEnabled={false}
+        onSubtitlesEnabledChange={onSubtitlesEnabledChange}
+        disabled={false}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", { name: /Animated subtitles/ });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(onSubtitlesEnabledChange).toHaveBeenCalledWith(true);
+  });
+
+  it("hides exact subtitle controls for AssemblyAI", () => {
+    render(
+      <ReelNarrationPanel
+        caption=""
+        narration={controller({ provider: "assemblyai" })}
+        disabled={false}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("switch", { name: /Animated subtitles/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("uses photo-specific copy, hides source volume, and exposes waveform controls", () => {
     const onShowWaveformChange = vi.fn();
     render(

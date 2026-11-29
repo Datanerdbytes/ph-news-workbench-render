@@ -75,6 +75,15 @@ export async function POST(request: Request) {
       correlationId,
     );
   }
+  const includeWordBoundaries = payload.includeWordBoundaries === true;
+  if (includeWordBoundaries && provider !== "azure") {
+    return errorResponse(
+      400,
+      "word_boundaries_unsupported",
+      "Animated subtitles with exact word timing require Azure Speech.",
+      correlationId,
+    );
+  }
   if (!isVoiceForProvider(payload.voiceId, provider, clonedVoiceIds)) {
     return errorResponse(400, "invalid_voice", "Choose a supported voice.", correlationId);
   }
@@ -107,17 +116,52 @@ export async function POST(request: Request) {
       voiceId: payload.voiceId as string,
       speed,
       correlationId,
+      includeWordBoundaries,
     });
+    const headers = {
+      "Cache-Control": "no-store",
+      "X-Correlation-Id": correlationId,
+      "X-TTS-Provider": provider,
+      "X-TTS-Voice": result.voiceId,
+      "X-TTS-Characters": String(result.characters),
+    };
+    if (includeWordBoundaries) {
+      if (!result.wordBoundaries?.length) {
+        throw new TtsError(
+          502,
+          "missing_word_boundaries",
+          "The speech service returned no usable word timings. Please try again.",
+        );
+      }
+      const formData = new FormData();
+      formData.append(
+        "audio",
+        new Blob([result.audio], { type: "audio/mpeg" }),
+        "narration.mp3",
+      );
+      formData.append(
+        "metadata",
+        JSON.stringify({
+          provider,
+          voiceId: result.voiceId,
+          characters: result.characters,
+          wordBoundaries: result.wordBoundaries,
+        }),
+      );
+      return new Response(formData, {
+        status: 200,
+        headers: {
+          ...headers,
+          "X-TTS-Word-Boundaries": String(result.wordBoundaries.length),
+        },
+      });
+    }
     return new Response(result.audio, {
       status: 200,
       headers: {
+        ...headers,
         "Content-Type": "audio/mpeg",
         "Content-Disposition": 'inline; filename="narration.mp3"',
-        "Cache-Control": "no-store",
-        "X-Correlation-Id": correlationId,
-        "X-TTS-Provider": provider,
-        "X-TTS-Voice": result.voiceId,
-        "X-TTS-Characters": String(result.characters),
       },
     });
   } catch (error) {

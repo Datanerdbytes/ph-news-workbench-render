@@ -11,6 +11,8 @@ export function ReelNarrationPanel({
   narration,
   mediaKind = "video",
   originalAudioMuted = false,
+  subtitlesEnabled = true,
+  onSubtitlesEnabledChange = () => {},
   showWaveform = true,
   onShowWaveformChange = () => {},
   disabled,
@@ -19,6 +21,8 @@ export function ReelNarrationPanel({
   narration: TtsNarrationController;
   mediaKind?: "video" | "photos";
   originalAudioMuted?: boolean;
+  subtitlesEnabled?: boolean;
+  onSubtitlesEnabledChange?: (enabled: boolean) => void;
   showWaveform?: boolean;
   onShowWaveformChange?: (show: boolean) => void;
   disabled: boolean;
@@ -128,6 +132,25 @@ export function ReelNarrationPanel({
             <option value="tl">Filipino / Tagalog</option>
           </select>
         </label>
+        {narration.provider === 'azure' ? (
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 px-3 text-xs font-medium">
+            <span>
+              Animated subtitles
+              <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">
+                Highlight each word in the preview and final Reel.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={subtitlesEnabled}
+              checked={subtitlesEnabled}
+              onChange={(event) => onSubtitlesEnabledChange(event.target.checked)}
+              disabled={disabled || narration.generating}
+              className="size-4 accent-[var(--brand)]"
+            />
+          </label>
+        ) : null}
         <p className="text-[11px] leading-4 text-muted-foreground">
           Generation and regeneration use your workspace&apos;s daily voice-over
           allowance.

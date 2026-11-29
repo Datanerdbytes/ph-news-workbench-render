@@ -140,6 +140,7 @@ describe("POST /api/tts", () => {
       voiceId: "en-PH-RosaNeural",
       speed: 1.1,
       correlationId: expect.any(String),
+      includeWordBoundaries: false,
     });
   });
 
@@ -165,6 +166,77 @@ describe("POST /api/tts", () => {
         voiceId: "fil-PH-BlessicaNeural",
       }),
     );
+  });
+
+  it("returns multipart audio and exact word boundaries when requested", async () => {
+    synthesizeWorkspaceSpeechMock.mockResolvedValue({
+      audio: new Uint8Array([1, 2, 3]).buffer,
+      voiceId: "en-PH-RosaNeural",
+      characters: 12,
+      wordBoundaries: [
+        { text: "Read", offsetMs: 0, durationMs: 250 },
+        { text: "now", offsetMs: 250, durationMs: 300 },
+      ],
+    });
+
+    const res = await post({
+      text: "Read now.",
+      voiceId: "en-PH-RosaNeural",
+      language: "en",
+      includeWordBoundaries: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("multipart/form-data");
+    expect(res.headers.get("x-tts-word-boundaries")).toBe("2");
+    const formData = await res.formData();
+    const audio = formData.get("audio");
+    expect(audio).toBeInstanceOf(Blob);
+    expect((audio as Blob).size).toBe(3);
+    expect(JSON.parse(String(formData.get("metadata")))).toMatchObject({
+      provider: "azure",
+      voiceId: "en-PH-RosaNeural",
+      wordBoundaries: [
+        { text: "Read", offsetMs: 0, durationMs: 250 },
+        { text: "now", offsetMs: 250, durationMs: 300 },
+      ],
+    });
+    expect(synthesizeWorkspaceSpeechMock).toHaveBeenCalledWith(
+      expect.objectContaining({ includeWordBoundaries: true }),
+    );
+  });
+
+  it("fails closed when timing metadata is missing", async () => {
+    synthesizeWorkspaceSpeechMock.mockResolvedValue({
+      audio: new Uint8Array([1, 2, 3]).buffer,
+      voiceId: "en-PH-RosaNeural",
+      characters: 12,
+    });
+
+    const res = await post({
+      text: "Read now.",
+      voiceId: "en-PH-RosaNeural",
+      language: "en",
+      includeWordBoundaries: true,
+    });
+
+    expect(res.status).toBe(502);
+    expect((await res.json()).code).toBe("missing_word_boundaries");
+  });
+
+  it("rejects exact word boundaries for AssemblyAI before synthesis", async () => {
+    requireWorkspaceMock.mockResolvedValue(assemblyAiAccess);
+
+    const res = await post({
+      text: "Hello",
+      voiceId: "aai-kyla",
+      language: "en",
+      includeWordBoundaries: true,
+    });
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("word_boundaries_unsupported");
+    expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
   });
 
   it("uses the workspace AssemblyAI provider and returns its response header", async () => {
@@ -197,6 +269,7 @@ describe("POST /api/tts", () => {
       voiceId: "aai-kyla",
       speed: 1,
       correlationId: expect.any(String),
+      includeWordBoundaries: false,
     });
   });
 
@@ -226,6 +299,7 @@ describe("POST /api/tts", () => {
       voiceId: "cloned-voice-id",
       speed: 1,
       correlationId: expect.any(String),
+      includeWordBoundaries: false,
     });
   });
 

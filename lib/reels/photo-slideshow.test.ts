@@ -6,6 +6,14 @@ import {
 } from "./photo-slideshow";
 import { drawReelEffect } from "./effects";
 
+const { drawNarrationCaptionsMock } = vi.hoisted(() => ({
+  drawNarrationCaptionsMock: vi.fn(),
+}));
+
+vi.mock("@/lib/narration-captions", () => ({
+  drawNarrationCaptions: drawNarrationCaptionsMock,
+}));
+
 vi.mock("./effects", () => ({
   drawReelEffect: vi.fn(),
   getReelEffect: vi.fn((effectId: string | null | undefined) =>
@@ -183,6 +191,39 @@ describe("planReelPhotoTiming", () => {
 });
 
 describe("drawReelPhotoFrame", () => {
+  it("draws captions after the photo and animation layers", () => {
+    installBrowserStubs();
+    drawNarrationCaptionsMock.mockClear();
+    const image = {
+      naturalWidth: 1080,
+      naturalHeight: 1920,
+    } as HTMLImageElement;
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+
+    drawReelPhotoFrame(context as unknown as CanvasRenderingContext2D, {
+      images: [image],
+      time: 1.25,
+      duration: 3,
+      presetId: "straight",
+      loopPhotos: false,
+      attachments: [],
+      values: {},
+      captionCues,
+    });
+
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(
+      context,
+      captionCues,
+      1250,
+      { width: 1080, height: 1920 },
+    );
+  });
   it("draws Midnight Ink after photos and before animation overlays", () => {
     installBrowserStubs();
     const image = {

@@ -3,11 +3,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FinalReelPreview } from "./final-reel-preview";
 import { drawReelEffect } from "@/lib/reels/effects";
+import { drawNarrationCaptions } from "@/lib/narration-captions";
 
 vi.mock("@/lib/reels/effects", () => ({
   drawReelEffect: vi.fn(),
   getReelEffect: vi.fn(() => null),
 }));
+
+vi.mock("@/lib/narration-captions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/narration-captions")>();
+  return { ...actual, drawNarrationCaptions: vi.fn() };
+});
 
 const baseProps = {
   videoUrl: "blob:reel",
@@ -102,6 +108,48 @@ describe("FinalReelPreview narration", () => {
       context,
       "midnight-ink",
       3,
+    );
+  });
+
+  it("draws word captions from the narration playhead", () => {
+    const context = {
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    );
+    const raf: { current: FrameRequestCallback | null } = { current: null };
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      raf.current = callback;
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        narrationState="ready"
+        wordBoundaries={[
+          { text: "Hello", offsetMs: 0, durationMs: 500 },
+          { text: "world", offsetMs: 500, durationMs: 500 },
+        ]}
+      />,
+    );
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    audio.currentTime = 1.25;
+    raf.current?.(0);
+
+    expect(document.querySelector("canvas")).not.toBeNull();
+    expect(drawNarrationCaptions).toHaveBeenCalledWith(
+      context,
+      expect.any(Array),
+      1250,
+      { width: 1080, height: 1920 },
     );
   });
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Globe2,
   MessageCircle,
@@ -27,6 +27,11 @@ import {
   loadReelPhotoImages,
 } from '@/lib/reels/photo-slideshow';
 import { drawReelEffect } from '@/lib/reels/effects';
+import {
+  buildNarrationCaptionCues,
+  drawNarrationCaptions,
+} from '@/lib/narration-captions';
+import type { TtsWordBoundary } from '@/lib/tts/boundaries';
 
 const OVERLAY_W = 810; // 0.75× of the 1080×1920 design space
 const OVERLAY_H = 1440;
@@ -62,6 +67,8 @@ export function FinalReelPreview({
   originalAudioVolume = 1,
   narrationState = 'off',
   muteOriginalAudio = false,
+  wordBoundaries,
+  subtitlesEnabled = true,
   photoSources = null,
   photoPresetId = 'straight',
   photoLoop = false,
@@ -82,6 +89,8 @@ export function FinalReelPreview({
   originalAudioVolume?: number;
   narrationState?: 'off' | 'generating' | 'ready' | 'stale' | 'error';
   muteOriginalAudio?: boolean;
+  wordBoundaries?: TtsWordBoundary[];
+  subtitlesEnabled?: boolean;
   photoSources?: string[] | null;
   photoPresetId?: string;
   photoLoop?: boolean;
@@ -115,6 +124,15 @@ export function FinalReelPreview({
   });
   const photoMode = Boolean(photoSources?.length);
   const hasNarration = narrationState === 'ready' && Boolean(narrationUrl);
+  const captionCues = useMemo(
+    () =>
+      wordBoundaries?.length
+        ? buildNarrationCaptionCues(wordBoundaries)
+        : [],
+    [wordBoundaries],
+  );
+  const hasCaptionOverlay =
+    subtitlesEnabled && hasNarration && captionCues.length > 0;
   const photoSourceKey = photoSources?.join('\u0000') ?? '';
   const slideshowDuration =
     photoDuration > 0
@@ -200,6 +218,7 @@ export function FinalReelPreview({
       narrationPeaks: photoWaveform && hasNarration ? narrationPeaks : null,
       narrationDuration,
       effectId,
+      captionCues: hasCaptionOverlay ? captionCues : undefined,
     });
   }, [
     photoMode,
@@ -217,6 +236,8 @@ export function FinalReelPreview({
     narrationPeaks,
     narrationDuration,
     effectId,
+    captionCues,
+    hasCaptionOverlay,
   ]);
 
   useEffect(() => {
@@ -246,7 +267,7 @@ export function FinalReelPreview({
   }, [photoMode, playing, playbackKey]);
 
   useEffect(() => {
-    if (!hasOverlay) return;
+    if (!hasOverlay && !hasCaptionOverlay) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
@@ -283,13 +304,23 @@ export function FinalReelPreview({
         draw(ctx, local, effect.preset.duration, effect.values);
         ctx.restore();
       }
+      if (hasCaptionOverlay) {
+        const captionTime = audioRef.current?.currentTime ?? video.currentTime;
+        ctx.save();
+        ctx.scale(OVERLAY_W / 1080, OVERLAY_H / 1920);
+        drawNarrationCaptions(ctx, captionCues, captionTime * 1000, {
+          width: 1080,
+          height: 1920,
+        });
+        ctx.restore();
+      }
     };
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
       video.style.transform = '';
     };
-  }, [hasOverlay, slots, loops, values, videoUrl, effectId, hasNarration]);
+  }, [hasOverlay, hasCaptionOverlay, captionCues, slots, loops, values, videoUrl, effectId, hasNarration]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -530,7 +561,7 @@ export function FinalReelPreview({
                       coverPreview ? 'object-cover' : 'object-contain'
                     )}
                   />
-                  {hasOverlay && (
+                  {hasOverlay || hasCaptionOverlay ? (
                     <canvas
                       ref={canvasRef}
                       width={OVERLAY_W}
@@ -538,7 +569,7 @@ export function FinalReelPreview({
                       aria-hidden
                       className="pointer-events-none absolute inset-0 h-full w-full"
                     />
-                  )}
+                  ) : null}
                 </div>
               ) : (
                 <div className="flex aspect-[9/16] max-h-[300px] w-full flex-col items-center justify-center gap-1.5 rounded-sm bg-neutral-100 px-4 text-center text-neutral-400">

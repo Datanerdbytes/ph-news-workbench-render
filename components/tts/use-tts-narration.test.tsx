@@ -89,11 +89,53 @@ describe("useTtsNarration", () => {
       voiceId: "en-PH-RosaNeural",
       speed: 1,
       language: "en",
+      includeWordBoundaries: true,
     });
     expect(hook.result.current.audio?.text).toBe("Hello world");
     expect(hook.result.current.ready).toBe(true);
     expect(hook.result.current.stale).toBe(false);
     expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+  });
+
+  it("stores multipart word boundaries with the generated audio", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") return workspaceResponse();
+      const formData = new FormData();
+      formData.append(
+        "audio",
+        new Blob(["speech"], { type: "audio/mpeg" }),
+        "narration.mp3",
+      );
+      formData.append(
+        "metadata",
+        JSON.stringify({
+          wordBoundaries: [
+            { text: "Hello", offsetMs: 0, durationMs: 250 },
+            { text: "world", offsetMs: 250, durationMs: 300 },
+          ],
+        }),
+      );
+      return {
+        ok: true,
+        headers: new Headers({
+          "Content-Type": "multipart/form-data; boundary=test",
+          "X-TTS-Provider": "azure",
+          "X-TTS-Voice": "en-PH-RosaNeural",
+        }),
+        formData: async () => formData,
+      };
+    });
+    const hook = await setupNarration();
+    await enableNarration(hook);
+
+    await act(async () => {
+      await hook.result.current.generate();
+    });
+
+    expect(hook.result.current.audio?.wordBoundaries).toEqual([
+      { text: "Hello", offsetMs: 0, durationMs: 250 },
+      { text: "world", offsetMs: 250, durationMs: 300 },
+    ]);
   });
 
   it("marks audio stale when the script or voice settings change", async () => {

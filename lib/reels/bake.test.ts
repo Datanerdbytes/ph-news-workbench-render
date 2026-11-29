@@ -9,6 +9,14 @@ import {
   type ReelAttachment,
 } from "@/lib/reels/presets";
 
+const { drawNarrationCaptionsMock } = vi.hoisted(() => ({
+  drawNarrationCaptionsMock: vi.fn(),
+}));
+
+vi.mock("@/lib/narration-captions", () => ({
+  drawNarrationCaptions: drawNarrationCaptionsMock,
+}));
+
 vi.mock("./effects", () => ({
   drawReelEffect: vi.fn(),
   getReelEffect: vi.fn((effectId: string | null | undefined) =>
@@ -609,6 +617,35 @@ describe("bakeReelAnimation", () => {
 
 describe("composeFrame", () => {
   const ctx = makeCtx() as unknown as CanvasRenderingContext2D;
+
+  it("draws narration captions last using the audio clock", () => {
+    drawNarrationCaptionsMock.mockClear();
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+
+    composeFrame(
+      ctx,
+      [],
+      2,
+      vi.fn(),
+      undefined,
+      2,
+      captionCues,
+      1.25,
+    );
+
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(
+      ctx,
+      captionCues,
+      1250,
+      { width: 1080, height: 1920 },
+    );
+  });
 
   function effects(attachments: ReelAttachment[], duration = 30) {
     return planEffects(attachments, duration, {});

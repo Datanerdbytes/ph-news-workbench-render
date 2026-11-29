@@ -1,4 +1,8 @@
 import { createAudioMix } from '@/lib/videos/audio-mix';
+import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+} from '@/lib/narration-captions';
 import { drawReelEffect, getReelEffect } from './effects';
 import { drawSlideshowFrame } from '@/lib/videos/slideshow-presets';
 import {
@@ -61,6 +65,7 @@ export type ReelPhotoFrameOptions = {
   narrationPeaks?: number[] | null;
   narrationDuration?: number;
   effectId?: string | null;
+  captionCues?: NarrationCaptionCue[];
 };
 
 export function drawReelPhotoFrame(
@@ -111,6 +116,12 @@ export function drawReelPhotoFrame(
     draw(context, local, effect.preset.duration, effect.values);
     context.restore();
   }
+  if (options.captionCues?.length) {
+    drawNarrationCaptions(context, options.captionCues, options.time * 1000, {
+      width: CANVAS_W,
+      height: CANVAS_H,
+    });
+  }
 }
 
 export async function loadReelPhotoImages(
@@ -159,6 +170,7 @@ export type BakeReelPhotoSlideshowOptions = {
   loopPhotos: boolean;
   showWaveform?: boolean;
   effectId?: string | null;
+  captionCues?: NarrationCaptionCue[];
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
 };
@@ -255,6 +267,7 @@ export async function bakeReelPhotoSlideshow(
     narrationPeaks,
     narrationDuration: audioMix.duration,
     effectId: options.effectId,
+    captionCues: options.captionCues,
   };
   drawReelPhotoFrame(context, { ...frameOptions, time: 0 });
   recorder.start(250);

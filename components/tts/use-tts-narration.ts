@@ -21,6 +21,10 @@ import {
   type TtsProviderId,
 } from "@/lib/tts/providers";
 import { MAX_TTS_CHARACTERS, normalizeSpeechText } from "@/lib/tts/text";
+import {
+  normalizeTtsWordBoundaries,
+  type TtsWordBoundary,
+} from "@/lib/tts/boundaries";
 
 type TtsNarrationOptions = {
   hasMedia: boolean;
@@ -287,6 +291,7 @@ export function useTtsNarration({
           voiceId: requestVoiceId,
           speed: requestSpeed,
           language: requestLanguage,
+          includeWordBoundaries: requestProvider === "azure",
         }),
         signal: controller.signal,
       });
@@ -307,7 +312,26 @@ export function useTtsNarration({
           "Voice-over settings changed while generating. Regenerate the voice-over.",
         );
       }
-      const blob = await response.blob();
+      let blob: Blob;
+      let wordBoundaries: TtsWordBoundary[] | undefined;
+      if (response.headers.get("Content-Type")?.includes("multipart/form-data")) {
+        const formData = await response.formData();
+        const audio = formData.get("audio");
+        const metadata = formData.get("metadata");
+        if (!(audio instanceof Blob) || typeof metadata !== "string") {
+          throw new Error("The speech service returned an invalid audio response.");
+        }
+        let parsed: { wordBoundaries?: unknown };
+        try {
+          parsed = JSON.parse(metadata) as { wordBoundaries?: unknown };
+        } catch {
+          throw new Error("The speech service returned invalid audio metadata.");
+        }
+        wordBoundaries = normalizeTtsWordBoundaries(parsed.wordBoundaries);
+        blob = audio;
+      } else {
+        blob = await response.blob();
+      }
       if (!blob.size) {
         throw new Error("The speech service returned no audio. Please try again.");
       }
@@ -324,6 +348,7 @@ export function useTtsNarration({
         language: requestLanguage,
         speed: requestSpeed,
         duration: 0,
+        wordBoundaries,
       });
     } catch (caught) {
       if (caught instanceof Error && caught.name === "AbortError") return;

@@ -55,6 +55,10 @@ import {
 } from '@/lib/reels/photos';
 import { DEFAULT_SLIDESHOW_PRESET_ID } from '@/lib/videos/slideshow-presets';
 import {
+  buildNarrationCaptionCues,
+  type NarrationCaptionCue,
+} from '@/lib/narration-captions';
+import {
   attachmentsFromSlots,
   defaultPresetValues,
   getPreset,
@@ -98,6 +102,7 @@ export default function ReelsPage() {
   const [loopPhotos, setLoopPhotos] = useState(false);
   const [effectId, setEffectId] = useState<string | null>(null);
   const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const [caption, setCaption] = useState('');
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledFor, setScheduledFor] = useState(defaultScheduleValue);
@@ -175,6 +180,9 @@ export default function ReelsPage() {
             : 'off';
   const renderLabel = [
     narration.enabled ? 'narration' : null,
+    narration.enabled && narration.provider === 'azure' && subtitlesEnabled
+      ? 'subtitles'
+      : null,
     attachments.length ? 'animations' : null,
     sourceMode === 'photos' ? 'photos' : null,
     getReelEffect(effectId)?.name ?? null,
@@ -478,6 +486,16 @@ export default function ReelsPage() {
     // the new one from the editor.
     const generation = pickGeneration.current;
     try {
+      let submitCaptionCues: NarrationCaptionCue[] = [];
+      if (
+        submitNarration &&
+        subtitlesEnabled &&
+        submitNarration.provider === 'azure'
+      ) {
+        submitCaptionCues = buildNarrationCaptionCues(
+          submitNarration.wordBoundaries ?? [],
+        );
+      }
       let uploadFile: File | null = submitPhotoMode ? null : submitFile;
       if (submitPhotoMode) {
         photoAbortRef.current?.abort();
@@ -493,6 +511,7 @@ export default function ReelsPage() {
             loopPhotos: submitLoopPhotos,
             showWaveform: submitShowWaveform,
             effectId: submitEffectId,
+            captionCues: submitCaptionCues,
             onProgress: setRenderPct,
             signal: controller.signal,
           });
@@ -533,6 +552,7 @@ export default function ReelsPage() {
                 : submitNarration
                   ? submitOriginalVolume
                   : undefined,
+              captionCues: submitCaptionCues,
               effectId: submitEffectId,
               onProgress: setRenderPct,
             });
@@ -711,6 +731,7 @@ export default function ReelsPage() {
         setLoopPhotos(false);
         setEffectId(null);
         setMuteOriginalAudio(false);
+        setSubtitlesEnabled(true);
         setCaption('');
         narration.reset();
         setScheduleOn(false);
@@ -895,6 +916,8 @@ export default function ReelsPage() {
           narration={narration}
           mediaKind={sourceMode}
           originalAudioMuted={muteOriginalAudio}
+          subtitlesEnabled={subtitlesEnabled}
+          onSubtitlesEnabledChange={setSubtitlesEnabled}
           showWaveform={showWaveform}
           onShowWaveformChange={setShowWaveform}
           disabled={busy || normalizing || photosBusy}
@@ -995,6 +1018,12 @@ export default function ReelsPage() {
             originalAudioVolume={narration.originalVolume}
             narrationState={narrationPreviewState}
             muteOriginalAudio={muteOriginalAudio}
+            wordBoundaries={
+              narration.ready ? narration.audio?.wordBoundaries : undefined
+            }
+            subtitlesEnabled={
+              subtitlesEnabled && narration.provider === 'azure'
+            }
             photoSources={sourceMode === 'photos' ? photos.map((photo) => photo.url) : null}
             photoPresetId={slideshowPresetId}
             photoLoop={effectiveLoopPhotos}
