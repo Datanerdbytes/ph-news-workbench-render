@@ -1,4 +1,5 @@
 import { createAudioMix } from '@/lib/videos/audio-mix';
+import { drawReelEffect, getReelEffect } from './effects';
 import { drawSlideshowFrame } from '@/lib/videos/slideshow-presets';
 import {
   computeNarrationPeaks,
@@ -59,6 +60,7 @@ export type ReelPhotoFrameOptions = {
   values: Record<string, PresetValues>;
   narrationPeaks?: number[] | null;
   narrationDuration?: number;
+  effectId?: string | null;
 };
 
 export function drawReelPhotoFrame(
@@ -90,6 +92,8 @@ export function drawReelPhotoFrame(
     { loop: options.loopPhotos },
   );
   context.restore();
+
+  drawReelEffect(context, options.effectId, options.time);
 
   if (options.narrationPeaks?.length) {
     drawNarrationWaveform(context, {
@@ -154,6 +158,7 @@ export type BakeReelPhotoSlideshowOptions = {
   presetId: string;
   loopPhotos: boolean;
   showWaveform?: boolean;
+  effectId?: string | null;
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
 };
@@ -163,6 +168,9 @@ export async function bakeReelPhotoSlideshow(
 ): Promise<Blob> {
   if (!options.images.length) {
     throw new Error('Add at least one photo for the slideshow.');
+  }
+  if (options.effectId && !getReelEffect(options.effectId)) {
+    throw new Error('Unknown reel effect.');
   }
   const mimeType = pickMimeType();
   if (!mimeType || typeof HTMLCanvasElement === 'undefined') {
@@ -246,6 +254,7 @@ export async function bakeReelPhotoSlideshow(
     values: options.values,
     narrationPeaks,
     narrationDuration: audioMix.duration,
+    effectId: options.effectId,
   };
   drawReelPhotoFrame(context, { ...frameOptions, time: 0 });
   recorder.start(250);

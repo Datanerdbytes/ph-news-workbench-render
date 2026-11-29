@@ -36,12 +36,27 @@ vi.mock("@/lib/reels/import-download", () => ({
 vi.mock("@/components/reels/animation-picker", () => ({
   AnimationPicker: ({
     onSelect,
+    effectId,
+    onEffectChange,
   }: {
     onSelect: (slot: "start", id: string) => void;
+    effectId?: string | null;
+    onEffectChange?: (id: string | null) => void;
   }) => (
-    <button type="button" onClick={() => onSelect("start", "headline")}>
-      Attach animation
-    </button>
+    <>
+      <button type="button" onClick={() => onSelect("start", "headline")}>
+        Attach animation
+      </button>
+      <button
+        type="button"
+        aria-pressed={effectId === "midnight-ink"}
+        onClick={() =>
+          onEffectChange?.(effectId === "midnight-ink" ? null : "midnight-ink")
+        }
+      >
+        Midnight Ink
+      </button>
+    </>
   ),
 }));
 vi.mock("@/components/publishing/final-reel-preview", () => ({
@@ -970,5 +985,86 @@ describe("ReelsPage composer", () => {
     );
     expect(stageUploadMock).not.toHaveBeenCalled();
     expect(reelPost()).toBeUndefined();
+  });
+
+  it("bakes and publishes an effect-only video reel", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Midnight Ink" }));
+    const { finalized } = mockNarratedBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [],
+        effectId: "midnight-ink",
+      }),
+    );
+    expect(stageUploadMock.mock.calls[0][1]).toBe(finalized);
+    expect(screen.getByRole("button", { name: "Midnight Ink" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("keeps animations and Midnight Ink in the same video bake", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Attach animation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Midnight Ink" }));
+    mockNarratedBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(bakeMock).toHaveBeenCalledTimes(1);
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [expect.objectContaining({ presetId: "headline" })],
+        effectId: "midnight-ink",
+      }),
+    );
+  });
+
+  it("passes Midnight Ink through the photo slideshow bake", async () => {
+    render(<ReelsPage />);
+    await flush();
+    await stagePhotos(2);
+    fireEvent.click(screen.getByRole("button", { name: "Midnight Ink" }));
+    mockPhotoBake();
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+    await waitFor(() => expect(reelPost()).toBeDefined());
+
+    expect(photoBakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ effectId: "midnight-ink" }),
+    );
+  });
+
+  it("fails closed when the selected effect cannot be rendered", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Midnight Ink" }));
+    bakeMock.mockRejectedValue(new Error("Effect rendering failed."));
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Reel upload failed",
+        expect.objectContaining({ description: "Effect rendering failed." }),
+      ),
+    );
+    expect(stageUploadMock).not.toHaveBeenCalled();
+    expect(reelPost()).toBeUndefined();
+    expect(screen.getByRole("button", { name: /Publish reel/ })).toBeEnabled();
   });
 });

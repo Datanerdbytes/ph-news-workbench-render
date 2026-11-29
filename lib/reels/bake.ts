@@ -1,4 +1,5 @@
 import { createAudioMix } from '@/lib/videos/audio-mix';
+import { drawReelEffect, getReelEffect } from './effects';
 import { MAX_REEL_SECONDS, MIN_REEL_SECONDS } from './limits';
 import {
   effectRenderer,
@@ -67,6 +68,7 @@ export type BakeOptions = {
   values: Record<string, PresetValues>;
   narration?: Blob;
   originalAudioVolume?: number;
+  effectId?: string | null;
   onProgress?: (fraction: number) => void;
 };
 
@@ -81,7 +83,9 @@ export function composeFrame(
   ctx: CanvasRenderingContext2D,
   effects: PlannedEffect[],
   videoTime: number,
-  drawFootage: (zoom: number) => void
+  drawFootage: (zoom: number) => void,
+  effectId?: string | null,
+  effectTime = videoTime
 ): void {
   let zoom = 1;
   const frames = plannedFrames(effects, videoTime);
@@ -89,6 +93,7 @@ export function composeFrame(
     if (effect.preset.scale) zoom *= effect.preset.scale(local);
   }
   drawFootage(zoom);
+  drawReelEffect(ctx, effectId, effectTime);
   for (const { effect, local } of frames) {
     const draw = effectRenderer(effect);
     if (!draw) continue;
@@ -110,9 +115,14 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
     values,
     narration,
     originalAudioVolume,
+    effectId,
     onProgress,
   } = options;
   const hasNarration = Boolean(narration);
+  const hasEffect = Boolean(getReelEffect(effectId));
+  if (effectId && !hasEffect) {
+    throw new Error('Unknown reel effect.');
+  }
   // Reject a fully unknown attachment before touching the DOM; planEffects
   // re-filters after metadata once the reel duration is known.
   const usable = attachments.some((attachment) => {
@@ -124,14 +134,14 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
       preset.slots.includes(attachment.slot)
     );
   });
-  if (!usable && !hasNarration) {
+  if (!usable && !hasNarration && !hasEffect) {
     throw new Error('Unknown animation preset.');
   }
   const mimeType = pickMimeType();
   if (!mimeType || typeof HTMLCanvasElement === 'undefined') {
     throw new Error(
-      hasNarration
-        ? 'This browser cannot record the narrated reel.'
+      hasNarration || hasEffect
+        ? 'This browser cannot record the reel.'
         : 'This browser cannot record the animation.',
     );
   }
@@ -292,8 +302,13 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
             lastFrameTime += minFrameMs;
           } while (now - lastFrameTime >= minFrameMs);
           ctx.clearRect(0, 0, DESIGN_W, DESIGN_H);
-          composeFrame(ctx, effects, playhead, (zoom) =>
-            drawFootage(ctx, video, zoom)
+          composeFrame(
+            ctx,
+            effects,
+            playhead,
+            (zoom) => drawFootage(ctx, video, zoom),
+            effectId,
+            Math.max(playhead, narrationElapsed()),
           );
           const sourceProgress = sourceDuration
             ? Math.min(1, playhead / sourceDuration)

@@ -2,6 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FinalReelPreview } from "./final-reel-preview";
+import { drawReelEffect } from "@/lib/reels/effects";
+
+vi.mock("@/lib/reels/effects", () => ({
+  drawReelEffect: vi.fn(),
+  getReelEffect: vi.fn(() => null),
+}));
 
 const baseProps = {
   videoUrl: "blob:reel",
@@ -57,6 +63,46 @@ describe("FinalReelPreview narration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop preview" }));
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(3);
     expect(audio.currentTime).toBe(0);
+  });
+
+  it("draws an effect-only video overlay using narration time when it runs longer", () => {
+    const context = {
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    );
+    const raf: { current: FrameRequestCallback | null } = { current: null };
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      raf.current = callback;
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        narrationState="ready"
+        effectId="midnight-ink"
+      />,
+    );
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    video.currentTime = 2;
+    audio.currentTime = 3;
+    raf.current?.(0);
+
+    expect(document.querySelector("canvas")).not.toBeNull();
+    expect(drawReelEffect).toHaveBeenCalledWith(
+      context,
+      "midnight-ink",
+      3,
+    );
   });
 
   it("keeps stale narration out of the preview and restores source volume", () => {
@@ -170,6 +216,24 @@ describe("FinalReelPreview narration", () => {
       await waitFor(() => expect(drawImage).toHaveBeenCalled());
       expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
       expect(screen.getByText("0.0 / 3.0s")).toBeInTheDocument();
+    });
+
+    it("passes Midnight Ink into the shared photo frame renderer", async () => {
+      render(
+        <FinalReelPreview
+          {...baseProps}
+          videoUrl={null}
+          photoSources={["blob:one"]}
+          photoDuration={3}
+          effectId="midnight-ink"
+        />,
+      );
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
+      expect(drawReelEffect).toHaveBeenCalledWith(
+        expect.anything(),
+        "midnight-ink",
+        0,
+      );
     });
 
     it("plays, pauses, and seeks synchronized narration", async () => {

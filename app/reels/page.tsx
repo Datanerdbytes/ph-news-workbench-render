@@ -32,6 +32,7 @@ import { useScheduleRetry } from '@/components/publishing/schedule-retry-dialog'
 import { resolveScheduledFor } from '@/lib/publishing/schedule';
 import { cn } from '@/lib/utils';
 import { bakeReelAnimation } from '@/lib/reels/bake';
+import { getReelEffect } from '@/lib/reels/effects';
 import { bakeReelPhotoSlideshow } from '@/lib/reels/photo-slideshow';
 import {
   finalizeBakedVideo,
@@ -93,6 +94,7 @@ export default function ReelsPage() {
     DEFAULT_SLIDESHOW_PRESET_ID,
   );
   const [loopPhotos, setLoopPhotos] = useState(false);
+  const [effectId, setEffectId] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledFor, setScheduledFor] = useState(defaultScheduleValue);
@@ -168,19 +170,14 @@ export default function ReelsPage() {
           : narration.ready
             ? 'ready'
             : 'off';
-  const renderLabel = sourceMode === 'photos'
-    ? narration.enabled
-      ? attachments.length
-        ? 'narration, animations, and photos'
-        : 'narration and photos'
-      : attachments.length
-        ? 'photos and animations'
-        : 'photos'
-    : narration.enabled
-      ? attachments.length
-        ? 'narration and animations'
-        : 'narration'
-      : attachmentLabel;
+  const renderLabel = [
+    narration.enabled ? 'narration' : null,
+    attachments.length ? 'animations' : null,
+    sourceMode === 'photos' ? 'photos' : null,
+    getReelEffect(effectId)?.name ?? null,
+  ]
+    .filter(Boolean)
+    .join(' + ') || attachmentLabel;
   const effectiveLoopPhotos = Boolean(
     sourceMode === 'photos' &&
       narration.enabled &&
@@ -460,6 +457,7 @@ export default function ReelsPage() {
     const submitSlideshowPresetId = slideshowPresetId;
     const submitLoopPhotos = effectiveLoopPhotos;
     const submitShowWaveform = showWaveform;
+    const submitEffectId = effectId;
     const submitCaption = caption;
     const submitAttachments = attachments;
     const submitValues = presetValues;
@@ -489,6 +487,7 @@ export default function ReelsPage() {
             presetId: submitSlideshowPresetId,
             loopPhotos: submitLoopPhotos,
             showWaveform: submitShowWaveform,
+            effectId: submitEffectId,
             onProgress: setRenderPct,
             signal: controller.signal,
           });
@@ -513,7 +512,10 @@ export default function ReelsPage() {
         if (!submitFile || !submitFileUrl) {
           throw new Error('The reel preview is not ready yet.');
         }
-        const needsBake = submitAttachments.length > 0 || Boolean(submitNarration);
+        const needsBake =
+          submitAttachments.length > 0 ||
+          Boolean(submitNarration) ||
+          Boolean(submitEffectId);
         if (needsBake) {
           const bake = () =>
             bakeReelAnimation({
@@ -522,9 +524,10 @@ export default function ReelsPage() {
               values: submitValues,
               narration: submitNarration?.blob,
               originalAudioVolume: submitNarration ? submitOriginalVolume : undefined,
+              effectId: submitEffectId,
               onProgress: setRenderPct,
             });
-          const baked = submitNarration
+          const baked = submitNarration || submitEffectId
             ? await bake()
             : await bake().catch((error: unknown) => {
                 toast.warning('Posting without the animation', {
@@ -553,7 +556,7 @@ export default function ReelsPage() {
                   : undefined,
               );
             } catch (error) {
-              if (submitNarration) throw error;
+              if (submitNarration || submitEffectId) throw error;
               toast.warning('Posting without the animation', {
                 description:
                   error instanceof Error
@@ -680,6 +683,7 @@ export default function ReelsPage() {
         setSourceMode('video');
         setSlideshowPresetId(DEFAULT_SLIDESHOW_PRESET_ID);
         setLoopPhotos(false);
+        setEffectId(null);
         setCaption('');
         narration.reset();
         setScheduleOn(false);
@@ -787,6 +791,8 @@ export default function ReelsPage() {
           slots={slots}
           loops={loops}
           values={presetValues}
+          effectId={effectId}
+          onEffectChange={setEffectId}
           onSelect={(slot, id) =>
             setSlots((current) => ({ ...current, [slot]: id }))
           }
@@ -892,7 +898,9 @@ export default function ReelsPage() {
               ? 'Uploading the video to storage — do not close this tab.'
               : renderPct != null
               ? `Baking ${renderLabel} into the reel — keep this tab open.`
-              : narration.enabled
+              : effectId
+                ? `${getReelEffect(effectId)?.name ?? 'The effect'} runs for the whole reel when you post.`
+                : narration.enabled
                 ? 'Narration is rendered into the reel when you post.'
                 : attachments.length
                   ? `${attachmentLabel} ${attachments.length > 1 ? 'are' : 'is'} rendered into the reel when you post.`
@@ -936,6 +944,7 @@ export default function ReelsPage() {
             photoDuration={photoDuration}
             photoWaveform={showWaveform}
             narrationPeaks={narrationPeaks}
+            effectId={effectId}
           />
         </div>
       </div>

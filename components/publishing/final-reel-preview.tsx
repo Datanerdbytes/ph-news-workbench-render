@@ -26,6 +26,7 @@ import {
   drawReelPhotoFrame,
   loadReelPhotoImages,
 } from '@/lib/reels/photo-slideshow';
+import { drawReelEffect } from '@/lib/reels/effects';
 
 const OVERLAY_W = 810; // 0.75× of the 1080×1920 design space
 const OVERLAY_H = 1440;
@@ -66,6 +67,7 @@ export function FinalReelPreview({
   photoDuration = 0,
   photoWaveform = true,
   narrationPeaks = null,
+  effectId = null,
 }: {
   videoUrl: string | null;
   caption: string;
@@ -84,6 +86,7 @@ export function FinalReelPreview({
   photoDuration?: number;
   photoWaveform?: boolean;
   narrationPeaks?: number[] | null;
+  effectId?: string | null;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -140,7 +143,7 @@ export function FinalReelPreview({
   // result. Camera presets (scale) transform the video element itself.
   const hasOverlay =
     Boolean(videoUrl) &&
-    attachmentsFromSlots(slots, loops).length > 0;
+    (attachmentsFromSlots(slots, loops).length > 0 || Boolean(effectId));
   const coverPreview = hasOverlay || hasNarration;
 
   useEffect(() => {
@@ -194,6 +197,7 @@ export function FinalReelPreview({
       values,
       narrationPeaks: photoWaveform && hasNarration ? narrationPeaks : null,
       narrationDuration,
+      effectId,
     });
   }, [
     photoMode,
@@ -210,6 +214,7 @@ export function FinalReelPreview({
     hasNarration,
     narrationPeaks,
     narrationDuration,
+    effectId,
   ]);
 
   useEffect(() => {
@@ -258,6 +263,16 @@ export function FinalReelPreview({
       }
       video.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
       ctx.clearRect(0, 0, OVERLAY_W, OVERLAY_H);
+      if (effectId) {
+        const ambientTime = Math.max(
+          video.currentTime,
+          hasNarration ? audioRef.current?.currentTime ?? 0 : 0,
+        );
+        ctx.save();
+        ctx.scale(OVERLAY_W / 1080, OVERLAY_H / 1920);
+        drawReelEffect(ctx, effectId, ambientTime);
+        ctx.restore();
+      }
       for (const { effect, local } of frames) {
         const draw = effectRenderer(effect);
         if (!draw) continue;
@@ -272,7 +287,7 @@ export function FinalReelPreview({
       cancelAnimationFrame(raf);
       video.style.transform = '';
     };
-  }, [hasOverlay, slots, loops, values, videoUrl]);
+  }, [hasOverlay, slots, loops, values, videoUrl, effectId, hasNarration]);
 
   useEffect(() => {
     const video = videoRef.current;

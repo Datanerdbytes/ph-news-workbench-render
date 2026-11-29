@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { bakeReelAnimation, composeFrame } from "./bake";
+import { drawReelEffect } from "./effects";
 import {
   breaking,
   endcard,
@@ -7,6 +8,13 @@ import {
   planEffects,
   type ReelAttachment,
 } from "@/lib/reels/presets";
+
+vi.mock("./effects", () => ({
+  drawReelEffect: vi.fn(),
+  getReelEffect: vi.fn((effectId: string | null | undefined) =>
+    effectId === "midnight-ink" ? { id: "midnight-ink" } : null,
+  ),
+}));
 
 /**
  * bakeReelAnimation drives the browser's video + canvas + MediaRecorder
@@ -502,6 +510,36 @@ describe("bakeReelAnimation", () => {
     expect(recorder.start).toHaveBeenCalledWith(250);
   });
 
+  it("records an effect-only reel without animation attachments", async () => {
+    installBrowserStubs((element) => {
+      setTimeout(() => element.onended?.(new Event("ended")), 0);
+      return Promise.resolve();
+    });
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      effectId: "midnight-ink",
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(recorder.start).toHaveBeenCalledWith(250);
+  });
+
+  it("rejects an unknown ambient effect before recording", async () => {
+    installBrowserStubs(() => Promise.resolve());
+    await expect(
+      bakeReelAnimation({
+        videoUrl: "blob:x",
+        attachments: [],
+        values: {},
+        effectId: "ghost",
+      }),
+    ).rejects.toThrow("Unknown reel effect.");
+    expect(recorder.start).not.toHaveBeenCalled();
+  });
+
   it("holds the final frame until longer narration finishes", async () => {
     installBrowserStubs(
       (element) => {
@@ -558,6 +596,30 @@ describe("composeFrame", () => {
   function effects(attachments: ReelAttachment[], duration = 30) {
     return planEffects(attachments, duration, {});
   }
+
+  it("draws the ambient effect after footage and before slot overlays", () => {
+    const drawFootage = vi.fn();
+    const headlineSpy = vi.spyOn(headline, "draw");
+    const effectMock = drawReelEffect as unknown as Mock;
+    effectMock.mockClear();
+    composeFrame(
+      ctx,
+      effects([{ presetId: "headline", slot: "start", loop: false }]),
+      1,
+      drawFootage,
+      "midnight-ink",
+      7,
+    );
+
+    expect(effectMock).toHaveBeenCalledWith(ctx, "midnight-ink", 7);
+    expect(drawFootage.mock.invocationCallOrder[0]).toBeLessThan(
+      effectMock.mock.invocationCallOrder[0],
+    );
+    expect(effectMock.mock.invocationCallOrder[0]).toBeLessThan(
+      headlineSpy.mock.invocationCallOrder[0],
+    );
+    headlineSpy.mockRestore();
+  });
 
   it("draws the footage once, with the active camera zoom applied", () => {
     const drawFootage = vi.fn();

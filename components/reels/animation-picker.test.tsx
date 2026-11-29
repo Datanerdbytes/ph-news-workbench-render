@@ -6,6 +6,9 @@ import { useState, type ReactNode } from "react";
 vi.mock("@/lib/reels/presets.preview", () => ({
   mountPreset: vi.fn(() => null),
 }));
+vi.mock("@/lib/reels/effects.preview", () => ({
+  mountReelEffect: vi.fn(() => null),
+}));
 vi.mock("@/components/publishing/publish-page", () => ({
   FieldLabel: ({
     htmlFor,
@@ -39,11 +42,14 @@ function Harness({
     middle: false,
     end: false,
   });
+  const [effectId, setEffectId] = useState<string | null>(null);
   return (
     <AnimationPicker
       slots={slots}
       loops={loops}
       values={defaultPresetValues()}
+      effectId={effectId}
+      onEffectChange={setEffectId}
       onSelect={(slot, id) => setSlots((current) => ({ ...current, [slot]: id }))}
       onLoopChange={(slot, loop) => setLoops((current) => ({ ...current, [slot]: loop }))}
       onFieldChange={onFieldChange}
@@ -69,6 +75,47 @@ function presetCard(name: string): HTMLButtonElement {
 afterEach(cleanup);
 
 describe("AnimationPicker", () => {
+  it("places an accessible Effects tab beside Animations with keyboard navigation", () => {
+    render(<Harness />);
+    const animations = screen.getByRole("tab", { name: "Animations" });
+    const effects = screen.getByRole("tab", { name: "Effects" });
+    expect(animations).toHaveAttribute("aria-selected", "true");
+    expect(effects).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(animations, { key: "ArrowRight" });
+    expect(effects).toHaveFocus();
+    expect(effects).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Effects" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(effects, { key: "ArrowLeft" });
+    expect(animations).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+  });
+
+  it("selects and removes Midnight Ink without losing animation selections", () => {
+    render(<Harness />);
+    fireEvent.click(presetCard("Kinetic Headline"));
+    fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
+    const effectCard = screen.getByRole("button", { name: /Midnight-blue tint/ });
+    fireEvent.click(effectCard);
+    expect(effectCard).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Animations" }));
+    expect(screen.getByLabelText("Headline text")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
+    expect(screen.getByRole("button", { name: /Midnight-blue tint/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Midnight Ink effect" }));
+    expect(screen.getByRole("button", { name: /Midnight-blue tint/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
   it("opens on the start slot and only offers start-compatible presets", () => {
     render(<Harness />);
     expect(slotTab("Start").getAttribute("aria-pressed")).toBe("true");

@@ -4,6 +4,14 @@ import {
   drawReelPhotoFrame,
   planReelPhotoTiming,
 } from "./photo-slideshow";
+import { drawReelEffect } from "./effects";
+
+vi.mock("./effects", () => ({
+  drawReelEffect: vi.fn(),
+  getReelEffect: vi.fn((effectId: string | null | undefined) =>
+    effectId === "midnight-ink" ? { id: "midnight-ink" } : null,
+  ),
+}));
 
 let clock = 0;
 let closes: number[];
@@ -175,6 +183,31 @@ describe("planReelPhotoTiming", () => {
 });
 
 describe("drawReelPhotoFrame", () => {
+  it("draws Midnight Ink after photos and before animation overlays", () => {
+    installBrowserStubs();
+    const image = {
+      naturalWidth: 1080,
+      naturalHeight: 1920,
+    } as HTMLImageElement;
+    const effectMock = drawReelEffect as unknown as Mock;
+    effectMock.mockClear();
+    drawReelPhotoFrame(context as unknown as CanvasRenderingContext2D, {
+      images: [image],
+      time: 2,
+      duration: 3,
+      presetId: "straight",
+      loopPhotos: false,
+      attachments: [],
+      values: {},
+      effectId: "midnight-ink",
+    });
+
+    expect(effectMock).toHaveBeenCalledWith(context, "midnight-ink", 2);
+    expect(context.drawImage.mock.invocationCallOrder[0]).toBeLessThan(
+      effectMock.mock.invocationCallOrder[0],
+    );
+  });
+
   it("cover-crops photos into the vertical design space", () => {
     installBrowserStubs();
     const image = {
@@ -222,6 +255,40 @@ describe("bakeReelPhotoSlideshow", () => {
     expect(narrationStart).not.toHaveBeenCalled();
     expect(progress.mock.calls.at(-1)?.[0]).toBe(1);
     expect(closes).toHaveLength(1);
+  });
+
+  it("records Midnight Ink into a photo slideshow", async () => {
+    installBrowserStubs();
+    const blob = await bakeReelPhotoSlideshow({
+      images: ["blob:one"],
+      attachments: [],
+      values: {},
+      presetId: "straight",
+      loopPhotos: false,
+      effectId: "midnight-ink",
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(drawReelEffect).toHaveBeenCalledWith(
+      context,
+      "midnight-ink",
+      expect.any(Number),
+    );
+  });
+
+  it("rejects an unknown ambient effect before recording", async () => {
+    installBrowserStubs();
+    await expect(
+      bakeReelPhotoSlideshow({
+        images: ["blob:one"],
+        attachments: [],
+        values: {},
+        presetId: "straight",
+        loopPhotos: false,
+        effectId: "ghost",
+      }),
+    ).rejects.toThrow("Unknown reel effect.");
+    expect(recorder.start).not.toHaveBeenCalled();
   });
 
   it("mixes narration into a photo-only reel", async () => {
