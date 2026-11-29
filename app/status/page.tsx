@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   CheckCircle2,
   FileText,
@@ -29,6 +31,7 @@ type Draft = {
 };
 
 export default function StatusPage() {
+  const router = useRouter();
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -203,39 +206,56 @@ export default function StatusPage() {
             <>
               <div className="divide-y divide-border/50">
                 {drafts.map((draft) => (
-                  <Link
+                  <div
                     key={draft.id}
-                    href={`/drafts/${draft.id}`}
-                    className="group grid gap-2 px-5 py-4 transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                    className="group grid gap-2 px-5 py-4 transition-colors hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusPill status={draft.status} />
-                        <span className="text-[11px] tabular-nums text-muted-foreground">
-                          Draft #{draft.id}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 truncate font-heading text-[17px] leading-snug">
-                        {draft.news_title ?? 'Unknown story'}
-                      </p>
-                      <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-                        <span>{formatDateTime(draft.created_at)}</span>
-                        <span aria-hidden>·</span>
-                        <span className="font-mono text-[10px]">
-                          {draft.correlation_id.slice(0, 8)}
-                        </span>
-                      </p>
-                      {draft.error_message && (
-                        <p className="mt-1.5 line-clamp-2 text-xs text-destructive">
-                          {draft.error_message}
+                    <Link
+                      href={`/drafts/${draft.id}`}
+                      className="grid gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusPill status={draft.status} />
+                          <span className="text-[11px] tabular-nums text-muted-foreground">
+                            Draft #{draft.id}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 truncate font-heading text-[17px] leading-snug">
+                          {draft.news_title ?? 'Unknown story'}
                         </p>
-                      )}
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-                      Open
-                      <ArrowUpRight className="size-3.5" aria-hidden />
-                    </span>
-                  </Link>
+                        <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                          <span>{formatDateTime(draft.created_at)}</span>
+                          <span aria-hidden>·</span>
+                          <span className="font-mono text-[10px]">
+                            {draft.correlation_id.slice(0, 8)}
+                          </span>
+                        </p>
+                        {draft.error_message && (
+                          <p className="mt-1.5 line-clamp-2 text-xs text-destructive">
+                            {draft.error_message}
+                          </p>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+                        Open
+                        <ArrowUpRight className="size-3.5" aria-hidden />
+                      </span>
+                    </Link>
+                    {draft.status === 'failed' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          router.push(`/compose?item=${draft.news_item_id}`)
+                        }
+                        disabled={!draft.news_item_id}
+                      >
+                        Continue in Compose
+                        <ArrowRight className="size-3.5" aria-hidden />
+                      </Button>
+                    )}
+                  </div>
                 ))}
               </div>
               <div className="border-t border-border/50 px-5 py-3 text-center">

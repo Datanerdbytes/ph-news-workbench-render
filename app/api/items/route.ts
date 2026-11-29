@@ -60,13 +60,14 @@ export async function GET(request: Request) {
                n.feed_id, f.title AS feed_title,
                (SELECT d.id FROM drafts d
                  WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id}
+                   AND d.status <> 'failed'
                  ORDER BY d.id DESC LIMIT 1) AS draft_id,
                CASE
                  WHEN EXISTS (SELECT 1 FROM drafts d
                    WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status = 'published')
                    THEN 'published'
                  WHEN EXISTS (SELECT 1 FROM drafts d
-                   WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id})
+                   WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status <> 'failed')
                    THEN 'drafted'
                  ELSE 'pending'
                END AS status
@@ -97,13 +98,14 @@ export async function GET(request: Request) {
              n.feed_id, f.title AS feed_title,
              (SELECT d.id FROM drafts d
                WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id}
+                 AND d.status <> 'failed'
                ORDER BY d.id DESC LIMIT 1) AS draft_id,
              CASE
                WHEN EXISTS (SELECT 1 FROM drafts d
                  WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status = 'published')
                  THEN 'published'
                WHEN EXISTS (SELECT 1 FROM drafts d
-                 WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id})
+                 WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status <> 'failed')
                  THEN 'drafted'
                ELSE 'pending'
              END AS status

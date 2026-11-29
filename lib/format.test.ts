@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  detectDraftLanguage,
   formatCompact,
   formatCost,
   formatDateTime,
@@ -23,6 +24,29 @@ describe("formatDomain", () => {
 
   it("falls back to 'source' for invalid links", () => {
     expect(formatDomain("not a url")).toBe("source");
+  });
+});
+
+describe("detectDraftLanguage", () => {
+  it("recognizes Tagalog news prose by its function words", () => {
+    expect(
+      detectDraftLanguage(
+        "Aalukin ng pamahalaan ang mga residente sa lalawigan para sa bagong programa. Sinabi ng opisyal na hindi pa ito kumpleto.",
+      ),
+    ).toBe("tl");
+  });
+
+  it("keeps English drafts on English", () => {
+    expect(
+      detectDraftLanguage(
+        "The government will provide aid to residents affected by the typhoon. Officials said the program is not yet complete and more updates will follow.",
+      ),
+    ).toBe("en");
+  });
+
+  it("defaults empty or ambiguous text to English", () => {
+    expect(detectDraftLanguage("")).toBe("en");
+    expect(detectDraftLanguage("President Ferdinand Marcos Jr.")).toBe("en");
   });
 });
 

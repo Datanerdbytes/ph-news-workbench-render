@@ -3,7 +3,14 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, ArrowLeft, Check, Copy, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Copy,
+  Trash2,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { AppFrame } from '@/components/app-frame';
 import { StatusPill } from '@/components/status-pill';
@@ -155,6 +162,19 @@ export default function DraftPage({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {draft.status === 'failed' && (
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    onClick={() =>
+                      router.push(`/compose?item=${draft.news_item_id}`)
+                    }
+                    disabled={!draft.news_item_id}
+                  >
+                    Continue in Compose
+                    <ArrowRight className="size-3.5" aria-hidden />
+                  </Button>
+                )}
                 <Button variant="brand" size="sm" onClick={copy} disabled={!draft.text}>
                   {copied ? (
                     <Check className="size-3.5" aria-hidden />
