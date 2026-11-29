@@ -9,7 +9,13 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
   providerSupportsLanguage,
@@ -64,6 +70,13 @@ type VoiceOverPanelProps = {
   onGenerate: () => void;
   onRemove: () => void;
   onDurationChange: (duration: number) => void;
+  onCancel?: () => void;
+  children?: ReactNode;
+  description?: string;
+  missingMediaMessage?: string;
+  unsupportedLanguageMessage?: string;
+  staleMessage?: string;
+  idleMessage?: string;
 };
 
 export function VoiceOverPanel({
@@ -97,6 +110,13 @@ export function VoiceOverPanel({
   onGenerate,
   onRemove,
   onDurationChange,
+  onCancel,
+  children,
+  description = "Narrate the current draft and bake it into your photo or video.",
+  missingMediaMessage = "Add a photo or video to attach the voice-over to a post.",
+  unsupportedLanguageMessage = "AssemblyAI supports English voice-over only. Switch the draft to English or choose Azure Speech in Settings for Filipino or Tagalog.",
+  staleMessage = "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing.",
+  idleMessage = "Generate a voice-over from the current draft.",
 }: VoiceOverPanelProps) {
   const voices = voicesForProvider(provider, clonedVoiceIds);
   const languageSupported = providerSupportsLanguage(provider, language);
@@ -108,7 +128,7 @@ export function VoiceOverPanel({
   } else if (!providerConfigured) {
     blockedReason = `${ttsProviderLabel(provider)} is not configured. Update the voice-over provider or credentials in Settings.`;
   } else if (!languageSupported) {
-    blockedReason = "AssemblyAI supports English voice-over only. Switch the draft to English or choose Azure Speech in Settings for Filipino or Tagalog.";
+    blockedReason = unsupportedLanguageMessage;
   }
   const status = generating
     ? "Generating voice-over…"
@@ -117,13 +137,13 @@ export function VoiceOverPanel({
       : error
         ? error
         : stale
-          ? "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing."
+          ? staleMessage
           : audio
             ? "Voice-over ready."
             : providerRefreshing
               ? "Refreshing the saved voice-over provider…"
               : enabled
-                ? "Generate a voice-over from the current draft."
+                ? idleMessage
                 : "Voice-over is off.";
 
   return (
@@ -164,7 +184,7 @@ export function VoiceOverPanel({
             </div>
           )}
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            Narrate the current draft and bake it into your photo or video.
+            {description}
           </p>
         </div>
         {audio && enabled ? (
@@ -184,6 +204,7 @@ export function VoiceOverPanel({
 
       {enabled ? (
         <div className="mt-3 space-y-4 border-t border-border/60 pt-3">
+          {children}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <p className="text-muted-foreground">
               Provider: <strong className="font-semibold text-foreground">{ttsProviderLabel(provider)}</strong>
@@ -275,7 +296,7 @@ export function VoiceOverPanel({
                 className="mt-0.5 h-4 w-4 shrink-0"
                 aria-hidden="true"
               />
-              Add a photo or video to attach the voice-over to a post.
+              {missingMediaMessage}
             </p>
           ) : null}
 
@@ -313,6 +334,18 @@ export function VoiceOverPanel({
                   ? "Regenerate voice-over"
                   : "Generate voice-over"}
             </Button>
+            {generating && onCancel ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onCancel}
+                disabled={disabled}
+                className="min-h-11"
+              >
+                Cancel
+              </Button>
+            ) : null}
             {audio ? (
               <span className="text-xs text-muted-foreground">
                 {audio.duration > 0
@@ -430,7 +463,7 @@ function WaveformPanelPreview({
       } catch {
         if (!cancelled) setPeaks(null);
       } finally {
-        await context?.close().catch(() => {});
+        await context?.close?.().catch(() => {});
       }
     };
     void decode();

@@ -40,7 +40,7 @@ export async function mountSlideshowPreset(
   box: SlideshowBox,
 ): Promise<PreviewHandle | null> {
   const preset = getSlideshowPreset(presetId);
-  if (!preset || images.length < 2) return null;
+  if (!preset || images.length === 0) return null;
 
   let loaded: HTMLImageElement[];
   try {

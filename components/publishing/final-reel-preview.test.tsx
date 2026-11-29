@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FinalReelPreview } from "./final-reel-preview";
+
+const baseProps = {
+  videoUrl: "blob:reel",
+  caption: "A narrated reel",
+  slots: { start: null, middle: null, end: null },
+  loops: { start: false, middle: false, end: false },
+  values: {},
+};
+
+beforeEach(() => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("FinalReelPreview narration", () => {
+  it("does not autoplay and synchronizes narration with video controls", () => {
+    render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        narrationDuration={12.5}
+        originalAudioVolume={0.25}
+        narrationState="ready"
+      />,
+    );
+
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    expect(video).toHaveClass("object-cover");
+    expect(video.volume).toBe(0.25);
+    expect(audio).toHaveAttribute("src", "blob:narration");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Narration ready · 12.5s",
+    );
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    video.currentTime = 2;
+    fireEvent.play(video);
+    expect(audio.currentTime).toBe(2);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+
+    fireEvent.pause(video);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop preview" }));
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(3);
+    expect(audio.currentTime).toBe(0);
+  });
+
+  it("keeps stale narration out of the preview and restores source volume", () => {
+    const { rerender } = render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:old-narration"
+        originalAudioVolume={0.25}
+        narrationState="ready"
+      />,
+    );
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    expect(video.volume).toBe(0.25);
+
+    rerender(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl={null}
+        originalAudioVolume={0.25}
+        narrationState="stale"
+      />,
+    );
+
+    expect(
+      screen.queryByLabelText("Narration preview audio"),
+    ).not.toBeInTheDocument();
+    expect(video).toHaveClass("object-contain");
+    expect(video.volume).toBe(1);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Narration needs regeneration",
+    );
+  });
+
+  it("clamps original audio volume and updates it without autoplay", () => {
+    const { rerender } = render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        originalAudioVolume={2}
+        narrationState="ready"
+      />,
+    );
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    expect(video.volume).toBe(1);
+
+    rerender(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        originalAudioVolume={-1}
+        narrationState="ready"
+      />,
+    );
+    expect(video.volume).toBe(0);
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  });
+
+  describe("photo slideshow mode", () => {
+    let drawImage: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn(() => ({
+          matches: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      );
+      vi.stubGlobal(
+        "Image",
+        class {
+          naturalWidth = 1080;
+          naturalHeight = 1920;
+          onload: (() => void) | null = null;
+          set src(_value: string) {
+            queueMicrotask(() => this.onload?.());
+          }
+        },
+      );
+      drawImage = vi.fn();
+      const context = {
+        setTransform: vi.fn(),
+        clearRect: vi.fn(),
+        fillRect: vi.fn(),
+        drawImage,
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        scale: vi.fn(),
+      };
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        context as unknown as CanvasRenderingContext2D,
+      );
+      vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    });
+
+    it("loads photos into a vertical canvas without autoplay", async () => {
+      render(
+        <FinalReelPreview
+          {...baseProps}
+          videoUrl={null}
+          photoSources={["blob:one"]}
+          photoDuration={3}
+        />,
+      );
+
+      expect(screen.getByRole("img", { name: "Photo slideshow preview" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("Reel preview")).not.toBeInTheDocument();
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+      expect(screen.getByText("0.0 / 3.0s")).toBeInTheDocument();
+    });
+
+    it("plays, pauses, and seeks synchronized narration", async () => {
+      render(
+        <FinalReelPreview
+          {...baseProps}
+          videoUrl={null}
+          photoSources={["blob:one"]}
+          photoDuration={3}
+          narrationUrl="blob:narration"
+          narrationState="ready"
+        />,
+      );
+
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: "Play" }));
+      expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByRole("slider", { name: "Slideshow preview position" }), {
+        target: { value: "1.5" },
+      });
+      expect(screen.getByText("1.5 / 3.0s")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    });
+
+    it("continues from a new position when seeking during playback", async () => {
+      render(
+        <FinalReelPreview
+          {...baseProps}
+          videoUrl={null}
+          photoSources={["blob:one"]}
+          photoDuration={3}
+        />,
+      );
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
+
+      let now = 0;
+      const callbacks: FrameRequestCallback[] = [];
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Play" }));
+      expect(callbacks).toHaveLength(1);
+      now = 500;
+      await act(async () => callbacks.shift()?.(500));
+      expect(screen.getByText("0.5 / 3.0s")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByRole("slider", { name: "Slideshow preview position" }), {
+        target: { value: "1.5" },
+      });
+      now = 1000;
+      await act(async () => callbacks.shift()?.(1000));
+      expect(screen.getByText("2.0 / 3.0s")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    });
+
+    it("keeps a static preview when reduced motion is requested", async () => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn(() => ({
+          matches: true,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      );
+      render(
+        <FinalReelPreview
+          {...baseProps}
+          videoUrl={null}
+          photoSources={["blob:one"]}
+          photoDuration={3}
+        />,
+      );
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
+      expect(screen.getByRole("button", { name: "Play" })).toBeDisabled();
+      expect(screen.getByText(/Reduced motion is on/)).toBeInTheDocument();
+    });
+  });
+});

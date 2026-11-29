@@ -335,6 +335,38 @@ describe("VoiceOverPanel", () => {
       "Generating voice-over",
     );
   });
+
+  it("supports Reels-specific copy and embedded script controls", () => {
+    render(
+      <VoiceOverPanel
+        {...props({
+          hasMedia: false,
+          description: "Narrate this reel.",
+          missingMediaMessage: "Choose a reel video.",
+          staleMessage: "Regenerate the reel narration.",
+        })}
+      >
+        <label htmlFor="script">Narration script</label>
+        <textarea id="script" />
+      </VoiceOverPanel>,
+    );
+
+    expect(screen.getByText("Narrate this reel.")).toBeInTheDocument();
+    expect(screen.getByText("Choose a reel video.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Narration script")).toBeInTheDocument();
+  });
+
+  it("can expose cancellation during generation", () => {
+    const onCancel = vi.fn();
+    render(
+      <VoiceOverPanel
+        {...props({ generating: true, onCancel })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("VoiceOverPanel waveform overlay", () => {

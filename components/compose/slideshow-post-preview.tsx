@@ -8,10 +8,11 @@ import {
   SLIDESHOW_WIDTH,
 } from "@/lib/videos/slideshow-presets";
 import {
-  computeNarrationPeaks,
   drawNarrationWaveform,
   WAVEFORM_BAR_COUNT,
 } from "@/lib/videos/waveform";
+
+export { useNarrationPeaks } from "@/components/tts/use-narration-peaks";
 
 /** Backing-store size; the element scales it to the preview column. */
 const BOX = { w: 640, h: 360 };
@@ -184,47 +185,4 @@ export function SlideshowCanvasFrame({
 function durationFor(count: number, loop: boolean): number {
   if (loop) return Math.max(1, count) * SLIDESHOW_LOOP_SECONDS;
   return Math.max(4, count * PREVIEW_WINDOW_SECONDS);
-}
-
-/**
- * Decodes the narration once per blob so the preview pill rides the real TTS
- * peaks, like the bake. Falls back to flat bars until (or unless) it lands.
- */
-export function useNarrationPeaks(blob: Blob | null): number[] | null {
-  // Keyed by blob so a new narration falls back to placeholder bars on the
-  // same render it arrives, with no stale peaks flashing through.
-  const [decoded, setDecoded] = useState<{
-    blob: Blob;
-    peaks: number[];
-  } | null>(null);
-
-  useEffect(() => {
-    if (!blob) return;
-    let cancelled = false;
-    let context: AudioContext | undefined;
-    const decode = async () => {
-      try {
-        context = new AudioContext();
-        const buffer = await context.decodeAudioData(
-          await blob.arrayBuffer()
-        );
-        if (!cancelled) {
-          setDecoded({
-            blob,
-            peaks: computeNarrationPeaks(buffer, WAVEFORM_BAR_COUNT),
-          });
-        }
-      } catch {
-        // Undecodable narration keeps the placeholder bars.
-      } finally {
-        await context?.close().catch(() => {});
-      }
-    };
-    void decode();
-    return () => {
-      cancelled = true;
-    };
-  }, [blob]);
-
-  return decoded && decoded.blob === blob ? decoded.peaks : null;
 }
