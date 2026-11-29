@@ -41,11 +41,10 @@ export async function POST(req: Request) {
           '- Close with the context that makes the story land — what led up to it, why it matters, or what happens next, whatever the source gives. A reader new to the topic should finish the post understanding it, not just aware of it.',
         ]),
     '- Plain, conversational words; short lines; no jargon. Rebuild every sentence in your own words; never copy a sentence from the source.',
-    // The Tagalog draft doubles as the voice-over script, and the Filipino TTS
-    // voice reads digits and Tagalog number words in Tagalog. Filipino
-    // newsreaders say numbers in English, so the words have to say so.
+    // The Tagalog draft doubles as the voice-over script. Keep number wording
+    // explicit; the TTS layer also normalizes any numeric tokens that remain.
     ...(lang === 'Tagalog'
-      ? ['- Write every number as English words (five, thirty percent, two thousand twenty-four), never in Tagalog: the post is read aloud, and the voice reads English numbers most naturally.']
+      ? ['- Write every number as English words, including dates, times, decimals, percentages, currency, and large numbers (May twelve, two thousand twenty-six; ten thirty; three point five; thirty percent; one thousand two hundred pesos). Keep the surrounding prose in natural Tagalog; never use digits or Tagalog number words.']
       : []),
     '- Every fact must come from the source — its background and explanation paragraphs are yours to use. Never invent numbers, names, quotes, or outcomes; if the source does not say it, leave it out.',
     '- Tone: informative, neutral.',

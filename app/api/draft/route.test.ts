@@ -116,6 +116,8 @@ describe("POST /api/draft", () => {
     expect(promptSent()).toContain(article);
     expect(promptSent()).toContain("in Tagalog");
     expect(promptSent()).toContain("Write every number as English words");
+    expect(promptSent()).toContain("dates, times, decimals, percentages, currency");
+    expect(promptSent()).toContain("never use digits or Tagalog number words");
     expect(promptSent()).not.toContain("short summary only");
   });
 

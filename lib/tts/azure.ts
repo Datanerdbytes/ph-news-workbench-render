@@ -4,8 +4,10 @@ import {
   type TtsSynthesisResult,
 } from "./shared";
 import {
+  addFilipinoSpeechPauses,
   ANGELO_NEWS_VOICE_ID,
   buildAngeloNewsSSML,
+  prepareFilipinoSpeechText,
 } from "./angelo";
 import {
   getTtsVoice,
@@ -72,7 +74,13 @@ export function buildTtsSsml(
   const voice = getTtsVoice(voiceId);
   const rate = Math.round((speed - 1) * 100);
   const rateValue = `${rate >= 0 ? "+" : ""}${rate}%`;
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.id}"><prosody rate="${rateValue}">${escapeXml(text)}</prosody></voice></speak>`;
+  const isFilipino = voice.locale === "fil-PH";
+  const preparedText = isFilipino
+    ? prepareFilipinoSpeechText(text)
+    : text;
+  const escaped = escapeXml(preparedText);
+  const content = isFilipino ? addFilipinoSpeechPauses(escaped) : escaped;
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.id}"><prosody rate="${rateValue}">${content}</prosody></voice></speak>`;
 }
 
 function providerError(status: number): TtsError {
@@ -120,16 +128,21 @@ export async function synthesizeSpeech(input: {
   }
 
   const { key, url } = speechEndpoint();
+  const voice = getTtsVoice(input.voiceId);
+  const spokenText =
+    voice.locale === "fil-PH"
+      ? prepareFilipinoSpeechText(input.text)
+      : input.text;
   // Only the news-anchor voice gets the broadcast SSML treatment; every other
   // voice keeps the generic per-voice markup.
   const isNewsAnchor = input.voiceId === ANGELO_NEWS_VOICE_ID;
   const ssml = isNewsAnchor
-    ? buildAngeloNewsSSML(input.text, { speed: input.speed })
-    : buildTtsSsml(input.text, input.voiceId, input.speed);
+    ? buildAngeloNewsSSML(spokenText, { speed: input.speed })
+    : buildTtsSsml(spokenText, input.voiceId, input.speed);
   const outputFormat = isNewsAnchor
     ? BROADCAST_OUTPUT_FORMAT
     : DEFAULT_OUTPUT_FORMAT;
-  await reserveTtsQuota(input.workspaceId, input.text.length);
+  await reserveTtsQuota(input.workspaceId, spokenText.length);
 
   let response: Response;
   try {
@@ -186,6 +199,6 @@ export async function synthesizeSpeech(input: {
   return {
     audio,
     voiceId: input.voiceId,
-    characters: input.text.length,
+    characters: spokenText.length,
   };
 }

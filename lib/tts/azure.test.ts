@@ -35,6 +35,53 @@ describe("buildTtsSsml", () => {
     expect(ssml).toContain('rate="+10%"');
     expect(ssml).toContain("A &amp; &lt;B&gt; &quot;C&quot;");
   });
+
+  it("verbalizes Filipino numerals in English without unsupported SSML", () => {
+    const ssml = buildTtsSsml(
+      "Noong Mayo 12, 2026, bandang 10:30 ng gabi, may 3.5 milyong pasahero, 25% dagdag, at ₱1,234.50 halaga.",
+      "fil-PH-BlessicaNeural",
+      1,
+    );
+    const spokenText = ssml.replace(/<[^>]+>/g, "");
+
+    expect(spokenText).toContain("Mayo twelve, two thousand twenty-six");
+    expect(spokenText).toContain("ten thirty");
+    expect(spokenText).toContain("three point five");
+    expect(spokenText).toContain("twenty-five percent");
+    expect(spokenText).toContain(
+      "one thousand two hundred thirty-four pesos and fifty centavos",
+    );
+    expect(spokenText).not.toMatch(/\d/);
+    expect(ssml).not.toContain("<lang");
+    expect(ssml).not.toContain("<say-as");
+  });
+
+  it("leaves English voice numerals in their native format", () => {
+    const ssml = buildTtsSsml(
+      "On 2026-05-12 at 10:30, 25% more passengers paid ₱1,234.50.",
+      "en-PH-RosaNeural",
+      1,
+    );
+
+    expect(ssml).toContain("2026-05-12");
+    expect(ssml).toContain("10:30");
+    expect(ssml).toContain("25%");
+    expect(ssml).toContain("₱1,234.50");
+  });
+
+  it("applies Filipino acronyms and news pauses to the default voice", () => {
+    const ssml = buildTtsSsml(
+      "Nagsalita ang MMDA:\n\nNasa EDSA ang PNP.",
+      "fil-PH-BlessicaNeural",
+      1,
+    );
+
+    expect(ssml).toContain("M-M-D-A");
+    expect(ssml).toContain("Edsa");
+    expect(ssml).toContain("P-N-P");
+    expect(ssml).toContain("M-M-D-A: <break");
+    expect(ssml).toContain('<break time="450ms"/>');
+  });
 });
 
 describe("synthesizeSpeech", () => {
@@ -79,6 +126,32 @@ describe("synthesizeSpeech", () => {
     expect(quotaCall[1]).toEqual(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
     expect(quotaCall[2]).toBe("ws1");
     expect(quotaCall.slice(1)).toContain(12);
+  });
+
+  it("reserves quota for the expanded Filipino spoken text", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await synthesizeSpeech({
+      text: "May 1, 2026: MMDA",
+      voiceId: "fil-PH-BlessicaNeural",
+      speed: 1,
+      workspaceId: "ws1",
+      correlationId: "corr-7",
+    });
+    const expectedText = "May one, two thousand twenty-six: M-M-D-A";
+    const body = fetchMock.mock.calls[0][1].body as string;
+    const quotaCall = sqlMock.mock.calls[0];
+
+    expect(body).toContain("May one, two thousand twenty-six:");
+    expect(body).toContain("M-M-D-A");
+    expect(result.characters).toBe(expectedText.length);
+    expect(quotaCall.slice(1)).toContain(expectedText.length);
   });
 
   it("applies the news-anchor SSML and broadcast format to fil-PH-AngeloNeural", async () => {
