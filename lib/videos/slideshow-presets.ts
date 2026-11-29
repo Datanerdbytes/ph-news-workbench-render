@@ -12,6 +12,18 @@ export const SLIDESHOW_HEIGHT = 1080;
 
 export type SlideshowBox = { w: number; h: number };
 
+/** How long each photo holds the frame in loop mode, seconds. */
+export const SLIDESHOW_LOOP_SECONDS = 3;
+
+export type SlideshowDrawOptions = {
+  /**
+   * Repeat the photos on a fixed dwell instead of stretching them across the
+   * whole narration, so a long voice-over keeps moving. A narration too short
+   * for one full pass still shows every photo once.
+   */
+  loop?: boolean;
+};
+
 export type SlideshowPreset = {
   id: string;
   name: string;
@@ -23,6 +35,7 @@ export type SlideshowPreset = {
     t: number,
     duration: number,
     box: SlideshowBox,
+    options?: SlideshowDrawOptions,
   ) => void;
 };
 
@@ -112,14 +125,39 @@ function drawStraightFrame(
   t: number,
   duration: number,
   box: SlideshowBox,
+  options?: SlideshowDrawOptions,
 ): void {
-  const image = images[straightImageIndex(images.length, t, duration)];
+  const index = straightImageIndex(
+    images.length,
+    t,
+    duration,
+    options?.loop ?? false,
+  );
+  const image = images[index];
   if (image) drawSlideshowImage(context, image, box.w, box.h);
 }
 
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+/**
+ * Per-photo dwell in loop mode. Capped at an even split so a narration shorter
+ * than `count × SLIDESHOW_LOOP_SECONDS` still shows every photo once.
+ */
+function loopWindow(count: number, duration: number): number {
+  return Math.max(0.001, Math.min(SLIDESHOW_LOOP_SECONDS, duration / count));
+}
+
 /** Equal windows, like the original slideshow: photo i owns [i·w, (i+1)·w). */
-function straightImageIndex(count: number, t: number, duration: number): number {
+function straightImageIndex(
+  count: number,
+  t: number,
+  duration: number,
+  loop: boolean,
+): number {
   if (count <= 0) return 0;
+  if (loop) return Math.floor(t / loopWindow(count, duration)) % count;
   return Math.min(count - 1, Math.floor((t / duration) * count));
 }
 
@@ -142,23 +180,39 @@ const CAROUSEL_VISIBLE_SPAN = 1.2; // |d| beyond this paints no visible pixels
 
 /**
  * Photo-space progress: whole part = photo in focus, fraction = eased move
- * toward the next photo during the tail of each window.
+ * toward the next photo during the tail of each window. In loop mode the
+ * sequence wraps, so the last photo moves back to the first.
  */
-function carouselProgress(count: number, t: number, duration: number): number {
-  const window = count > 0 ? duration / count : 0;
-  if (window <= 0) return 0;
-  const index = Math.min(count - 1, Math.floor(t / window));
-  const local = Math.min(1, Math.max(0, (t - index * window) / window));
+function carouselStep(
+  count: number,
+  t: number,
+  duration: number,
+  loop: boolean,
+): { progress: number; index: number; cycle: number } {
+  if (count <= 0) return { progress: 0, index: 0, cycle: 0 };
+  const window = loop ? loopWindow(count, duration) : duration / count;
+  if (window <= 0) return { progress: 0, index: 0, cycle: 0 };
+  const cycle = Math.floor(t / window);
+  const index = loop
+    ? ((cycle % count) + count) % count
+    : Math.min(count - 1, cycle);
+  const local = clamp01(t / window - cycle);
   const transitionFraction = Math.min(
     CAROUSEL_MAX_TRANSITION_FRACTION,
     CAROUSEL_TRANSITION_SECONDS / window,
   );
   const moveStart = 1 - transitionFraction;
-  const moving = index < count - 1 && local >= moveStart;
+  const moving = local >= moveStart && (loop || index < count - 1);
   const eased = moving
     ? easeInOutCubic((local - moveStart) / transitionFraction)
     : 0;
-  return index + eased;
+  return { progress: index + eased, index, cycle };
+}
+
+/** Shortest signed distance between photos on the ring, in [-count/2, count/2). */
+function wrapDelta(delta: number, count: number): number {
+  const half = count / 2;
+  return ((((delta + half) % count) + count) % count) - half;
 }
 
 function drawCarouselFrame(
@@ -167,13 +221,21 @@ function drawCarouselFrame(
   t: number,
   duration: number,
   box: SlideshowBox,
+  options?: SlideshowDrawOptions,
 ): void {
   const count = images.length;
   if (!count) return;
+  const loop = options?.loop ?? false;
+  const window = loop ? loopWindow(count, duration) : duration / count;
   drawBackdrop(context, box);
   if (count === 1) {
-    // A lone photo fronts the frame with a gentle push-in, cover-style.
-    const progress = duration > 0 ? Math.min(1, Math.max(0, t / duration)) : 0;
+    // A lone photo fronts the frame with a gentle push-in, cover-style. In
+    // loop mode each dwell restarts the push-in.
+    const progress = loop
+      ? clamp01(t / window - Math.floor(t / window))
+      : duration > 0
+        ? clamp01(t / duration)
+        : 0;
     drawSlideshowCard(context, images[0], {
       x: 0,
       y: 0,
@@ -183,8 +245,8 @@ function drawCarouselFrame(
     });
     return;
   }
-  const window = duration / count;
-  const progress = carouselProgress(count, t, duration);
+  const step = carouselStep(count, t, duration, loop);
+  const progress = step.progress;
   const baseCardWidth = box.w * CAROUSEL_CARD_WIDTH;
   const baseCardHeight = box.h * CAROUSEL_CARD_HEIGHT;
   const centerX = box.w / 2;
@@ -193,15 +255,24 @@ function drawCarouselFrame(
   // |d| = how far a photo is from the focus slot; paint back-to-front so the
   // focused card lands on top.
   const cards = images
-    .map((image, index) => ({ image, index, d: progress - index }))
+    .map((image, index) => ({
+      image,
+      index,
+      d: loop ? wrapDelta(progress - index, count) : progress - index,
+    }))
     .filter(({ d }) => Math.abs(d) <= CAROUSEL_VISIBLE_SPAN)
     .sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
   for (const { image, index, d } of cards) {
     const side = Math.min(1, Math.abs(d));
     // Each photo pushes in slowly across its own window; neighbors rest at
-    // the ends of that ramp. Side cards shrink back, squeeze, tilt, and
-    // darken as they recede.
-    const age = Math.min(1, Math.max(0, (t - index * window) / window));
+    // the ends of that ramp. In loop mode the ramp follows the ring, so the
+    // photo that just left is fully pushed in and the next one not yet.
+    const age = loop
+      ? clamp01(
+          t / window -
+            (step.cycle - ((step.index - index + count) % count)),
+        )
+      : clamp01((t - index * window) / window);
     const cardScale = 1 - (1 - CAROUSEL_SIDE_SCALE) * side;
     const cardWidth = baseCardWidth * cardScale;
     const cardHeight = baseCardHeight * cardScale;
@@ -251,11 +322,12 @@ export function drawSlideshowFrame(
   duration: number,
   box: SlideshowBox,
   presetId?: string,
+  options?: SlideshowDrawOptions,
 ): void {
   const preset = presetId ? getSlideshowPreset(presetId) : null;
   if (preset) {
-    preset.draw(context, images, t, duration, box);
+    preset.draw(context, images, t, duration, box, options);
     return;
   }
-  drawStraightFrame(context, images, t, duration, box);
+  drawStraightFrame(context, images, t, duration, box, options);
 }

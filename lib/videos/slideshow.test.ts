@@ -340,6 +340,36 @@ describe("bakeNarratedSlideshow", () => {
     expect(drawImage.mock.calls.length).toBeGreaterThan(4);
   });
 
+  it("loops the photos across a long narration when loopPhotos is set", async () => {
+    audioDuration = 8;
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1", "photo-2"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      loopPhotos: true,
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+
+    // 3s dwell: photo 0 holds 0–3s, photo 1 holds 3–6s, then photo 0 again.
+    now = 1_100;
+    frames.shift()?.(1_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 3_100;
+    frames.shift()?.(3_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 6_100;
+    frames.shift()?.(6_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 8_100;
+    frames.shift()?.(8_100);
+
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    const drawn = drawImage.mock.calls.map((call) => call[0]);
+    // Initial frame plus 1.1s on photo 0, 3.1s on photo 1, 6.1s back on photo 0.
+    expect(drawn[0]).toBe(drawn[1]);
+    expect(drawn[2]).not.toBe(drawn[0]);
+    expect(drawn[3]).toBe(drawn[0]);
+  });
+
   it("waits for the avatar ended event after the slideshow timeline expires", async () => {
     const bake = bakeNarratedSlideshow({
       images: ["photo"],

@@ -146,6 +146,56 @@ describe("drawSlideshowFrame — carousel (coverflow)", () => {
   });
 });
 
+describe("drawSlideshowFrame — loop mode", () => {
+  it("repeats the photos every 3s instead of stretching them", () => {
+    const context = makeContext();
+    const first = makeImage();
+    const second = makeImage();
+    const photos = [first, second];
+
+    // 8s of narration with 2 photos: a 3s dwell means the set repeats.
+    drawSlideshowFrame(context, photos, 0.5, 8, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(first, 0, -180, 1920, 1440);
+
+    drawSlideshowFrame(context, photos, 3.5, 8, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(second, 0, -180, 1920, 1440);
+
+    drawSlideshowFrame(context, photos, 6.5, 8, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(first, 0, -180, 1920, 1440);
+  });
+
+  it("still shows every photo once when the narration is short", () => {
+    const context = makeContext();
+    const photos = [makeImage(), makeImage(), makeImage()];
+
+    // 6s of narration with 3 photos: a 3s dwell would need 9s, so the photos
+    // fall back to an even split (2s each) and nothing repeats.
+    drawSlideshowFrame(context, photos, 1.5, 6, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(photos[0], 0, -180, 1920, 1440);
+
+    drawSlideshowFrame(context, photos, 2.5, 6, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(photos[1], 0, -180, 1920, 1440);
+
+    drawSlideshowFrame(context, photos, 5.5, 6, BOX, undefined, { loop: true });
+    expect(context.drawImage).toHaveBeenLastCalledWith(photos[2], 0, -180, 1920, 1440);
+  });
+
+  it("wraps the carousel from the last photo back to the first", () => {
+    const context = makeContext();
+    const photos = [makeImage(), makeImage(), makeImage()];
+
+    // t=9 starts the fourth 3s window: photo 0 is back in focus, photo 2 has
+    // slid off to the left, and photo 1 waits on the right.
+    drawSlideshowFrame(context, photos, 9, 12, BOX, "carousel", { loop: true });
+
+    expect(vi.mocked(context.translate).mock.calls).toEqual([
+      [expect.closeTo(2016, 6), 540], // photo 1: right slot
+      [expect.closeTo(-96, 6), 540], // photo 2: left slot
+      [expect.closeTo(960, 6), 540], // photo 0: focused
+    ]);
+  });
+});
+
 describe("drawSlideshowCard", () => {
   it("cover-fits the photo into the card and darkens when asked", () => {
     const context = makeContext();

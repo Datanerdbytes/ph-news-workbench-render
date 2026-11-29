@@ -51,6 +51,23 @@ describe("FacebookPreview", () => {
     expect(screen.getByText("+1")).toBeInTheDocument();
   });
 
+  it("swaps the attachment tiles for a supplied media slot", () => {
+    render(
+      <FacebookPreview
+        text="x"
+        imageUrls={["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]}
+        media={<video aria-label="Slideshow video preview" />}
+      />
+    );
+    expect(
+      screen.getByLabelText("Slideshow video preview")
+    ).toBeInTheDocument();
+    // No photo tiles alongside the media — only the avatar fallback remains.
+    expect(
+      screen.queryAllByRole("img", { name: /Post attachment/ })
+    ).toHaveLength(0);
+  });
+
   it("falls back to initials for the page avatar when there is no picture", () => {
     render(<FacebookPreview text="x" pageName="The Daily Buzz" />);
     // PageAvatar renders the first letter, uppercased.

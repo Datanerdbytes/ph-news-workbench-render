@@ -75,7 +75,11 @@ vi.mock("@/components/publishing/schedule-retry-dialog", () => ({
 }));
 
 vi.mock("@/components/assistant-chat", () => ({ AssistantChat: () => null }));
-vi.mock("@/components/facebook-preview", () => ({ FacebookPreview: () => null }));
+vi.mock("@/components/facebook-preview", () => ({
+  // Surfaces the media slot so the rail's slideshow gate is observable; the
+  // real preview's tile-vs-slot behaviour is covered by its own unit test.
+  FacebookPreview: ({ media }: { media?: ReactNode }) => <div>{media}</div>,
+}));
 vi.mock("@/components/compose/avatar-overlay-editor", () => ({
   AvatarOverlayEditor: () => null,
 }));
@@ -88,10 +92,14 @@ vi.mock("@/components/videos/video-animation-overlay", () => ({
 vi.mock("@/components/compose/slideshow-style-picker", () => ({
   SlideshowStylePicker: ({
     presetId,
+    loopPhotos,
     onSelect,
+    onLoopChange,
   }: {
     presetId: string;
+    loopPhotos: boolean;
     onSelect: (presetId: string) => void;
+    onLoopChange: (loop: boolean) => void;
   }) => (
     <section aria-label="Slideshow animation">
       <button
@@ -107,6 +115,15 @@ vi.mock("@/components/compose/slideshow-style-picker", () => ({
         onClick={() => onSelect("carousel")}
       >
         Carousel
+      </button>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={loopPhotos}
+        aria-label="Loop the photos"
+        onClick={() => onLoopChange(!loopPhotos)}
+      >
+        Loop the photos
       </button>
     </section>
   ),
@@ -780,6 +797,93 @@ describe("ComposePage voice-over settings", () => {
   });
 });
 
+describe("ComposePage read-original link", () => {
+  it("links the loaded story's article from the draft header", async () => {
+    await openComposer();
+    const link = screen.getByRole("link", { name: /Read original/ });
+    expect(link).toHaveAttribute("href", "https://example.com/story");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+  });
+});
+
+describe("ComposePage draft language", () => {
+  it("syncs the language toggle to a saved Tagalog draft so regenerating keeps Tagalog", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [
+            {
+              id: 1,
+              title: "Test story",
+              summary: "A story for voice-over tests",
+              link: "https://example.com/story",
+              status: "drafted",
+              draft_id: 501,
+            },
+          ],
+        });
+      }
+      if (url === "/api/drafts/501") {
+        return jsonResponse({
+          id: 501,
+          news_item_id: 1,
+          text: "Aalukin ng pamahalaan ang mga residente sa lalawigan para sa bagong programa. Sinabi ng opisyal na hindi pa ito kumpleto.",
+          model: "google/gemma-4-31b-it:free",
+          input_tokens: 120,
+          output_tokens: 40,
+          estimated_cost: 0,
+          status: "drafted",
+          correlation_id: "c-501",
+          error_message: null,
+          created_at: "2026-11-29T00:00:00Z",
+        });
+      }
+      if (url === "/api/draft") {
+        return jsonResponse({
+          text: "Binago ng pamahalaan ang programa.",
+          inputTokens: 130,
+          outputTokens: 45,
+          estimatedCost: 0,
+        });
+      }
+      if (url === "/api/workspace") {
+        const response = await workspaceResponse();
+        workspaceRequest = null;
+        return response;
+      }
+      if (url === "/api/tts") return audioResponse();
+      if (url === "/api/avatar/syntheses") return jsonResponse([]);
+      throw new Error(`Unexpected request: ${url} ${init?.method ?? "GET"}`);
+    });
+
+    await openComposer();
+    const draftBox = screen.getByRole("textbox", { name: "Draft" });
+    await waitFor(() =>
+      expect((draftBox as HTMLTextAreaElement).value).toContain(
+        "Aalukin ng pamahalaan",
+      ),
+    );
+
+    // The toggle follows the draft's language, not the page default.
+    expect(screen.getByRole("button", { name: "Tagalog" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => url === "/api/draft");
+      expect(call).toBeDefined();
+      expect(JSON.parse(String(call![1]?.body))).toMatchObject({
+        newsItemId: 1,
+        language: "tl",
+      });
+    });
+  });
+});
+
 describe("ComposePage slideshow animation preset", () => {
   it("publishes multiple photos with the selected carousel preset", async () => {
     await openComposer();
@@ -816,5 +920,65 @@ describe("ComposePage slideshow animation preset", () => {
     expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
       expect.objectContaining({ presetId: "carousel" }),
     );
+  });
+
+  it("bakes a looping slideshow when the photos can't carry the narration", async () => {
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the loop." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+    );
+
+    await attachImage(2);
+    fireEvent.click(screen.getByRole("button", { name: "Carousel" }));
+    const loopSwitch = screen.getByRole("switch", { name: "Loop the photos" });
+    expect(loopSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(loopSwitch);
+    expect(loopSwitch).toHaveAttribute("aria-checked", "true");
+
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalled(),
+    );
+    expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
+      expect.objectContaining({ presetId: "carousel", loopPhotos: true }),
+    );
+  });
+
+  it("swaps the photo grid for the live slideshow once narration is ready", async () => {
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the preview." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+    );
+
+    await attachImage(2);
+    // Still photos publish as-is until narration exists, so the rail keeps the
+    // photo grid — the canvas preview only stands in for the baked video.
+    expect(screen.queryByLabelText("Slideshow video preview")).toBeNull();
+
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    );
+
+    expect(
+      await screen.findByLabelText("Slideshow video preview"),
+    ).toBeInTheDocument();
   });
 });

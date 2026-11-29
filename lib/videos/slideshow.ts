@@ -34,6 +34,8 @@ export type NarratedSlideshowOptions = {
   showWaveform?: boolean;
   /** Photo-motion preset id from slideshow-presets.ts (missing = straight cuts). */
   presetId?: string;
+  /** Repeat the photos instead of stretching them across a long narration. */
+  loopPhotos?: boolean;
   onProgress?: (fraction: number) => void;
 };
 
@@ -163,7 +165,15 @@ export async function bakeNarratedSlideshow(
       }
     }
     context.clearRect(0, 0, WIDTH, HEIGHT);
-    drawSlideshowFrame(context, images, 0, audioMix.duration, { w: WIDTH, h: HEIGHT }, options.presetId);
+    drawSlideshowFrame(
+      context,
+      images,
+      0,
+      audioMix.duration,
+      { w: WIDTH, h: HEIGHT },
+      options.presetId,
+      { loop: options.loopPhotos },
+    );
     if (avatar) {
       drawAvatarVideo(
         context,
@@ -240,6 +250,7 @@ export async function bakeNarratedSlideshow(
               audioMix.duration,
               { w: WIDTH, h: HEIGHT },
               options.presetId,
+              { loop: options.loopPhotos },
             );
             if (avatar) {
               drawAvatarVideo(

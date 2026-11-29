@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   Globe2,
   Link2,
@@ -5,7 +6,7 @@ import {
   MoreHorizontal,
   Share2,
   ThumbsUp,
-} from "lucide-react";
+} from 'lucide-react';
 import { cn } from "cn";
 import { FacebookMark } from "@/components/facebook-mark";
 import { PageAvatar } from "@/components/publishing/page-selection";
@@ -14,6 +15,11 @@ import { imageSrc } from "@/lib/format";
 type FacebookPreviewProps = {
   text: string;
   imageUrls?: string[];
+  /**
+   * Replaces the attachment tiles with a live media box — used when the post
+   * will publish as a rendered video rather than the still photos.
+   */
+  media?: ReactNode;
   /** A link field turns the post into a share card preview. */
   link?: string;
   pageName?: string;
@@ -35,6 +41,7 @@ function linkHostname(link: string): string {
 export function FacebookPreview({
   text,
   imageUrls = [],
+  media,
   link,
   pageName = "Philippine News",
   pagePicture,
@@ -117,7 +124,9 @@ export function FacebookPreview({
               </div>
             )}
 
-            {imageUrls.length === 1 && (
+            {media && <div className="mt-3 overflow-hidden rounded-md border border-neutral-200">{media}</div>}
+
+            {!media && imageUrls.length === 1 && (
               <img
                 src={imageSrc(imageUrls[0])}
                 alt="Post attachment preview"
@@ -125,7 +134,7 @@ export function FacebookPreview({
               />
             )}
 
-            {imageUrls.length > 1 && (
+            {!media && imageUrls.length > 1 && (
               <div className="mt-3 grid grid-cols-2 gap-0.5 overflow-hidden rounded-md border border-neutral-200">
                 {imageUrls.slice(0, 4).map((url, index) => (
                   <div
