@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
   DeleteObjectCommand,
@@ -427,7 +427,8 @@ export async function stagedFileToBuffer(url: string): Promise<Buffer> {
  * so a slow or flaky link only has to re-send the missing tail.
  */
 export async function stagedFileToTempFile(
-  url: string
+  url: string,
+  options: { onProgress?: (info: { bytes: number; total: number | null }) => void } = {},
 ): Promise<{ workDir: string; path: string; size: number }> {
   const workDir = await mkdtemp(path.join(tmpdir(), 'ph-staged-'));
   const suffix = stagedFileExtension(url);
@@ -449,12 +450,50 @@ export async function stagedFileToTempFile(
         // A store that ignores Range answers 200 with the whole file, so only
         // append when it actually honoured the resume.
         const resuming = offset > 0 && response.status === 206;
+        // Total size for progress reporting.
+        let total: number | null = null;
+        const cl = response.headers.get('content-length');
+        const cr = response.headers.get('content-range');
+        if (cl) total = Number(cl) + (resuming ? offset : 0);
+        else if (cr) {
+          const m = cr.match(/\/(\d+)\s*$/);
+          if (m) total = Number(m[1]);
+        }
+        if (total !== null && !Number.isFinite(total)) total = null;
+
+        let downloaded = resuming ? offset : 0;
+        let lastEmit = 0;
+        let lastPct = 0;
+        const emitProgress = () => {
+          const now = Date.now();
+          const pct = total ? downloaded / total : 0;
+          if (
+            now - lastEmit >= 250 ||
+            Math.abs(pct - lastPct) >= 0.02 ||
+            (total !== null && downloaded >= total)
+          ) {
+            lastEmit = now;
+            lastPct = pct;
+            options.onProgress?.({ bytes: downloaded, total });
+          }
+        };
+        const counter = new Transform({
+          transform(chunk, _enc, cb) {
+            downloaded += (chunk as Buffer).byteLength;
+            emitProgress();
+            cb(null, chunk);
+          },
+        });
         await pipeline(
           Readable.fromWeb(
             response.body as unknown as import('node:stream/web').ReadableStream
           ),
+          counter,
           createWriteStream(filePath, { flags: resuming ? 'a' : 'w' })
         );
+        // Final progress tick.
+        if (total !== null) downloaded = total;
+        options.onProgress?.({ bytes: downloaded, total });
         const { size } = await stat(filePath);
         return { workDir, path: filePath, size };
       } catch (error) {

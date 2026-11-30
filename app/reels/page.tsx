@@ -158,6 +158,8 @@ export default function ReelsPage() {
   );
   const [renderPct, setRenderPct] = useState<number | null>(null);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [publishPhase, setPublishPhase] = useState<string | null>(null);
+  const [publishPct, setPublishPct] = useState<number | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
   // Attachments in overlay draw order (start → middle → end).
   const attachments = attachmentsFromSlots(slots, loops);
@@ -686,6 +688,8 @@ export default function ReelsPage() {
           setScheduleError('');
         }
       }
+      setPublishPhase('download');
+      setPublishPct(0);
       const res = await fetch('/api/reels', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -700,14 +704,9 @@ export default function ReelsPage() {
             : {}),
         }),
       });
-      const data = await res.json().catch(() => null);
+      // Fast pre-body rejections (auth, validation) come back as normal JSON.
       if (!res.ok) {
-        // A pre-body rejection never consumed the staged copy. That includes
-        // 400s (the route's own validation), 401 (no session), and the
-        // connection guard's not_connected/scope_missing/connection_failed
-        // responses, which all return before the body is read. Any other
-        // status may have started publishing — or is an ambiguous network
-        // failure — so that blob is left to the scheduler.
+        const data = await res.json().catch(() => null);
         if (
           res.status === 400 ||
           res.status === 401 ||
@@ -717,7 +716,50 @@ export default function ReelsPage() {
         }
         throw new Error(data?.error ?? 'The reel could not be posted.');
       }
-      setResults(data.results ?? []);
+      // Otherwise the body is an NDJSON stream of progress + a terminal event.
+      let data: { results?: unknown; warning?: string } | null = null;
+      let streamError: string | null = null;
+      const reader = res.body?.getReader();
+      if (!reader) {
+        // Fallback for responses without a stream (e.g. mocked fetch in tests).
+        const fallback = await res.json().catch(() => null);
+        if (!fallback) throw new Error('The reel could not be posted.');
+        data = { results: fallback.results, warning: fallback.warning };
+      }
+      const decoder = new TextDecoder();
+      let buffer = '';
+      if (reader) while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let event: Record<string, unknown>;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (event.type === 'progress') {
+            if (typeof event.phase === 'string') setPublishPhase(event.phase);
+            if (typeof event.pct === 'number') setPublishPct(event.pct);
+            else if (event.pct === null) setPublishPct(null);
+          } else if (event.type === 'done') {
+            data = { results: event.results, warning: event.warning as string | undefined };
+          } else if (event.type === 'error') {
+            streamError = (event.error as string) ?? 'The reel could not be posted.';
+            // A pre-body-style rejection may have consumed nothing.
+            if (event.status === 400 || event.status === 401) {
+              deleteStagedBlob(staged.url);
+            }
+          }
+        }
+      }
+      if (streamError) throw new Error(streamError);
+      if (!data) throw new Error('The reel could not be posted.');
+      setResults((data.results ?? []) as never);
       toast.success(
         submitScheduleOn ? 'Reel scheduled' : 'Reel published',
         { description: data.warning }
@@ -748,6 +790,8 @@ export default function ReelsPage() {
       setBusy(false);
       setRenderPct(null);
       setUploadPct(null);
+      setPublishPhase(null);
+      setPublishPct(null);
       window.setTimeout(
         () => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
         50
@@ -965,7 +1009,19 @@ export default function ReelsPage() {
                 : normalizing
                   ? 'Normalizing…'
                   : busy
-                    ? 'Publishing…'
+                    ? publishPhase === 'download'
+                      ? publishPct != null
+                        ? `Downloading ${Math.round(publishPct * 100)}%…`
+                        : 'Downloading…'
+                      : publishPhase === 'upload'
+                        ? publishPct != null
+                          ? `Uploading ${Math.round(publishPct * 100)}%…`
+                          : 'Uploading…'
+                        : publishPhase === 'analyzing'
+                          ? 'Analyzing…'
+                          : publishPhase === 'finalizing'
+                            ? 'Finalizing…'
+                            : 'Publishing…'
                     : scheduleOn
                       ? 'Schedule reel'
                       : 'Publish reel'}

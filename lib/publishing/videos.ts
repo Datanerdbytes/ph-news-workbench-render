@@ -46,7 +46,9 @@ export async function publishPageVideo({
   feedTargeting = '',
   scheduledPublishTime = null,
   beforePublish,
+  onProgress,
 }: {
+  onProgress?: (info: { chunk: number; totalChunks: number; bytes: number; totalBytes: number }) => void;
   pageId: string;
   accessToken: string;
   /** Optional — long reels posted as videos describe themselves via the caption. */
@@ -86,9 +88,11 @@ export async function publishPageVideo({
   // fresh bytes on the wire-heap. (Slicing the backing ArrayBuffer instead
   // used to copy the WHOLE video once per chunk.)
   const scratch = Buffer.alloc(CHUNK_BYTES);
+  const totalChunks = Math.max(1, Math.ceil(video.size / CHUNK_BYTES));
   const handle = await open(video.path, 'r');
   try {
-    for (let offset = 0; offset < video.size; offset += CHUNK_BYTES) {
+    onProgress?.({ chunk: 0, totalChunks, bytes: 0, totalBytes: video.size });
+    for (let i = 0, offset = 0; offset < video.size; i += 1, offset += CHUNK_BYTES) {
       const end = Math.min(offset + CHUNK_BYTES, video.size);
       const { bytesRead } = await handle.read(scratch, 0, end - offset, offset);
       if (bytesRead !== end - offset) {
@@ -112,6 +116,7 @@ export async function publishPageVideo({
         [chunk],
         CHUNK_TIMEOUT_MS
       );
+      onProgress?.({ chunk: i + 1, totalChunks, bytes: end, totalBytes: video.size });
     }
   } finally {
     await handle.close();

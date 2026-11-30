@@ -64,6 +64,19 @@ function post(body: Record<string, unknown>) {
   });
 }
 
+async function readEvents(res: Response) {
+  const text = await res.text();
+  return text
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+async function finalEvent(res: Response) {
+  const events = await readEvents(res);
+  return events[events.length - 1] as Record<string, unknown>;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   requireMock.mockResolvedValue({ response: null, context: { access } });
@@ -100,8 +113,9 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe("Blob not found");
+    const evt = await finalEvent(res);
+    expect(evt.status).toBe(400);
+    expect(evt.error).toBe("Blob not found");
     expect(publishMock).not.toHaveBeenCalled();
     expect(delMock).not.toHaveBeenCalled();
   });
@@ -115,9 +129,11 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(201);
+    const e7 = await finalEvent(res);
+    expect(e7.status).toBe(201);
     expect(stageMock).toHaveBeenCalledWith(
-      "https://store.public.blob.vercel-storage.com/reels/a.mp4"
+      "https://store.public.blob.vercel-storage.com/reels/a.mp4",
+      expect.anything()
     );
     const page = publishMock.mock.calls[0][0];
     await page.publish({ id: "p1", accessToken: "token", name: "NeuralVerse" });
@@ -146,7 +162,8 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(500); // non-Facebook error → generic 500 branch
+    const e5 = await finalEvent(res);
+    expect(e5.status).toBe(500); // non-Facebook error → generic 500 branch
     expect(delMock).toHaveBeenCalledWith([
       "https://store.public.blob.vercel-storage.com/reels/b.mp4",
     ]);
@@ -160,8 +177,9 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toMatch(/Could not read the video length/i);
+    const evt2 = await finalEvent(res);
+    expect(evt2.status).toBe(400);
+    expect(evt2.error).toMatch(/Could not read the video length/i);
     expect(publishMock).not.toHaveBeenCalled();
     expect(delMock).not.toHaveBeenCalled();
   });
@@ -174,7 +192,8 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(201);
+    const e8 = await finalEvent(res);
+    expect(e8.status).toBe(201);
     expect(reelMock).toHaveBeenCalledTimes(1);
     expect(videoMock).not.toHaveBeenCalled();
     expect(delMock).toHaveBeenCalledWith([
@@ -185,10 +204,11 @@ describe("POST /api/reels (Blob-staged)", () => {
   it("routes clips over 90 seconds through the chunked Video API", async () => {
     durationMock.mockReturnValueOnce(150);
 
-    await POST(post({
+    const resLong = await POST(post({
       videoUrl: "https://store.public.blob.vercel-storage.com/reels/long.mp4",
       pageIds: ["p1"],
     }));
+    await finalEvent(resLong);
 
     expect(reelMock).not.toHaveBeenCalled();
     expect(videoMock).toHaveBeenCalledWith(
@@ -213,13 +233,14 @@ describe("POST /api/reels (Blob-staged)", () => {
   it("keeps native scheduling on the long path", async () => {
     durationMock.mockReturnValueOnce(300);
 
-    await POST(
+    const resSched = await POST(
       post({
         videoUrl: "https://store.public.blob.vercel-storage.com/reels/long.mp4",
         scheduledFor: new Date(Date.now() + 11 * 60_000).toISOString(),
         pageIds: ["p1"],
       })
     );
+    await finalEvent(resSched);
 
     expect(videoMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -236,8 +257,9 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe(
+    const evt3 = await finalEvent(res);
+    expect(evt3.status).toBe(400);
+    expect(evt3.error).toBe(
       "Reels must be 3 seconds to 45 minutes. This clip is 46 minutes."
     );
     expect(publishMock).not.toHaveBeenCalled();
@@ -245,10 +267,11 @@ describe("POST /api/reels (Blob-staged)", () => {
   });
 
   it("keeps the notification context on the shared response builder", async () => {
-    await POST(post({
+    const resCtx = await POST(post({
       videoUrl: "https://store.public.blob.vercel-storage.com/reels/a.mp4",
       pageIds: ["p1"],
     }));
+    await finalEvent(resCtx);
 
     expect(responseMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -266,7 +289,8 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(400);
+    const evt4 = await finalEvent(res);
+    expect(evt4.status).toBe(400);
     expect(notifyMock).toHaveBeenCalledTimes(1);
     expect(notifyMock).toHaveBeenCalledWith({
       workspaceId: "ws_1",
@@ -284,7 +308,8 @@ describe("POST /api/reels (Blob-staged)", () => {
       pageIds: ["p1"],
     }));
 
-    expect(res.status).toBe(500);
+    const e6 = await finalEvent(res);
+    expect(e6.status).toBe(500);
     expect(notifyMock).toHaveBeenCalledWith({
       workspaceId: "ws_1",
       kind: "reel",
