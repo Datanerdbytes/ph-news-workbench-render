@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
+import { kindFromComposerPath } from "@/lib/notifications";
 import { requireWorkspace, unauthorized } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -108,17 +109,48 @@ export async function GET(request: Request) {
     LIMIT ${pageSize}
   `;
 
+  // Composer submit failures happen before a scheduled_posts row exists, so
+  // they never produce a scheduled_post_event. The notification is the only
+  // durable record; fold it into the feed so the Dashboard shows the failed
+  // attempt instead of silently omitting it. One notification is fanned out
+  // per member, so collapse duplicate copies from the same attempt.
+  const failedAttempts = await sql`
+    SELECT id, title, body, link, created_at AS "createdAt"
+    FROM (
+      SELECT DISTINCT ON (
+        title,
+        coalesce(body, ''),
+        coalesce(link, ''),
+        date_trunc('minute', created_at)
+      )
+        id, title, body, link, created_at
+      FROM notifications
+      WHERE workspace_id = ${access.workspace.id}
+        AND type = 'publish_failed'
+        ${before ? sql`AND created_at <= to_timestamp(${before} / 1000.0)` : sql``}
+      ORDER BY
+        title,
+        coalesce(body, ''),
+        coalesce(link, ''),
+        date_trunc('minute', created_at),
+        created_at DESC
+    ) AS deduped
+    ORDER BY "createdAt" DESC
+    LIMIT ${pageSize}
+  `;
+
   type MergedEvent = {
   id: number | string;
   newsItemId: number | null;
   scheduledPostId?: number | null;
   displayTime: string;
-  type: "schedule" | "draft";
+  type: "schedule" | "draft" | "attempt";
   event?: string; // schedule event type: scheduled, published, failed, canceled, retrying
   status?: string; // draft status or schedule status
   kind?: string | null;
   scheduleSource?: string | null;
   errorMessage?: string | null;
+  link?: string | null;
   displayTitle: string;
   [key: string]: unknown;
 };
@@ -152,6 +184,18 @@ export async function GET(request: Request) {
       errorMessage: d.errorMessage,
       displayTitle: d.newsTitle ?? `Draft #${d.id}`,
       displayTime: d.createdAt,
+    })),
+    ...failedAttempts.map((n) => ({
+      id: `notification-${n.id}`,
+      newsItemId: null,
+      type: "attempt" as const,
+      event: "failed",
+      status: "failed",
+      kind: kindFromComposerPath(n.link),
+      errorMessage: n.body,
+      link: n.link,
+      displayTitle: n.title,
+      displayTime: n.createdAt,
     })),
   ].sort((a, b) => new Date(b.displayTime).getTime() - new Date(a.displayTime).getTime());
 

@@ -42,6 +42,13 @@ export type StorageDriver = 'blob' | 's3' | 'hf';
 const BLOB_HOST = '.public.blob.vercel-storage.com';
 const HF_RESOLVE_PREFIX = 'https://huggingface.co/datasets/';
 const MAX_STAGED_REDIRECTS = 5;
+/**
+ * A staged download that dies mid-stream (a dropped socket, a hot-spot
+ * hiccup) used to fail the whole publish. Retry it, resuming from the bytes
+ * already on disk, before giving up.
+ */
+const MAX_STAGED_DOWNLOAD_ATTEMPTS = 3;
+const STAGED_DOWNLOAD_RETRY_DELAY_MS = 250;
 
 export function getStorageDriver(): StorageDriver {
   // STORAGE_DRIVER wins at runtime; NEXT_PUBLIC_STORAGE_DRIVER is the
@@ -285,11 +292,48 @@ function allowedStagedRedirect(
   );
 }
 
+/** True for the transient network errors a retry can plausibly recover from. */
+function isRetryableStagedDownloadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code ?? '';
+  if (
+    [
+      'ECONNRESET',
+      'ECONNREFUSED',
+      'ECONNABORTED',
+      'ETIMEDOUT',
+      'EPIPE',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+      'UND_ERR_SOCKET',
+      'UND_ERR_CONNECT_TIMEOUT',
+    ].includes(code)
+  ) {
+    return true;
+  }
+  // Node's fetch reports a cut stream as `TypeError: terminated`; other
+  // runtimes phrase it as "aborted" / "premature close" / "socket hang up".
+  return /terminated|aborted|premature|socket hang up|other side closed|fetch failed|network error/i.test(
+    `${error.name} ${error.message}`,
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Open a verified staged object without allowing the storage provider to
  * redirect the server to an arbitrary host. The caller owns the response body.
+ *
+ * `range` (e.g. `bytes=1024-`) asks the store to resume a partial download.
+ * The header is forwarded across redirects too, so the resumed request keeps
+ * asking for the same byte offset.
  */
-export async function openStagedBlob(url: string): Promise<Response> {
+export async function openStagedBlob(
+  url: string,
+  options: { range?: string } = {},
+): Promise<Response> {
   const driver = getStorageDriver();
   let initial: URL;
   try {
@@ -312,14 +356,16 @@ export async function openStagedBlob(url: string): Promise<Response> {
   const token = driver === 'hf' ? requireHfConfig() : null;
   let current = initial;
   for (let redirects = 0; redirects <= MAX_STAGED_REDIRECTS; redirects += 1) {
+    const headers: Record<string, string> = {};
+    if (token && current.origin === initial.origin) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (options.range) headers.Range = options.range;
     const response = await fetch(current.href, {
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'manual',
-      headers:
-        token && current.origin === initial.origin
-          ? { Authorization: `Bearer ${token}` }
-          : {},
+      headers,
     });
     if (response.type === 'opaqueredirect') {
       throw new Error('The staged file redirect could not be verified.');
@@ -375,11 +421,14 @@ export async function stagedFileToBuffer(url: string): Promise<Buffer> {
  * Streaming twin of stagedFileToBuffer: download a staged file to a temp dir
  * instead of the heap, so publishing a staged 1 GB video never OOMs a small
  * instance. Caller removes the returned workDir (rm -rf) when done.
+ *
+ * A dropped connection used to surface as a raw `terminated` error and fail
+ * the publish. Each retry resumes from the bytes already written (HTTP Range),
+ * so a slow or flaky link only has to re-send the missing tail.
  */
 export async function stagedFileToTempFile(
   url: string
 ): Promise<{ workDir: string; path: string; size: number }> {
-  const response = await openStagedBlob(url);
   const workDir = await mkdtemp(path.join(tmpdir(), 'ph-staged-'));
   const suffix = stagedFileExtension(url);
   const filePath = path.join(
@@ -388,19 +437,46 @@ export async function stagedFileToTempFile(
   );
 
   try {
-    await pipeline(
-      Readable.fromWeb(
-        response.body as unknown as import('node:stream/web').ReadableStream
-      ),
-      createWriteStream(filePath)
-    );
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= MAX_STAGED_DOWNLOAD_ATTEMPTS; attempt += 1) {
+      const existing = await stat(filePath).catch(() => null);
+      const offset = existing?.size ?? 0;
+      try {
+        const response = await openStagedBlob(
+          url,
+          offset > 0 ? { range: `bytes=${offset}-` } : undefined,
+        );
+        // A store that ignores Range answers 200 with the whole file, so only
+        // append when it actually honoured the resume.
+        const resuming = offset > 0 && response.status === 206;
+        await pipeline(
+          Readable.fromWeb(
+            response.body as unknown as import('node:stream/web').ReadableStream
+          ),
+          createWriteStream(filePath, { flags: resuming ? 'a' : 'w' })
+        );
+        const { size } = await stat(filePath);
+        return { workDir, path: filePath, size };
+      } catch (error) {
+        lastError = error;
+        if (
+          attempt >= MAX_STAGED_DOWNLOAD_ATTEMPTS ||
+          !isRetryableStagedDownloadError(error)
+        ) {
+          break;
+        }
+        // Keep the partial file so the next attempt resumes from `offset`.
+        await sleep(STAGED_DOWNLOAD_RETRY_DELAY_MS);
+      }
+    }
+    if (isRetryableStagedDownloadError(lastError)) {
+      throw new Error('The staged file download was interrupted. Please retry.');
+    }
+    throw lastError;
   } catch (error) {
     await rm(workDir, { recursive: true, force: true });
     throw error;
   }
-
-  const { size } = await stat(filePath);
-  return { workDir, path: filePath, size };
 }
 
 /**

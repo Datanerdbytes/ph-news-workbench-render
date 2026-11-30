@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +32,7 @@ import {
   openStagedBlob,
   stageServerFile,
   stagedFileExtension,
+  stagedFileToTempFile,
 } from "./storage";
 
 const STORE = "https://store.public.blob.vercel-storage.com";
@@ -281,6 +282,85 @@ describe("stagedFileExtension", () => {
     expect(
       stagedFileExtension("https://cdn.example.com/reels/clip.MOV-a1b2c3d4")
     ).toBe(".mov");
+  });
+});
+
+describe("stagedFileToTempFile", () => {
+  const encoder = new TextEncoder();
+
+  /** A body that yields one chunk, then dies like a dropped connection. */
+  function terminatedBody(first: string) {
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(first));
+        // Let the chunk reach the temp file before the stream errors; a
+        // synchronous error would discard the queued chunk.
+        setTimeout(() => controller.error(new TypeError("terminated")), 20);
+      },
+    });
+  }
+
+  it("resumes a download that terminates mid-stream", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(terminatedBody("abc"), {
+          status: 200,
+          headers: { "content-length": "6" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(encoder.encode("def"), {
+          status: 206,
+          headers: { "content-length": "3" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await stagedFileToTempFile(RECORDED);
+    tempDirs.push(result.workDir);
+
+    expect(await readFile(result.path, "utf8")).toBe("abcdef");
+    expect(result.size).toBe(6);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      headers: { Range: "bytes=3-" },
+    });
+  });
+
+  it("starts over when the store ignores the Range request", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(terminatedBody("abc"), { status: 200 }))
+      .mockResolvedValueOnce(new Response(encoder.encode("abcdef"), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await stagedFileToTempFile(RECORDED);
+    tempDirs.push(result.workDir);
+
+    expect(await readFile(result.path, "utf8")).toBe("abcdef");
+    expect(result.size).toBe(6);
+  });
+
+  it("gives up with a clear message after repeated interruptions", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () =>
+        new Response(terminatedBody("abc"), { status: 200 }),
+      ),
+    );
+
+    await expect(stagedFileToTempFile(RECORDED)).rejects.toThrow(
+      "The staged file download was interrupted. Please retry.",
+    );
+  });
+
+  it("does not retry a permanent storage rejection", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(stagedFileToTempFile(RECORDED)).rejects.toThrow(
+      "The staged file could not be read.",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

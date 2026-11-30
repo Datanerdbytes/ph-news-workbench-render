@@ -161,3 +161,52 @@ describe("Dashboard Instagram channel", () => {
     expect(within(channel).queryByText("Live")).not.toBeInTheDocument();
   });
 });
+
+describe("Dashboard activity", () => {
+  it("shows a failed publish attempt that never became a scheduled post", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/drafts")) {
+        return { ok: true, json: async () => ({ drafts: [] }) };
+      }
+      if (url.startsWith("/api/items")) {
+        return { ok: true, json: async () => ({ rows: [] }) };
+      }
+      if (url.startsWith("/api/activity")) {
+        return {
+          ok: true,
+          json: async () => ({
+            rows: [
+              {
+                id: "notification-42",
+                type: "attempt",
+                event: "failed",
+                status: "failed",
+                kind: "reel",
+                link: "/reels",
+                displayTitle: "reel could not be published",
+                errorMessage:
+                  "The staged file download was interrupted. Please retry.",
+                displayTime: new Date().toISOString(),
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ platforms: [] }) };
+    });
+
+    render(<DashboardPage />);
+
+    const title = await screen.findByText("reel could not be published");
+    expect(
+      screen.getByText(
+        "The staged file download was interrupted. Please retry.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("REEL")).toBeInTheDocument();
+    expect(title.closest("a")).toHaveAttribute("href", "/reels");
+  });
+});
