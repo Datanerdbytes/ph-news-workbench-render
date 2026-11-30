@@ -161,6 +161,16 @@ export default function ReelsPage() {
   const [publishPhase, setPublishPhase] = useState<string | null>(null);
   const [publishPct, setPublishPct] = useState<number | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
+  function publishButtonLabel(): string {
+    if (!busy) return scheduleOn ? 'Schedule reel' : 'Publish reel';
+    if (publishPhase === 'download')
+      return publishPct != null ? `Downloading ${Math.round(publishPct * 100)}%…` : 'Downloading…';
+    if (publishPhase === 'upload')
+      return publishPct != null ? `Uploading ${Math.round(publishPct * 100)}%…` : 'Uploading…';
+    if (publishPhase === 'analyzing') return 'Analyzing…';
+    if (publishPhase === 'finalizing') return 'Finalizing…';
+    return 'Publishing…';
+  }
   // Attachments in overlay draw order (start → middle → end).
   const attachments = attachmentsFromSlots(slots, loops);
   const attachmentPresets = attachments
@@ -759,7 +769,7 @@ export default function ReelsPage() {
       }
       if (streamError) throw new Error(streamError);
       if (!data) throw new Error('The reel could not be posted.');
-      setResults((data.results ?? []) as never);
+      setResults((data.results ?? []) as PublishResult[]);
       toast.success(
         submitScheduleOn ? 'Reel scheduled' : 'Reel published',
         { description: data.warning }
@@ -1009,19 +1019,7 @@ export default function ReelsPage() {
                 : normalizing
                   ? 'Normalizing…'
                   : busy
-                    ? publishPhase === 'download'
-                      ? publishPct != null
-                        ? `Downloading ${Math.round(publishPct * 100)}%…`
-                        : 'Downloading…'
-                      : publishPhase === 'upload'
-                        ? publishPct != null
-                          ? `Uploading ${Math.round(publishPct * 100)}%…`
-                          : 'Uploading…'
-                        : publishPhase === 'analyzing'
-                          ? 'Analyzing…'
-                          : publishPhase === 'finalizing'
-                            ? 'Finalizing…'
-                            : 'Publishing…'
+                    ? publishButtonLabel()
                     : scheduleOn
                       ? 'Schedule reel'
                       : 'Publish reel'}

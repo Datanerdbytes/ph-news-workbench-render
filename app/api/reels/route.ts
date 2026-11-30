@@ -22,6 +22,8 @@ export const maxDuration = 60;
 
 const MAX_BYTES = MAX_VIDEO_BYTES;
 const MIN_SECONDS = 3;
+// <= 90s rides the Reels rupload (single request); longer clips go through
+// the chunked Video API. Meta's Reels endpoint caps at 90s.
 const REEL_API_MAX_SECONDS = 90;
 const MAX_SECONDS = 45 * 60;
 const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime']);
