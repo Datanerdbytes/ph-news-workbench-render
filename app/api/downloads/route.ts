@@ -5,6 +5,8 @@ import { sql } from "@/lib/db";
 import { discoverDiskDownloads, publicDiskDownload } from "@/lib/downloads/disk-jobs";
 import { publicDownloadRow, type DownloadJobRow } from "@/lib/downloads/jobs";
 import { requireWorkspace, unauthorized } from "@/lib/session";
+import { listYouTubeTranscripts } from "@/lib/transcripts/store";
+import { youtubeTranscriptsEnabled } from "@/lib/transcripts/config";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -91,7 +93,14 @@ export async function GET(request: Request) {
       .slice(0, 20);
   }
 
-  return NextResponse.json({ jobs });
+  const transcripts = youtubeTranscriptsEnabled()
+    ? await listYouTubeTranscripts(access.workspace.id, 20)
+    : [];
+  const allJobs = [...jobs, ...transcripts]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 20);
+
+  return NextResponse.json({ jobs: allJobs });
 }
 
 export async function POST(request: Request) {

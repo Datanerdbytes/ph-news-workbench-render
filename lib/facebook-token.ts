@@ -10,6 +10,7 @@ const TAG_BYTES = 16;
 export const SECRET_INFOS = {
   facebookPageToken: 'facebook-page-token',
   assemblyAiApiKey: 'assemblyai-api-key',
+  transcriptApiKey: 'transcript-api-key',
   llmProviderKey: 'llm-provider-key',
   youtubeToken: 'youtube-token',
   tiktokToken: 'tiktok-token',
@@ -79,6 +80,14 @@ export function encryptAssemblyAiKey(key: string): string {
 
 export function decryptAssemblyAiKey(payload: string): string {
   return decryptSecret(payload, SECRET_INFOS.assemblyAiApiKey);
+}
+
+export function encryptTranscriptApiKey(key: string): string {
+  return encryptSecret(key, SECRET_INFOS.transcriptApiKey);
+}
+
+export function decryptTranscriptApiKey(payload: string): string {
+  return decryptSecret(payload, SECRET_INFOS.transcriptApiKey);
 }
 
 export function encryptYouTubeSecret(token: string): string {

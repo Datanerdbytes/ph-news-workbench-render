@@ -46,6 +46,7 @@ describe("getWorkspaceForUser", () => {
       ttsProvider: "azure",
       assemblyAiKeyConfigured: false,
       assemblyAiVoiceIds: [],
+      transcriptApiKeyConfigured: false,
     });
 
     expect(sqlMock).toHaveBeenCalledTimes(1);
@@ -130,6 +131,7 @@ describe("getWorkspaceForUser", () => {
       ttsProvider: "azure",
       assemblyAiKeyConfigured: false,
       assemblyAiVoiceIds: [],
+      transcriptApiKeyConfigured: false,
     });
 
     const inserts = sqlMock.mock.calls.map(callText);

@@ -16,6 +16,7 @@ export type Workspace = {
   ttsProvider: TtsProviderId;
   assemblyAiKeyConfigured: boolean;
   assemblyAiVoiceIds: string[];
+  transcriptApiKeyConfigured: boolean;
 };
 
 type Row = {
@@ -27,6 +28,7 @@ type Row = {
   tts_provider: string | null;
   assemblyai_key_configured: boolean;
   assemblyai_voice_ids: unknown;
+  transcript_api_key_configured: boolean;
 };
 
 export async function getWorkspaceForUser(user: {
@@ -36,7 +38,8 @@ export async function getWorkspaceForUser(user: {
   const rows = (await sql`
     SELECT w.id, w.name, w.owner_id, m.role, w.ai_model, w.tts_provider,
            w.assemblyai_voice_ids,
-           (w.assemblyai_api_key_encrypted IS NOT NULL) AS assemblyai_key_configured
+           (w.assemblyai_api_key_encrypted IS NOT NULL) AS assemblyai_key_configured,
+           (w.transcript_api_key_encrypted IS NOT NULL) AS transcript_api_key_configured
     FROM workspace_members m
     JOIN workspaces w ON w.id = m.workspace_id
     WHERE m.user_id = ${user.id}
@@ -56,6 +59,7 @@ export async function getWorkspaceForUser(user: {
         : DEFAULT_TTS_PROVIDER,
       assemblyAiKeyConfigured: row.assemblyai_key_configured === true,
       assemblyAiVoiceIds: readAssemblyAiVoiceIds(row.assemblyai_voice_ids),
+      transcriptApiKeyConfigured: row.transcript_api_key_configured === true,
     };
   }
 
@@ -82,5 +86,6 @@ export async function getWorkspaceForUser(user: {
     ttsProvider: DEFAULT_TTS_PROVIDER,
     assemblyAiKeyConfigured: false,
     assemblyAiVoiceIds: [],
+    transcriptApiKeyConfigured: false,
   };
 }

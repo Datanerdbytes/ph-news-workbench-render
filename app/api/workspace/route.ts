@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
-import { encryptAssemblyAiKey } from "@/lib/facebook-token";
+import { encryptAssemblyAiKey, encryptTranscriptApiKey } from "@/lib/facebook-token";
 import { isTextModel } from "@/lib/models";
 import { defaultTextModel } from "@/lib/openrouter";
+import { youtubeTranscriptsEnabled } from "@/lib/transcripts/config";
 import { requireWorkspace, unauthorized } from "@/lib/session";
 import {
   DEFAULT_TTS_PROVIDER,
@@ -49,6 +50,8 @@ export async function GET(request: Request) {
       ),
       assemblyAiKeyConfigured: access.workspace.assemblyAiKeyConfigured,
       assemblyAiVoiceIds: access.workspace.assemblyAiVoiceIds,
+      transcriptApiKeyConfigured: access.workspace.transcriptApiKeyConfigured,
+      youtubeTranscriptsEnabled: youtubeTranscriptsEnabled(),
       user: { id: access.user.id, name: access.user.name },
     },
     { headers: { "cache-control": "no-store" } },
@@ -77,7 +80,8 @@ export async function PATCH(request: Request) {
   const hasProvider = "ttsProvider" in body;
   const hasKey = "assemblyaiApiKey" in body;
   const hasVoiceIds = "assemblyaiVoiceIds" in body;
-  if (!hasName && !hasModel && !hasProvider && !hasKey && !hasVoiceIds) {
+  const hasTranscriptKey = "transcriptApiKey" in body;
+  if (!hasName && !hasModel && !hasProvider && !hasKey && !hasVoiceIds && !hasTranscriptKey) {
     return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
   }
 
@@ -147,6 +151,35 @@ export async function PATCH(request: Request) {
     }
   }
 
+  let encryptedTranscriptKey: string | null = null;
+  if (hasTranscriptKey) {
+    const value = body.transcriptApiKey;
+    if (value === null) {
+      encryptedTranscriptKey = null;
+    } else if (typeof value === "string") {
+      const key = value.trim();
+      if (!key || key.length > 4096 || /[\u0000-\u001f\u007f]/.test(key)) {
+        return NextResponse.json(
+          { error: "Enter a valid TranscriptAPI key." },
+          { status: 400 },
+        );
+      }
+      try {
+        encryptedTranscriptKey = encryptTranscriptApiKey(key);
+      } catch {
+        return NextResponse.json(
+          { error: "The server cannot save encrypted API keys." },
+          { status: 503 },
+        );
+      }
+    } else {
+      return NextResponse.json(
+        { error: "Enter a valid TranscriptAPI key." },
+        { status: 400 },
+      );
+    }
+  }
+
   let assemblyAiVoiceIds = access.workspace.assemblyAiVoiceIds;
   if (hasVoiceIds) {
     const normalized = normalizeAssemblyAiVoiceIds(body.assemblyaiVoiceIds);
@@ -174,6 +207,10 @@ export async function PATCH(request: Request) {
         assemblyai_voice_ids = CASE
           WHEN ${hasVoiceIds}::boolean THEN ${JSON.stringify(assemblyAiVoiceIds)}::jsonb
           ELSE assemblyai_voice_ids
+        END,
+        transcript_api_key_encrypted = CASE
+          WHEN ${hasTranscriptKey}::boolean THEN ${encryptedTranscriptKey}::text
+          ELSE transcript_api_key_encrypted
         END
     WHERE id = ${access.workspace.id}
       AND (
@@ -183,14 +220,17 @@ export async function PATCH(request: Request) {
         END) <> 'assemblyai'
         OR (${hasKey}::boolean AND ${encryptedKey}::text IS NOT NULL)
         OR assemblyai_api_key_encrypted IS NOT NULL
+        OR (${hasTranscriptKey}::boolean AND NOT ${hasProvider}::boolean)
       )
     RETURNING name, ai_model, tts_provider, assemblyai_voice_ids,
-      (assemblyai_api_key_encrypted IS NOT NULL) AS assemblyai_key_configured`) as unknown as Array<{
+      (assemblyai_api_key_encrypted IS NOT NULL) AS assemblyai_key_configured,
+      (transcript_api_key_encrypted IS NOT NULL) AS transcript_api_key_configured`) as unknown as Array<{
     name: string;
     ai_model: string | null;
     tts_provider: string;
     assemblyai_voice_ids: unknown;
     assemblyai_key_configured: boolean;
+    transcript_api_key_configured: boolean;
   }>;
 
   const updated = rows[0];
@@ -208,6 +248,7 @@ export async function PATCH(request: Request) {
     ? updated.tts_provider
     : DEFAULT_TTS_PROVIDER;
   const assemblyAiKeyConfigured = updated.assemblyai_key_configured === true;
+  const transcriptApiKeyConfigured = updated.transcript_api_key_configured === true;
   const updatedVoiceIds = readAssemblyAiVoiceIds(updated.assemblyai_voice_ids);
 
   return NextResponse.json({
@@ -218,5 +259,7 @@ export async function PATCH(request: Request) {
     ttsConfigured: ttsConfigured(updatedProvider, assemblyAiKeyConfigured),
     assemblyAiKeyConfigured,
     assemblyAiVoiceIds: updatedVoiceIds,
+    transcriptApiKeyConfigured,
+    youtubeTranscriptsEnabled: youtubeTranscriptsEnabled(),
   });
 }

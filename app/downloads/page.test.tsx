@@ -1,0 +1,379 @@
+// @vitest-environment jsdom
+import type { ReactNode } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { toastMock } = vi.hoisted(() => ({
+  toastMock: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+  },
+}));
+
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...props }: { href: string; children?: ReactNode }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}));
+vi.mock("@/components/app-frame", () => ({
+  AppFrame: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("@/components/ui/confirm-button", () => ({
+  ConfirmIconButton: ({
+    onConfirm,
+    idleLabel,
+    icon,
+  }: {
+    onConfirm: () => void;
+    idleLabel: string;
+    icon: ReactNode;
+  }) => (
+    <button type="button" aria-label={idleLabel} onClick={onConfirm}>
+      {icon}
+    </button>
+  ),
+}));
+vi.mock("sonner", () => ({ toast: toastMock }));
+
+import DownloadsPage from "./page";
+
+const VIDEO_ID = "dQw4w9WgXcQ";
+const SOURCE_URL = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
+
+function videoJob(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "video-1",
+    kind: "video",
+    platform: "YouTube",
+    quality: "best",
+    status: "done",
+    progress: 100,
+    statusMessage: "",
+    fileName: "news clip.mp4",
+    saveLocation: "Cloud library",
+    source: "cloud",
+    error: null,
+    createdAt: 100,
+    ...overrides,
+  };
+}
+
+function transcriptSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "transcript-1",
+    kind: "transcript",
+    videoId: VIDEO_ID,
+    title: "A captioned news video",
+    language: "en",
+    status: "done",
+    durationSeconds: 125,
+    segmentCount: 2,
+    errorCode: null,
+    error: null,
+    mayHaveChargedCredit: true,
+    createdAt: 200,
+    ...overrides,
+  };
+}
+
+function transcriptDetail(overrides: Record<string, unknown> = {}) {
+  return {
+    ...transcriptSummary(),
+    sourceUrl: SOURCE_URL,
+    lengthText: "2:05",
+    segments: [
+      { text: "Hello from the newsroom", start: 0, duration: 1.5 },
+      { text: "Unang balita", start: 2.25, duration: 1 },
+    ],
+    plainText: "Hello from the newsroom\nUnang balita\n",
+    providerCacheStatus: null,
+    ...overrides,
+  };
+}
+
+function jsonResponse(payload: unknown, ok = true, status = ok ? 200 : 400) {
+  return { ok, status, json: async () => payload } as Response;
+}
+
+const fetchMock = vi.fn();
+let history: unknown[];
+let currentTranscriptDetail: Record<string, unknown>;
+let postTranscriptResponse: () => Response | Promise<Response>;
+let activeTranscriptPolls: number;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  history = [videoJob()];
+  currentTranscriptDetail = transcriptDetail();
+  postTranscriptResponse = () => jsonResponse({ transcript: transcriptDetail() });
+  activeTranscriptPolls = 0;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined), readText: vi.fn() },
+  });
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/workspace") {
+      return jsonResponse({
+        youtubeTranscriptsEnabled: true,
+        transcriptApiKeyConfigured: true,
+      });
+    }
+    if (url === "/api/downloads" && (!init?.method || init.method === "GET")) {
+      return jsonResponse({ jobs: history });
+    }
+    if (url === "/api/downloads" && init?.method === "POST") {
+      return jsonResponse({ job: videoJob({ id: "video-2", status: "queued", fileName: null }) }, true, 202);
+    }
+    if (url === "/api/youtube-transcripts" && init?.method === "POST") {
+      return postTranscriptResponse();
+    }
+    if (url === "/api/youtube-transcripts/transcript-active" && (!init?.method || init.method === "GET")) {
+      activeTranscriptPolls += 1;
+      return jsonResponse({
+        transcript: transcriptDetail({
+          id: "transcript-active",
+          videoId: "abcdefghijk",
+          sourceUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+          title: "Background transcript",
+          status: activeTranscriptPolls === 1 ? "fetching" : "done",
+          segments: [],
+          plainText: "",
+          segmentCount: 0,
+        }),
+      });
+    }
+    if (url === "/api/youtube-transcripts/transcript-selected" && (!init?.method || init.method === "GET")) {
+      return jsonResponse({
+        transcript: transcriptDetail({
+          id: "transcript-selected",
+          title: "Selected transcript",
+        }),
+      });
+    }
+    if (url === "/api/youtube-transcripts/transcript-1" && (!init?.method || init.method === "GET")) {
+      return jsonResponse({ transcript: currentTranscriptDetail });
+    }
+    if (url === "/api/youtube-transcripts/transcript-1" && init?.method === "DELETE") {
+      history = history.filter((item) => (item as { id: string }).id !== "transcript-1");
+      return jsonResponse({ deleted: true });
+    }
+    if (url === "/api/downloads/video-1" && init?.method === "DELETE") {
+      return jsonResponse({ deleted: true });
+    }
+    throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function renderDownloads() {
+  const view = render(<DownloadsPage />);
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Downloads" })).toBeVisible());
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/downloads", { cache: "no-store" }));
+  return view;
+}
+
+describe("Downloads page", () => {
+  it("keeps the existing video download flow inside its tab", async () => {
+    await renderDownloads();
+
+    expect(screen.getByRole("tab", { name: "Video downloads" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.change(screen.getByLabelText("Video link"), {
+      target: { value: SOURCE_URL },
+    });
+    fireEvent.change(screen.getByLabelText("Video quality"), { target: { value: "720" } });
+    fireEvent.click(screen.getByRole("button", { name: /Download video/ }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/downloads",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ url: SOURCE_URL, quality: "720" }),
+        }),
+      ),
+    );
+    expect(toastMock.info).toHaveBeenCalledWith(
+      "YouTube download queued",
+      expect.any(Object),
+    );
+  });
+
+  it("supports roving keyboard navigation between source tabs", async () => {
+    await renderDownloads();
+    const videoTab = screen.getByRole("tab", { name: "Video downloads" });
+    const transcriptTab = screen.getByRole("tab", { name: "YouTube Transcript" });
+
+    videoTab.focus();
+    fireEvent.keyDown(videoTab, { key: "ArrowRight" });
+
+    expect(transcriptTab).toHaveAttribute("aria-selected", "true");
+    expect(transcriptTab).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "YouTube Transcript" })).toBeVisible();
+    expect(screen.getByText("Auto-detected")).toBeVisible();
+    expect(screen.getByText("TXT · SRT · WebVTT")).toBeVisible();
+
+    fireEvent.keyDown(transcriptTab, { key: "ArrowLeft" });
+    expect(videoTab).toHaveAttribute("aria-selected", "true");
+    expect(videoTab).toHaveFocus();
+  });
+
+  it("validates transcript URLs and shows busy and error states", async () => {
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "YouTube Transcript" }));
+    const input = screen.getByLabelText("YouTube video link");
+
+    fireEvent.change(input, { target: { value: "https://example.com/video" } });
+    fireEvent.click(screen.getByRole("button", { name: "Get transcript" }));
+    expect(toastMock.error).toHaveBeenCalledWith("Enter a valid YouTube video URL.");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+
+    let resolvePost!: (response: Response) => void;
+    postTranscriptResponse = () =>
+      new Promise<Response>((resolve) => {
+        resolvePost = resolve;
+      });
+    fireEvent.change(input, { target: { value: SOURCE_URL } });
+    fireEvent.click(screen.getByRole("button", { name: "Get transcript" }));
+    expect(screen.getByRole("button", { name: "Extracting transcript…" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+
+    resolvePost(
+      jsonResponse(
+        { error: "The TranscriptAPI account is out of credits.", code: "insufficient_credits" },
+        false,
+        402,
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The TranscriptAPI account is out of credits.",
+      ),
+    );
+  });
+
+  it("shows timestamped preview, copies clean text, and offers three downloads", async () => {
+    history = [transcriptSummary()];
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "YouTube Transcript" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "A captioned news video" })).toBeVisible(),
+    );
+    expect(screen.getByText("00:00:00")).toBeVisible();
+    expect(screen.getByText("00:00:02")).toBeVisible();
+    expect(screen.getByText("Unang balita")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        "Hello from the newsroom\nUnang balita\n",
+      ),
+    );
+    expect(screen.getByRole("link", { name: "TXT" })).toHaveAttribute(
+      "href",
+      "/api/youtube-transcripts/transcript-1/file?format=txt",
+    );
+    expect(screen.getByRole("link", { name: "SRT" })).toHaveAttribute(
+      "href",
+      "/api/youtube-transcripts/transcript-1/file?format=srt",
+    );
+    expect(screen.getByRole("link", { name: "VTT" })).toHaveAttribute(
+      "href",
+      "/api/youtube-transcripts/transcript-1/file?format=vtt",
+    );
+  });
+
+  it("does not replace a selected transcript when a background extraction finishes", async () => {
+    history = [
+      transcriptSummary({
+        id: "transcript-active",
+        videoId: "abcdefghijk",
+        title: "Background transcript",
+        status: "fetching",
+        createdAt: 300,
+      }),
+      transcriptSummary({
+        id: "transcript-selected",
+        title: "Selected transcript",
+        status: "done",
+        createdAt: 200,
+      }),
+    ];
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "YouTube Transcript" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Selected transcript" })).toBeVisible(),
+    );
+    await waitFor(() => expect(activeTranscriptPolls).toBeGreaterThanOrEqual(2), {
+      timeout: 3000,
+    });
+
+    expect(screen.getByRole("heading", { name: "Selected transcript" })).toBeVisible();
+    expect(
+      screen
+        .getByRole("button", { name: "Preview transcript Background transcript" })
+        .closest("li"),
+    ).not.toHaveAttribute("aria-current", "true");
+  });
+
+  it("selects mixed history, retries failed transcripts, and deletes saved records", async () => {
+    history = [videoJob(), transcriptSummary({ status: "failed", errorCode: "provider_error", error: "Try again.", mayHaveChargedCredit: true })];
+    currentTranscriptDetail = transcriptDetail({
+      status: "failed",
+      errorCode: "provider_error",
+      error: "Try again.",
+      mayHaveChargedCredit: true,
+      segments: [],
+      plainText: "",
+      segmentCount: 0,
+    });
+    await renderDownloads();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Preview transcript A captioned news video" }),
+    );
+    expect(screen.getByRole("tab", { name: "YouTube Transcript" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Transcript extraction failed")).toBeVisible(),
+    );
+    expect(screen.getByText(/may have used 1 provider credit/)).toBeVisible();
+
+    postTranscriptResponse = () => jsonResponse({ transcript: transcriptDetail() });
+    fireEvent.click(screen.getByRole("button", { name: "Retry extraction" }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "A captioned news video" })).toBeVisible(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: `Delete transcript ${VIDEO_ID}` }),
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/youtube-transcripts/transcript-1", {
+        method: "DELETE",
+      }),
+    );
+    expect(within(screen.getByRole("list")).queryByText("A captioned news video")).toBeNull();
+  });
+});

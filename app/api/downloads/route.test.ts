@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sqlMock, requireWorkspaceMock, discoverDiskDownloadsMock } = vi.hoisted(() => {
+const { sqlMock, requireWorkspaceMock, discoverDiskDownloadsMock, listTranscriptsMock } = vi.hoisted(() => {
   const sql = Object.assign(vi.fn(), { unsafe: (fragment: string) => fragment });
   return {
     sqlMock: sql,
     requireWorkspaceMock: vi.fn(),
     discoverDiskDownloadsMock: vi.fn(),
+    listTranscriptsMock: vi.fn(),
   };
 });
 
@@ -21,6 +22,9 @@ vi.mock("@/lib/session", () => ({
 vi.mock("@/lib/downloads/disk-jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/downloads/disk-jobs")>()),
   discoverDiskDownloads: discoverDiskDownloadsMock,
+}));
+vi.mock("@/lib/transcripts/store", () => ({
+  listYouTubeTranscripts: listTranscriptsMock,
 }));
 
 import { GET, POST } from "./route";
@@ -52,6 +56,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   requireWorkspaceMock.mockResolvedValue(access);
   discoverDiskDownloadsMock.mockResolvedValue([]);
+  listTranscriptsMock.mockResolvedValue([]);
+  vi.stubEnv("YOUTUBE_TRANSCRIPTS_ENABLED", "false");
   sqlMock.mockImplementation(async (...args: unknown[]) => {
     const text = queryText(args);
     if (text.includes("count(*)")) return [{ active: 0 }];
@@ -84,6 +90,7 @@ describe("GET /api/downloads", () => {
     const body = await response.json();
     expect(body.jobs.map((job: { id: string }) => job.id)).toEqual(["new", "old"]);
     expect(body.jobs[0]).toMatchObject({
+      kind: "video",
       source: "cloud",
       saveLocation: "Cloud library",
       fileName: "new.mp4",
@@ -91,6 +98,46 @@ describe("GET /api/downloads", () => {
     const text = queryText(sqlMock.mock.calls[0]);
     expect(text).toContain("WHERE workspace_id =");
     expect(sqlMock.mock.calls[0][2]).toBe("ws1");
+  });
+
+  it("merges transcript summaries newest-first when the feature is enabled", async () => {
+    vi.stubEnv("YOUTUBE_TRANSCRIPTS_ENABLED", "true");
+    sqlMock.mockResolvedValue([
+      row({ id: "video-old", status: "done", file_name: "old.mp4", created_at_ms: 100 }),
+    ]);
+    listTranscriptsMock.mockResolvedValue([
+      {
+        id: "transcript-new",
+        kind: "transcript",
+        videoId: "dQw4w9WgXcQ",
+        title: "New transcript",
+        language: "en",
+        status: "done",
+        durationSeconds: 125,
+        segmentCount: 2,
+        errorCode: null,
+        error: null,
+        mayHaveChargedCredit: true,
+        createdAt: 200,
+      },
+    ]);
+
+    const response = await GET(new Request("http://localhost/api/downloads"));
+    const body = await response.json();
+
+    expect(body.jobs.map((job: { id: string }) => job.id)).toEqual([
+      "transcript-new",
+      "video-old",
+    ]);
+    expect(body.jobs[0]).toMatchObject({ kind: "transcript", title: "New transcript" });
+    expect(body.jobs[0]).not.toHaveProperty("segments");
+    expect(body.jobs[1]).toMatchObject({ kind: "video" });
+    expect(listTranscriptsMock).toHaveBeenCalledWith("ws1", 20);
+  });
+
+  it("does not query transcript history while the feature is disabled", async () => {
+    await GET(new Request("http://localhost/api/downloads"));
+    expect(listTranscriptsMock).not.toHaveBeenCalled();
   });
 
   it("merges local disk jobs only in development, deduped by save location", async () => {
@@ -218,6 +265,7 @@ describe("POST /api/downloads", () => {
     expect(response.status).toBe(202);
     const body = await response.json();
     expect(body.job).toMatchObject({
+      kind: "video",
       platform: "YouTube",
       quality: "720",
       status: "queued",

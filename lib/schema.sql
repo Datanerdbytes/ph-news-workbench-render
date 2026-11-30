@@ -5,7 +5,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   tts_provider TEXT NOT NULL DEFAULT 'azure' CHECK (tts_provider IN ('azure', 'assemblyai')),
   assemblyai_api_key_encrypted TEXT,
-  assemblyai_voice_ids JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(assemblyai_voice_ids) = 'array')
+  assemblyai_voice_ids JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(assemblyai_voice_ids) = 'array'),
+  transcript_api_key_encrypted TEXT
 );
 
 CREATE TABLE IF NOT EXISTS user_preferences (
@@ -345,3 +346,40 @@ CREATE INDEX IF NOT EXISTS download_jobs_workspace_idx
 
 CREATE INDEX IF NOT EXISTS download_jobs_queue_idx
   ON download_jobs (status, created_at);
+
+CREATE TABLE IF NOT EXISTS youtube_transcripts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'fetching'
+    CHECK (status IN ('fetching', 'done', 'failed')),
+  claim_token TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  title TEXT,
+  language TEXT,
+  duration_seconds INTEGER,
+  length_text TEXT,
+  segments JSONB,
+  plain_text TEXT,
+  segment_count INTEGER,
+  provider_cache_status TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  may_have_charged_credit BOOLEAN NOT NULL DEFAULT false,
+  usage_day DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (workspace_id, video_id)
+);
+
+CREATE INDEX IF NOT EXISTS youtube_transcripts_workspace_idx
+  ON youtube_transcripts (workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS youtube_transcript_usage_daily (
+  day DATE NOT NULL,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  credits_reserved INTEGER NOT NULL DEFAULT 0 CHECK (credits_reserved >= 0),
+  PRIMARY KEY (day, workspace_id)
+);

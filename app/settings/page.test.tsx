@@ -78,6 +78,8 @@ type Workspace = {
   ttsConfigured: boolean;
   assemblyAiKeyConfigured: boolean;
   assemblyAiVoiceIds: string[];
+  transcriptApiKeyConfigured: boolean;
+  youtubeTranscriptsEnabled: boolean;
 };
 
 const baseWorkspace: Workspace = {
@@ -91,6 +93,8 @@ const baseWorkspace: Workspace = {
   ttsConfigured: true,
   assemblyAiKeyConfigured: false,
   assemblyAiVoiceIds: [],
+  transcriptApiKeyConfigured: false,
+  youtubeTranscriptsEnabled: true,
 };
 
 const fetchMock = vi.fn();
@@ -103,6 +107,10 @@ function jsonResponse(payload: unknown, ok = true) {
 
 function ttsSection() {
   return screen.getByRole("heading", { name: "Text-to-speech" }).closest("section")!;
+}
+
+function transcriptSection() {
+  return screen.getByRole("heading", { name: "YouTube transcripts" }).closest("section")!;
 }
 
 async function renderSettings() {
@@ -146,6 +154,12 @@ beforeEach(() => {
           workspace = {
             ...workspace,
             assemblyAiVoiceIds: body.assemblyaiVoiceIds,
+          };
+        }
+        if (Object.hasOwn(body, "transcriptApiKey")) {
+          workspace = {
+            ...workspace,
+            transcriptApiKeyConfigured: body.transcriptApiKey !== null,
           };
         }
         return jsonResponse(workspace);
@@ -379,5 +393,62 @@ describe("SettingsPage text-to-speech", () => {
     );
     expect(section.getByText("No AssemblyAI API key saved.")).toBeInTheDocument();
     expect(ttsSection()).not.toHaveTextContent("assemblyai-test-secret");
+  });
+});
+
+describe("SettingsPage YouTube transcripts", () => {
+  it("shows a password field and saves the workspace key without rendering it", async () => {
+    const secret = "transcript-test-secret";
+    await renderSettings();
+    const section = within(transcriptSection());
+    const input = section.getByLabelText("TranscriptAPI key");
+
+    expect(input).toHaveAttribute("type", "password");
+    expect(input).toHaveAccessibleDescription(/encrypted at rest,? and never returned/);
+    expect(input).toHaveValue("");
+    expect(section.getByText("No TranscriptAPI key saved.")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: secret } });
+    fireEvent.click(section.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcriptApiKey: secret }),
+      }),
+    );
+    expect(await section.findByText("API key saved.")).toBeInTheDocument();
+    expect(input).toHaveValue("");
+    expect(transcriptSection()).not.toHaveTextContent(secret);
+  });
+
+  it("confirms key removal while preserving existing transcripts", async () => {
+    workspace = { ...baseWorkspace, transcriptApiKeyConfigured: true };
+    await renderSettings();
+    const section = within(transcriptSection());
+
+    fireEvent.click(section.getByRole("button", { name: "Remove key" }));
+    fireEvent.click(section.getByRole("button", { name: "Confirm removal" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcriptApiKey: null }),
+      }),
+    );
+    expect(await section.findByText("No TranscriptAPI key saved.")).toBeInTheDocument();
+    expect(section.getByText(/keeps existing transcripts/)).toBeInTheDocument();
+  });
+
+  it("allows owners to prepare the key while extraction is disabled", async () => {
+    workspace = { ...baseWorkspace, youtubeTranscriptsEnabled: false };
+    await renderSettings();
+    const section = within(transcriptSection());
+
+    expect(section.getByLabelText("TranscriptAPI key")).toBeEnabled();
+    expect(section.getByRole("button", { name: "Save key" })).toBeDisabled();
+    expect(section.getByText(/currently disabled on this server/)).toBeInTheDocument();
   });
 });

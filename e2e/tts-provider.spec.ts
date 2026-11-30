@@ -14,6 +14,8 @@ test.beforeAll(async () => {
     SELECT w.id AS workspace_id, wm.user_id
     FROM workspaces w
     JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.role = 'owner'
+    JOIN "user" u ON u.id = wm.user_id
+    WHERE u.email = ${requireEnv("OWNER_EMAIL")}
     ORDER BY w.created_at
     LIMIT 1
   `) as unknown as { workspace_id: string; user_id: string }[];
@@ -83,7 +85,7 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await expect(assemblyAiRadio(page)).toHaveAttribute("aria-checked", "false");
 
   await page.getByLabel("AssemblyAI API key").fill("e2e-not-a-real-assemblyai-key");
-  await page.getByRole("button", { name: "Save key" }).click();
+  await page.locator("#text-to-speech").getByRole("button", { name: "Save key" }).click();
   await expect(page.getByText("API key saved.", { exact: true })).toBeVisible();
   await page.getByLabel("AssemblyAI cloned voice IDs").fill("e2e-cloned-voice");
   await page.getByRole("button", { name: "Save voice IDs" }).click();
@@ -105,7 +107,7 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   });
 
   await page.goto(`/compose?item=${storyId}`);
-  await page.getByRole("textbox", { name: "Facebook post draft" }).fill(
+  await page.getByRole("textbox", { name: "Draft", exact: true }).fill(
     "A local browser test verifies the saved voice-over provider without generating audio.",
   );
   await page.getByRole("button", { name: "Voice-over", exact: true }).click();
@@ -123,7 +125,7 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
 
   await page
     .getByRole("group", { name: "Draft language" })
-    .getByRole("button", { name: "TL" })
+    .getByRole("button", { name: "Tagalog" })
     .click();
   await expect(
     page.getByText(
@@ -138,8 +140,8 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await expect(page.getByLabel("Voice").locator('option[value="aai-peter"]')).toHaveCount(0);
 
   await page.goto("/settings#text-to-speech");
-  await page.getByRole("button", { name: "Remove key" }).click();
-  await page.getByRole("button", { name: "Confirm removal" }).click();
+  await page.locator("#text-to-speech").getByRole("button", { name: "Remove key" }).click();
+  await page.locator("#text-to-speech").getByRole("button", { name: "Confirm removal" }).click();
   await expect(page.getByText("No AssemblyAI API key saved.", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: /Azure Speech/ })).toHaveAttribute(
     "aria-checked",
@@ -162,8 +164,8 @@ test("TTS settings remain usable on a small screen", async ({ page }) => {
   await expect(assemblyAiRadio(page)).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI API key")).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI cloned voice IDs")).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Save key" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save voice IDs" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Save key" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Save voice IDs" })).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);

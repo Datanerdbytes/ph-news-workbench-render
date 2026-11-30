@@ -138,6 +138,7 @@ export function videoContentType(fileName: string) {
 export function publicDiskDownload(disk: DiskDownload) {
   return {
     id: disk.id,
+    kind: "video" as const,
     platform: disk.platform,
     quality: "",
     status: "done" as const,
