@@ -4,13 +4,16 @@ import {
   PRESET_CATEGORIES,
   REEL_PRESETS,
   SLOT_ORDER,
+  END_CARD_MAX_WORDS,
   attachmentsFromSlots,
   breaking,
   captionActiveIndex,
   captionActiveStart,
   defaultPresetValues,
   effectLocals,
+  endcard,
   getPreset,
+  limitWordCount,
   planEffects,
   plannedFrames,
   slotStart,
@@ -63,6 +66,13 @@ describe("REEL_PRESETS registry", () => {
     expect(getPreset("quote")!.slots).toEqual(["middle"]);
     expect(getPreset("endcard")!.slots).toEqual(["end"]);
     expect(getPreset("logosting")!.slots).toContain("end");
+  });
+
+  it("shares a four-word limit across the end card field and renderers", () => {
+    expect(endcard.fields[0].maxWords).toBe(END_CARD_MAX_WORDS);
+    expect(limitWordCount("One two three four five", END_CARD_MAX_WORDS)).toBe(
+      "One two three four"
+    );
   });
 });
 

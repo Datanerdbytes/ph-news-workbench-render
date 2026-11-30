@@ -42,17 +42,24 @@ function Harness({
     middle: false,
     end: false,
   });
+  const [values, setValues] = useState(defaultPresetValues);
   const [effectId, setEffectId] = useState<string | null>(null);
   return (
     <AnimationPicker
       slots={slots}
       loops={loops}
-      values={defaultPresetValues()}
+      values={values}
       effectId={effectId}
       onEffectChange={setEffectId}
       onSelect={(slot, id) => setSlots((current) => ({ ...current, [slot]: id }))}
       onLoopChange={(slot, loop) => setLoops((current) => ({ ...current, [slot]: loop }))}
-      onFieldChange={onFieldChange}
+      onFieldChange={(presetId, key, text) => {
+        setValues((current) => ({
+          ...current,
+          [presetId]: { ...current[presetId], [key]: text },
+        }));
+        onFieldChange(presetId, key, text);
+      }}
     />
   );
 }
@@ -220,6 +227,27 @@ describe("AnimationPicker", () => {
       target: { value: "Flood aid arrives" },
     });
     expect(onFieldChange).toHaveBeenCalledWith("headline", "text", "Flood aid arrives");
+  });
+
+  it("caps end card text at four words and shows the counter", () => {
+    const onFieldChange = vi.fn();
+    render(<Harness onFieldChange={onFieldChange} />);
+    fireEvent.click(slotTab("End"));
+    fireEvent.click(presetCard("End Card"));
+    const input = screen.getByLabelText("End card text") as HTMLInputElement;
+
+    expect(input).toHaveValue("Follow for daily news");
+    expect(screen.getByText("4/4 words")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "One two three four five" } });
+
+    expect(input).toHaveValue("One two three four");
+    expect(onFieldChange).toHaveBeenLastCalledWith(
+      "endcard",
+      "text",
+      "One two three four"
+    );
+    expect(screen.getByText("4/4 words")).toBeInTheDocument();
   });
 
   it("filters the gallery by category", () => {

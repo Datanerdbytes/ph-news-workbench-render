@@ -7,6 +7,7 @@ import {
   REEL_PRESETS,
   SLOT_ORDER,
   getPreset,
+  limitWordCount,
   type PresetSlot,
   type PresetValues,
   type ReelPreset,
@@ -166,22 +167,42 @@ function SlotEditor({
           </button>
         </div>
       </div>
-      {preset.fields.map((field) => (
-        <div key={field.key}>
-          {/* Slot-scoped ids: the same preset can occupy two slots (e.g. Logo
-              Sting at start and end) and the ids must not collide. */}
-          <FieldLabel htmlFor={`preset-${slot}-${preset.id}-${field.key}`}>
-            {field.label}
-          </FieldLabel>
-          <input
-            id={`preset-${slot}-${preset.id}-${field.key}`}
-            type="text"
-            value={values[field.key] ?? field.value}
-            onChange={(event) => onFieldChange(field.key, event.target.value)}
-            className={cn(inputClass, 'mt-1')}
-          />
-        </div>
-      ))}
+      {preset.fields.map((field) => {
+        const maxWords = field.maxWords;
+        const rawValue = values[field.key] ?? field.value;
+        const value = maxWords ? limitWordCount(rawValue, maxWords) : rawValue;
+        const wordCount = value.trim() ? value.trim().split(/\s+/).length : 0;
+        const helpId = `preset-${slot}-${preset.id}-${field.key}-help`;
+        return (
+          <div key={field.key}>
+            {/* Slot-scoped ids: the same preset can occupy two slots (e.g. Logo
+                Sting at start and end) and the ids must not collide. */}
+            <FieldLabel htmlFor={`preset-${slot}-${preset.id}-${field.key}`}>
+              {field.label}
+            </FieldLabel>
+            <input
+              id={`preset-${slot}-${preset.id}-${field.key}`}
+              type="text"
+              value={value}
+              onChange={(event) =>
+                onFieldChange(
+                  field.key,
+                  maxWords
+                    ? limitWordCount(event.target.value, maxWords)
+                    : event.target.value,
+                )
+              }
+              aria-describedby={maxWords ? helpId : undefined}
+              className={cn(inputClass, 'mt-1')}
+            />
+            {maxWords ? (
+              <p id={helpId} className="mt-1 text-[10px] text-muted-foreground">
+                {wordCount}/{maxWords} words
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
       <p className="text-[10px] leading-relaxed text-muted-foreground">
         {playbackHint(slot, preset, loops)}
       </p>

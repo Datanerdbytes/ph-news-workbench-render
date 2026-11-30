@@ -10,7 +10,9 @@ import {
   punchzoom,
   logosting,
   endcard,
+  END_CARD_MAX_WORDS,
   getPreset,
+  limitWordCount,
   type PresetValues,
   type ReelPreset,
 } from './presets';
@@ -385,7 +387,7 @@ const endcardMount = (stage: HTMLElement, v: PresetValues): Timeline | null => {
   const title = maskedWord(
     wrap,
     'font-weight:800;font-size:27px;line-height:1.16;color:#fff;text-transform:uppercase;text-shadow:0 2px 16px rgba(0,0,0,.4);',
-    (v.text || '').toUpperCase()
+    limitWordCount(v.text || '', END_CARD_MAX_WORDS).toUpperCase()
   );
   const rule = div(
     wrap,

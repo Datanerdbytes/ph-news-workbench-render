@@ -31,8 +31,8 @@ export function buildNarrationCaptionCues(
   options: NarrationCaptionOptions = {},
 ): NarrationCaptionCue[] {
   const words = normalizeTtsWordBoundaries(boundaries);
-  const maxWordsPerLine = options.maxWordsPerLine ?? 4;
-  const maxCharsPerLine = options.maxCharsPerLine ?? 32;
+  const maxWordsPerLine = options.maxWordsPerLine ?? 3;
+  const maxCharsPerLine = options.maxCharsPerLine ?? 24;
   const chunks: TtsWordBoundary[][] = [];
   let chunk: TtsWordBoundary[] = [];
   let chunkLength = 0;

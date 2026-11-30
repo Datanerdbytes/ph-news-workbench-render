@@ -30,6 +30,23 @@ describe("narration captions", () => {
     ]);
   });
 
+  it("defaults to three words and twenty-four characters per line", () => {
+    const cues = buildNarrationCaptionCues([
+      { text: "This", offsetMs: 0, durationMs: 200 },
+      { text: "is", offsetMs: 200, durationMs: 200 },
+      { text: "a", offsetMs: 400, durationMs: 200 },
+      { text: "longer", offsetMs: 600, durationMs: 200 },
+      { text: "narration", offsetMs: 800, durationMs: 200 },
+      { text: "sentence", offsetMs: 1000, durationMs: 200 },
+    ]);
+
+    expect(cues.map((cue) => cue.words.map((word) => word.text))).toEqual([
+      ["This", "is", "a"],
+      ["longer", "narration"],
+      ["sentence"],
+    ]);
+  });
+
   it("finds the active cue and word from exact timings", () => {
     const cues = buildNarrationCaptionCues(boundaries, { maxWordsPerLine: 2 });
 

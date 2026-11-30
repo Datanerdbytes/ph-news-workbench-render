@@ -49,6 +49,13 @@ export {
   slotStart,
 } from '@/lib/animations/plan';
 
+export const END_CARD_MAX_WORDS = 4;
+
+export function limitWordCount(value: string, maxWords: number): string {
+  const words = value.trim().split(/\s+/).filter(Boolean);
+  return words.length > maxWords ? words.slice(0, maxWords).join(' ') : value;
+}
+
 type Ctx = CanvasRenderingContext2D;
 
 export type ReelPreset = {
@@ -721,7 +728,12 @@ export const endcard: ReelPreset = {
   duration: 3.6,
   start: 0,
   fields: [
-    { key: 'text', label: 'End card text', value: 'Follow for daily news' },
+    {
+      key: 'text',
+      label: 'End card text',
+      value: 'Follow for daily news',
+      maxWords: END_CARD_MAX_WORDS,
+    },
   ],
   draw(ctx, t, duration, v) {
     if (t >= duration) return;
@@ -736,12 +748,11 @@ export const endcard: ReelPreset = {
     shade.addColorStop(1, `rgba(6,10,14,${(0.94 * ovIn).toFixed(3)})`);
     ctx.fillStyle = shade;
     ctx.fillRect(0, 0, DESIGN_W, DESIGN_H);
-    const words = (v.text || '')
+    const words = limitWordCount(v.text || '', END_CARD_MAX_WORDS)
       .toUpperCase()
       .trim()
       .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 4);
+      .filter(Boolean);
     const size = words.length > 3 ? 92 : 108;
     const lineH = size * 1.16;
     const top = 810 - (words.length * lineH) / 2;
