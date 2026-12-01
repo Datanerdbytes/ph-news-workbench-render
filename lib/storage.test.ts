@@ -294,8 +294,12 @@ describe("stagedFileToTempFile", () => {
       start(controller) {
         controller.enqueue(encoder.encode(first));
         // Let the chunk reach the temp file before the stream errors; a
-        // synchronous error would discard the queued chunk.
-        setTimeout(() => controller.error(new TypeError("terminated")), 20);
+        // synchronous error would discard the queued chunk. 20ms lost the
+        // race on loaded CI runners — the write stream was destroyed with
+        // the chunk still buffered, the resume restarted from byte 0, and
+        // the file ended up as just the second chunk. 500ms is far beyond
+        // the usual sub-millisecond flush for a single small chunk.
+        setTimeout(() => controller.error(new TypeError("terminated")), 500);
       },
     });
   }
