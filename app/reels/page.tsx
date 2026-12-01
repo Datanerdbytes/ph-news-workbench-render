@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Images, Video, VolumeX } from 'lucide-react';
+import { Images, RotateCw, TriangleAlert, Video, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { stageUpload } from '@/lib/stage-client';
 import { deleteStagedBlob } from '@/lib/blob-cleanup';
@@ -160,6 +160,9 @@ export default function ReelsPage() {
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [publishPhase, setPublishPhase] = useState<string | null>(null);
   const [publishPct, setPublishPct] = useState<number | null>(null);
+  const [publishFailure, setPublishFailure] = useState<{
+    detail: string;
+  } | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
   function publishButtonLabel(): string {
     if (!busy) return scheduleOn ? 'Schedule reel' : 'Publish reel';
@@ -492,11 +495,23 @@ export default function ReelsPage() {
     const submitScheduleOn = scheduleOn;
     setBusy(true);
     setResults(null);
+    setPublishFailure(null);
     setRenderPct(null);
     // The picker stays live during the bake and upload; a replacement must
     // abandon this attempt instead of posting the old clip and then clearing
     // the new one from the editor.
     const generation = pickGeneration.current;
+    let failureStage:
+      | 'rendering'
+      | 'finalizing'
+      | 'staging'
+      | 'publishing' = 'rendering';
+    let lastRenderProgress: number | null = null;
+    let lastStagingProgress: number | null = null;
+    const reportRenderProgress = (progress: number) => {
+      lastRenderProgress = progress;
+      setRenderPct(progress);
+    };
     try {
       let submitCaptionCues: NarrationCaptionCue[] = [];
       if (
@@ -524,16 +539,17 @@ export default function ReelsPage() {
             showWaveform: submitShowWaveform,
             effectId: submitEffectId,
             captionCues: submitCaptionCues,
-            onProgress: setRenderPct,
+            onProgress: reportRenderProgress,
             signal: controller.signal,
           });
           if (generation !== pickGeneration.current) {
             setRenderPct(null);
             return;
           }
+          failureStage = 'finalizing';
           uploadFile = await finalizeBakedVideo(
             baked,
-            setRenderPct,
+            reportRenderProgress,
             {
               aspectRatio: '9:16',
               name: baked.type.includes('mp4')
@@ -553,6 +569,7 @@ export default function ReelsPage() {
           Boolean(submitNarration) ||
           Boolean(submitEffectId);
         if (needsBake) {
+          failureStage = 'rendering';
           const bake = () =>
             bakeReelAnimation({
               videoUrl: submitFileUrl,
@@ -566,7 +583,7 @@ export default function ReelsPage() {
                   : undefined,
               captionCues: submitCaptionCues,
               effectId: submitEffectId,
-              onProgress: setRenderPct,
+              onProgress: reportRenderProgress,
             });
           const baked = submitNarration || submitEffectId || submitMuteOriginalAudio
             ? await bake()
@@ -584,10 +601,11 @@ export default function ReelsPage() {
             return;
           }
           if (baked) {
+            failureStage = 'finalizing';
             try {
               uploadFile = await finalizeBakedVideo(
                 baked,
-                setRenderPct,
+                reportRenderProgress,
                 submitNarration
                   ? {
                       name: baked.type.includes('mp4')
@@ -609,6 +627,7 @@ export default function ReelsPage() {
             }
           }
         } else if (submitMuteOriginalAudio) {
+          failureStage = 'finalizing';
           if (submitFile.size > MAX_BROWSER_AUDIO_STRIP_BYTES) {
             throw new Error(
               'Browser audio stripping supports clips up to 256 MB. Use a smaller clip or local processing.',
@@ -617,7 +636,7 @@ export default function ReelsPage() {
           uploadFile = await stripAudioInBrowser(
             submitFile,
             submitFile.name,
-            setRenderPct,
+            reportRenderProgress,
           );
           if (generation !== pickGeneration.current) {
             setRenderPct(null);
@@ -656,12 +675,16 @@ export default function ReelsPage() {
       // Stage the video straight to Blob from the browser — sidesteps the
       // serverless request-body limit so full-size reels post from production.
       // The server downloads it back and feeds the Facebook upload.
+      failureStage = 'staging';
       const staged = await stageUpload(
         `reels/${Date.now()}-${uploadFile.name.replace(/[^\w.-]+/g, '_')}`,
         uploadFile,
         {
           contentType: uploadFile.type || 'video/mp4',
-          onUploadProgress: (progress) => setUploadPct(progress.percentage),
+          onUploadProgress: (progress) => {
+            lastStagingProgress = progress.percentage;
+            setUploadPct(progress.percentage);
+          },
         }
       );
       setUploadPct(null);
@@ -698,6 +721,7 @@ export default function ReelsPage() {
           setScheduleError('');
         }
       }
+      failureStage = 'publishing';
       setPublishPhase('download');
       setPublishPct(0);
       const res = await fetch('/api/reels', {
@@ -792,10 +816,42 @@ export default function ReelsPage() {
     } catch (error) {
       if (generation !== pickGeneration.current) return;
       if (error instanceof Error && error.name === 'AbortError') return;
+      const message =
+        error instanceof Error ? error.message : 'The reel could not be posted.';
+      const progress =
+        failureStage === 'staging'
+          ? lastStagingProgress == null
+            ? ''
+            : ` at ${Math.round(lastStagingProgress)}%`
+          : lastRenderProgress == null
+            ? ''
+            : ` at ${Math.round(lastRenderProgress * 100)}%`;
+      const detail = `${failureStage[0].toUpperCase()}${failureStage.slice(1)} failed${progress}: ${message}`;
+      setPublishFailure({ detail });
       toast.error('Reel upload failed', {
-        description:
-          error instanceof Error ? error.message : 'The reel could not be posted.',
+        description: message,
       });
+      if (failureStage !== 'publishing') {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 5000);
+        try {
+          const response = await fetch('/api/reels/failure', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ stage: failureStage, detail }),
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            console.error(
+              `Could not record reel ${failureStage} failure in the activity log (${response.status}).`,
+            );
+          }
+        } catch (reportError) {
+          console.error('Could not record reel failure in the activity log.', reportError);
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      }
     } finally {
       setBusy(false);
       setRenderPct(null);
@@ -1045,6 +1101,29 @@ export default function ReelsPage() {
             <p role="alert" className="w-full text-[11px] leading-4 text-destructive">
               {narration.unavailableReason}
             </p>
+          ) : null}
+          {publishFailure ? (
+            <div
+              role="alert"
+              className="flex w-full flex-wrap items-center gap-2 rounded-md border border-warning/25 bg-warning/10 p-2.5 text-xs text-foreground"
+            >
+              <TriangleAlert
+                className="size-4 shrink-0 text-warning"
+                aria-hidden
+              />
+              <p className="min-w-0 flex-1">{publishFailure.detail}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={post}
+                disabled={busy}
+                aria-label="Retry reel publish"
+              >
+                <RotateCw className="size-3.5" aria-hidden />
+                Retry
+              </Button>
+            </div>
           ) : null}
         </div>
 
