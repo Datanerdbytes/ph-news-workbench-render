@@ -22,10 +22,19 @@ CI (ci.yml)  +  CodeRabbit review  ──►  human approval  ──►  merge
 | Pull request | CodeRabbit | — | AI review, informational only — it never approves or blocks; the required CI checks and a human approval gate the merge |
 | Merge to `main` | `deploy.yml` | `resolve` | Picks the one commit the whole pipeline works on |
 | Merge to `main` | `deploy.yml` | `ci` | The same CI, run as a reusable workflow |
+| Merge to `main` | `deploy.yml` | `migrate` | Runs pending `migrate-*.mjs` against the production database, each exactly once (tracked in `schema_migrations`) |
 | Merge to `main` | `deploy.yml` | `deploy` | Triggers the Render deploy, waits for it to go live, checks the health endpoint |
 
-The `deploy` job depends on `ci` with `needs:`, so a red CI run stops the
-deploy before Render is ever told to build anything.
+The `deploy` job depends on `ci` and `migrate` with `needs:`, so a red CI run
+stops the deploy before Render is ever told to build anything, and a failed
+migration stops it before new code can serve against an old schema.
+
+Migrations run **before** the deploy, on purpose: additive migrations
+(`ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`) are invisible to
+the code already serving, while new code needs its schema in place. A new
+`migrate-*.mjs` file committed to the repo is picked up automatically on the
+next deploy — a migration can no longer be forgotten. Legacy `migrate-*.js`
+(CommonJS one-offs) are tracked but never executed automatically.
 
 One commit runs the whole pipeline. The `resolve` job validates it once and
 hands it to CI (as the checkout ref and the image tag) and to Render (as
@@ -56,6 +65,7 @@ is the commit that was asked for.
 | Name | Value |
 | --- | --- |
 | `RENDER_API_KEY` | A Render API key — Render → Account settings → API Keys → *Create API key*. The value is shown once. |
+| `PROD_DATABASE_URL` | The production Neon connection string the app serves with (the one used for the manual `migrate-*.mjs` runs). The `migrate` job applies pending database migrations with it before every deploy. |
 
 ### `production` environment variables
 
