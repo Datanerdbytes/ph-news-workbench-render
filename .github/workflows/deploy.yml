@@ -73,9 +73,48 @@ jobs:
       # working production deploy.
       actions: read
 
+  # Runs every pending migrate-*.mjs against the production database BEFORE
+  # Render is told to deploy, so new code never serves against an old schema.
+  # A failed migration aborts the pipeline here and the previous version keeps
+  # serving. Each script runs at most once (tracked in schema_migrations).
+  migrate:
+    name: Migrate the production database
+    needs: [resolve, ci]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      # The migrations belong to the commit being deployed: its code and its
+      # schema must match.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          # Match the runtime image (Dockerfile → node:22-slim).
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          # prepare runs husky's git-hooks installer — meaningless in CI and
+          # the Dockerfile skips it the same way.
+          HUSKY: '0'
+
+      - name: Run pending migrations
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: node scripts/run-migrations.mjs
+
   deploy:
     name: Deploy to Render
-    needs: [resolve, ci]
+    needs: [resolve, ci, migrate]
     # Only main deploys to production. A manual run from another branch still
     # runs the CI, but it must not touch the live service.
     if: github.ref == 'refs/heads/main'
