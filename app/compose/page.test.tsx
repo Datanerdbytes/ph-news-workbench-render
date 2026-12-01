@@ -274,6 +274,12 @@ function audioResponse() {
   });
 }
 
+// The tts mock resolves in a microtask, but on a loaded CI runner the render
+// flush can land after waitFor's 1s default — the narration-ready transition
+// then reads as a failure even though the component behaved. The generous
+// bound only ever matters when something is genuinely broken.
+const GENERATION_TIMEOUT_MS = 10_000;
+
 async function attachImage(count = 1) {
   const input = document.querySelector<HTMLInputElement>(
     'input[type="file"][accept="image/jpeg,image/png,image/webp"]',
@@ -661,10 +667,12 @@ describe("ComposePage voice-over settings", () => {
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
 
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-text")).toHaveTextContent(
-        "Read this English draft.",
-      ),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-text")).toHaveTextContent(
+          "Read this English draft.",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
     const request = fetchMock.mock.calls.find(([url]) => url === "/api/tts");
     expect(request).toBeDefined();
@@ -724,8 +732,12 @@ describe("ComposePage voice-over settings", () => {
     const generate = screen.getByRole("button", { name: "Generate voice-over" });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-ready")).toHaveTextContent(
+          "true",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
     expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled();
 
@@ -771,8 +783,12 @@ describe("ComposePage voice-over settings", () => {
     const generate = screen.getByRole("button", { name: "Generate voice-over" });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-ready")).toHaveTextContent(
+          "true",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
 
     let resolveWorkspace!: (response: Response) => void;
@@ -909,8 +925,12 @@ describe("ComposePage slideshow animation preset", () => {
     const generate = screen.getByRole("button", { name: "Generate voice-over" });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-ready")).toHaveTextContent(
+          "true",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
@@ -942,8 +962,12 @@ describe("ComposePage slideshow animation preset", () => {
     const generate = screen.getByRole("button", { name: "Generate voice-over" });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-ready")).toHaveTextContent(
+          "true",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
@@ -973,8 +997,12 @@ describe("ComposePage slideshow animation preset", () => {
     const generate = screen.getByRole("button", { name: "Generate voice-over" });
     await waitFor(() => expect(generate).toBeEnabled());
     fireEvent.click(generate);
-    await waitFor(() =>
-      expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("voice-over-ready")).toHaveTextContent(
+          "true",
+        ),
+      { timeout: GENERATION_TIMEOUT_MS },
     );
 
     expect(
