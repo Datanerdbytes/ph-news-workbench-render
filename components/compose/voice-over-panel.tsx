@@ -51,6 +51,7 @@ type VoiceOverPanelProps = {
   providerRefreshing: boolean;
   providerLoadError: string;
   clonedVoiceIds: readonly string[];
+  elevenLabsVoiceIds?: readonly string[];
   language: "en" | "tl";
   voiceId: string;
   onVoiceChange: (voiceId: string) => void;
@@ -91,6 +92,7 @@ export function VoiceOverPanel({
   providerRefreshing,
   providerLoadError,
   clonedVoiceIds,
+  elevenLabsVoiceIds = [],
   language,
   voiceId,
   onVoiceChange,
@@ -120,7 +122,7 @@ export function VoiceOverPanel({
   staleMessage = "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing.",
   idleMessage = "Generate a voice-over from the current draft.",
 }: VoiceOverPanelProps) {
-  const voices = voicesForProvider(provider, clonedVoiceIds);
+  const voices = voicesForProvider(provider, clonedVoiceIds, elevenLabsVoiceIds);
   const languageSupported = providerSupportsLanguage(provider, language);
   let blockedReason: string | undefined;
   if (providerLoading) {
@@ -263,7 +265,7 @@ export function VoiceOverPanel({
                   Natural (1.00×)
                 </div>
                 <p className="text-[11px] font-normal leading-relaxed text-muted-foreground">
-                  AssemblyAI uses a fixed natural speaking speed.
+                  AssemblyAI and ElevenLabs use a fixed natural speaking speed.
                 </p>
               </div>
             )}

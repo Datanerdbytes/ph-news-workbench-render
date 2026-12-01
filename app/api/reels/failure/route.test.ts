@@ -31,6 +31,8 @@ const access = {
     ttsProvider: 'azure' as const,
     assemblyAiKeyConfigured: false,
     assemblyAiVoiceIds: [],
+    elevenLabsKeyConfigured: false,
+    elevenLabsVoiceIds: [],
     transcriptApiKeyConfigured: false,
   },
 };

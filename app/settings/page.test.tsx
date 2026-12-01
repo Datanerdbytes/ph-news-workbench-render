@@ -78,6 +78,8 @@ type Workspace = {
   ttsConfigured: boolean;
   assemblyAiKeyConfigured: boolean;
   assemblyAiVoiceIds: string[];
+  elevenLabsKeyConfigured: boolean;
+  elevenLabsVoiceIds: string[];
   transcriptApiKeyConfigured: boolean;
   youtubeTranscriptsEnabled: boolean;
 };
@@ -93,6 +95,8 @@ const baseWorkspace: Workspace = {
   ttsConfigured: true,
   assemblyAiKeyConfigured: false,
   assemblyAiVoiceIds: [],
+  elevenLabsKeyConfigured: false,
+  elevenLabsVoiceIds: [],
   transcriptApiKeyConfigured: false,
   youtubeTranscriptsEnabled: true,
 };
@@ -138,7 +142,10 @@ beforeEach(() => {
             ...workspace,
             ttsProvider: body.ttsProvider,
             ttsConfigured:
-              body.ttsProvider === "azure" || workspace.assemblyAiKeyConfigured,
+              body.ttsProvider === "azure" ||
+              (body.ttsProvider === "elevenlabs"
+                ? workspace.elevenLabsKeyConfigured
+                : workspace.assemblyAiKeyConfigured),
           };
         }
         if (Object.hasOwn(body, "assemblyaiApiKey")) {
@@ -154,6 +161,21 @@ beforeEach(() => {
           workspace = {
             ...workspace,
             assemblyAiVoiceIds: body.assemblyaiVoiceIds,
+          };
+        }
+        if (Object.hasOwn(body, "elevenlabsApiKey")) {
+          workspace = {
+            ...workspace,
+            elevenLabsKeyConfigured: body.elevenlabsApiKey !== null,
+            ...(body.elevenlabsApiKey === null
+              ? { ttsProvider: "azure" as const, ttsConfigured: true }
+              : {}),
+          };
+        }
+        if (Object.hasOwn(body, "elevenlabsVoiceIds")) {
+          workspace = {
+            ...workspace,
+            elevenLabsVoiceIds: body.elevenlabsVoiceIds,
           };
         }
         if (Object.hasOwn(body, "transcriptApiKey")) {
@@ -179,6 +201,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The TTS section has one form per provider; scope queries by its labeled input. */
+function providerForm(
+  section: { getByLabelText: (id: string) => HTMLElement },
+  labelText: string,
+) {
+  const form = section.getByLabelText(labelText).closest("form");
+  if (!(form instanceof HTMLElement)) throw new Error(`Missing form for ${labelText}`);
+  return within(form);
+}
+
 describe("SettingsPage text-to-speech", () => {
   it("exposes accessible provider and password controls without displaying a saved secret", async () => {
     await renderSettings();
@@ -199,9 +231,11 @@ describe("SettingsPage text-to-speech", () => {
     expect(keyInput).toHaveAccessibleDescription(/encrypted at rest and never returned/);
     expect(voiceIdsInput).toHaveValue("");
     expect(voiceIdsInput).toHaveAccessibleDescription(/one cloned voice ID per line/);
-    expect(section.getByRole("button", { name: "Save voice IDs" })).toBeEnabled();
-    expect(section.getByRole("button", { name: "Save key" })).toBeDisabled();
-    expect(section.queryByRole("button", { name: "Remove key" })).toBeNull();
+    const keyForm = providerForm(section, "AssemblyAI API key");
+    const voiceForm = providerForm(section, "AssemblyAI cloned voice IDs");
+    expect(voiceForm.getByRole("button", { name: "Save voice IDs" })).toBeEnabled();
+    expect(keyForm.getByRole("button", { name: "Save key" })).toBeDisabled();
+    expect(keyForm.queryByRole("button", { name: "Remove key" })).toBeNull();
     expect(section.getByText("No AssemblyAI API key saved.")).toBeInTheDocument();
     expect(
       section.getByText("Azure Speech is ready for voice-over generation."),
@@ -216,8 +250,9 @@ describe("SettingsPage text-to-speech", () => {
     const keyInput = section.getByLabelText("AssemblyAI API key");
 
     fireEvent.change(keyInput, { target: { value: secret } });
-    expect(section.getByRole("button", { name: "Save key" })).toBeEnabled();
-    fireEvent.click(section.getByRole("button", { name: "Save key" }));
+    const keyForm = providerForm(section, "AssemblyAI API key");
+    expect(keyForm.getByRole("button", { name: "Save key" })).toBeEnabled();
+    fireEvent.click(keyForm.getByRole("button", { name: "Save key" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
@@ -226,11 +261,11 @@ describe("SettingsPage text-to-speech", () => {
         body: JSON.stringify({ assemblyaiApiKey: secret }),
       }),
     );
-    expect(await section.findByText("API key saved.")).toBeInTheDocument();
+    expect(await keyForm.findByText("API key saved.")).toBeInTheDocument();
     expect(keyInput).toHaveValue("");
     expect(keyInput).toHaveAttribute("type", "password");
-    expect(section.getByRole("button", { name: "Save key" })).toBeDisabled();
-    expect(section.getByRole("button", { name: "Remove key" })).toBeEnabled();
+    expect(keyForm.getByRole("button", { name: "Save key" })).toBeDisabled();
+    expect(keyForm.getByRole("button", { name: "Remove key" })).toBeEnabled();
     expect(ttsSection()).not.toHaveTextContent(secret);
     expect(JSON.stringify(toastMock.success.mock.calls)).not.toContain(secret);
   });
@@ -243,12 +278,13 @@ describe("SettingsPage text-to-speech", () => {
     };
     await renderSettings();
     const section = within(ttsSection());
+    const keyForm = providerForm(section, "AssemblyAI API key");
 
-    fireEvent.click(section.getByRole("button", { name: "Remove key" }));
+    fireEvent.click(keyForm.getByRole("button", { name: "Remove key" }));
     expect(
-      section.getByRole("button", { name: "Confirm removal" }),
+      keyForm.getByRole("button", { name: "Confirm removal" }),
     ).toBeInTheDocument();
-    fireEvent.click(section.getByRole("button", { name: "Confirm removal" }));
+    fireEvent.click(keyForm.getByRole("button", { name: "Confirm removal" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
@@ -296,6 +332,65 @@ describe("SettingsPage text-to-speech", () => {
     ).toBeInTheDocument();
   });
 
+  it("saves an ElevenLabs key and voice IDs and switches to ElevenLabs", async () => {
+    await renderSettings();
+    const section = within(ttsSection());
+    const keyForm = providerForm(section, "ElevenLabs API key");
+
+    expect(section.getByRole("radio", { name: /^ElevenLabs/ })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(section.getByText("No ElevenLabs API key saved.")).toBeInTheDocument();
+
+    fireEvent.change(keyForm.getByLabelText("ElevenLabs API key"), {
+      target: { value: "elevenlabs-test-secret" },
+    });
+    fireEvent.click(keyForm.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elevenlabsApiKey: "elevenlabs-test-secret" }),
+      }),
+    );
+    expect(await keyForm.findByText("API key saved.")).toBeInTheDocument();
+    expect(keyForm.getByRole("button", { name: "Remove key" })).toBeEnabled();
+    expect(ttsSection()).not.toHaveTextContent("elevenlabs-test-secret");
+
+    fireEvent.click(section.getByRole("radio", { name: /^ElevenLabs/ }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ttsProvider: "elevenlabs" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(section.getByRole("radio", { name: /^ElevenLabs/ })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+
+    const voiceForm = providerForm(section, "ElevenLabs voice IDs");
+    fireEvent.change(voiceForm.getByLabelText("ElevenLabs voice IDs"), {
+      target: { value: " custom-voice-id " },
+    });
+    fireEvent.click(voiceForm.getByRole("button", { name: "Save voice IDs" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elevenlabsVoiceIds: ["custom-voice-id"] }),
+      }),
+    );
+    expect(
+      await voiceForm.findByText("1 custom voice saved."),
+    ).toBeInTheDocument();
+  });
+
   it("blocks switching without a key and announces the requirement inline", async () => {
     await renderSettings();
     const section = within(ttsSection());
@@ -322,7 +417,8 @@ describe("SettingsPage text-to-speech", () => {
     fireEvent.change(voiceIdsInput, {
       target: { value: " cloned-one \n\ncloned-two\nCLONED-ONE" },
     });
-    fireEvent.click(section.getByRole("button", { name: "Save voice IDs" }));
+    const voiceForm = providerForm(section, "AssemblyAI cloned voice IDs");
+    fireEvent.click(voiceForm.getByRole("button", { name: "Save voice IDs" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
@@ -344,7 +440,8 @@ describe("SettingsPage text-to-speech", () => {
     const voiceIdsInput = section.getByLabelText("AssemblyAI cloned voice IDs");
 
     fireEvent.change(voiceIdsInput, { target: { value: "" } });
-    fireEvent.click(section.getByRole("button", { name: "Save voice IDs" }));
+    const voiceForm = providerForm(section, "AssemblyAI cloned voice IDs");
+    fireEvent.click(voiceForm.getByRole("button", { name: "Save voice IDs" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
@@ -363,7 +460,8 @@ describe("SettingsPage text-to-speech", () => {
     fireEvent.change(section.getByLabelText("AssemblyAI cloned voice IDs"), {
       target: { value: "bad id" },
     });
-    fireEvent.click(section.getByRole("button", { name: "Save voice IDs" }));
+    const voiceForm = providerForm(section, "AssemblyAI cloned voice IDs");
+    fireEvent.click(voiceForm.getByRole("button", { name: "Save voice IDs" }));
 
     expect(section.getByRole("alert")).toHaveTextContent(
       "Enter up to 20 valid AssemblyAI voice IDs",
@@ -384,7 +482,8 @@ describe("SettingsPage text-to-speech", () => {
     fireEvent.change(section.getByLabelText("AssemblyAI API key"), {
       target: { value: "assemblyai-test-secret" },
     });
-    fireEvent.click(section.getByRole("button", { name: "Save key" }));
+    const keyForm = providerForm(section, "AssemblyAI API key");
+    fireEvent.click(keyForm.getByRole("button", { name: "Save key" }));
 
     await waitFor(() =>
       expect(section.getByRole("alert")).toHaveTextContent(

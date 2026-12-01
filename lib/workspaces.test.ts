@@ -34,6 +34,8 @@ describe("getWorkspaceForUser", () => {
         tts_provider: null,
         assemblyai_key_configured: false,
         assemblyai_voice_ids: [],
+        elevenlabs_key_configured: false,
+        elevenlabs_voice_ids: [],
       },
     ]);
 
@@ -46,6 +48,8 @@ describe("getWorkspaceForUser", () => {
       ttsProvider: "azure",
       assemblyAiKeyConfigured: false,
       assemblyAiVoiceIds: [],
+      elevenLabsKeyConfigured: false,
+      elevenLabsVoiceIds: [],
       transcriptApiKeyConfigured: false,
     });
 
@@ -131,6 +135,8 @@ describe("getWorkspaceForUser", () => {
       ttsProvider: "azure",
       assemblyAiKeyConfigured: false,
       assemblyAiVoiceIds: [],
+      elevenLabsKeyConfigured: false,
+      elevenLabsVoiceIds: [],
       transcriptApiKeyConfigured: false,
     });
 

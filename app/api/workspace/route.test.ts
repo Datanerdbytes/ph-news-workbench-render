@@ -45,6 +45,8 @@ const ownerAccess = {
     ttsProvider: "azure" as const,
     assemblyAiKeyConfigured: false,
     assemblyAiVoiceIds: [],
+    elevenLabsKeyConfigured: false,
+    elevenLabsVoiceIds: [],
     transcriptApiKeyConfigured: false,
   },
 };
@@ -157,12 +159,16 @@ describe("GET /api/workspace", () => {
       ttsConfigured: true,
       assemblyAiKeyConfigured: true,
       assemblyAiVoiceIds: ["cloned-voice-id"],
+      elevenLabsKeyConfigured: false,
+      elevenLabsVoiceIds: [],
       transcriptApiKeyConfigured: false,
       youtubeTranscriptsEnabled: false,
       user: { id: "u1", name: "Alice" },
     });
     expect(body).not.toHaveProperty("assemblyaiApiKey");
     expect(body).not.toHaveProperty("assemblyai_api_key_encrypted");
+    expect(body).not.toHaveProperty("elevenlabsApiKey");
+    expect(body).not.toHaveProperty("elevenlabs_api_key_encrypted");
     expect(body).not.toHaveProperty("transcriptApiKey");
     expect(body).not.toHaveProperty("transcript_api_key_encrypted");
     expect(responseText).not.toContain(plaintextKey);
@@ -316,6 +322,10 @@ describe("PATCH /api/workspace", () => {
       "[]",
       false,
       null,
+      false,
+      "[]",
+      false,
+      null,
       "ws1",
       true,
       "assemblyai",
@@ -323,6 +333,10 @@ describe("PATCH /api/workspace", () => {
       encryptedKey,
       false,
       true,
+      true,
+      "assemblyai",
+      false,
+      null,
     ]);
     expect(body).toMatchObject({
       id: "ws1",
@@ -355,10 +369,10 @@ describe("PATCH /api/workspace", () => {
     expect(update[5]).toBe(false);
     expect(update[9]).toBe(false);
     expect(update[10]).toBe("[]");
-    expect(update[14]).toBe(false);
-    expect(update[15]).toBe("azure");
-    expect(update[16]).toBe(true);
-    expect(update[17]).toBe(encryptedKey);
+    expect(update[18]).toBe(false);
+    expect(update[19]).toBe("azure");
+    expect(update[20]).toBe(true);
+    expect(update[21]).toBe(encryptedKey);
     expect(decryptAssemblyAiKey(encryptedKey)).toBe("saved-key");
   });
 
@@ -606,10 +620,10 @@ describe("PATCH /api/workspace", () => {
     expect(decryptTranscriptApiKey(encrypted)).toBe("transcript-secret");
     const update = workspaceUpdateCall();
     expect(queryText(update)).toContain("transcript_api_key_encrypted = CASE");
-    expect(update[11]).toBe(true);
-    expect(update[12]).toBe(encrypted);
-    expect(update[18]).toBe(true);
-    expect(update[19]).toBe(false);
+    expect(update[15]).toBe(true);
+    expect(update[16]).toBe(encrypted);
+    expect(update[22]).toBe(true);
+    expect(update[23]).toBe(false);
     expect(body).toMatchObject({ transcriptApiKeyConfigured: true });
     expect(body).not.toHaveProperty("transcriptApiKey");
     expect(body).not.toHaveProperty("transcript_api_key_encrypted");
@@ -636,7 +650,7 @@ describe("PATCH /api/workspace", () => {
       transcriptApiKeyConfigured: false,
     });
     expect(encryptTranscriptKeyMock).not.toHaveBeenCalled();
-    expect(workspaceUpdateCall()[12]).toBeNull();
+    expect(workspaceUpdateCall()[16]).toBeNull();
   });
 
   it.each([

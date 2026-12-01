@@ -22,13 +22,15 @@ describe("TTS provider registry", () => {
     expect(TTS_PROVIDERS.map((provider) => provider.id)).toEqual([
       "azure",
       "assemblyai",
+      "elevenlabs",
     ]);
     expect(DEFAULT_TTS_PROVIDER).toBe("azure");
     expect(ttsProviderLabel("azure")).toBe("Azure Speech");
     expect(ttsProviderLabel("assemblyai")).toBe("AssemblyAI");
+    expect(ttsProviderLabel("elevenlabs")).toBe("ElevenLabs");
   });
 
-  it.each(["azure", "assemblyai"])("accepts the %s provider id", (provider) => {
+  it.each(["azure", "assemblyai", "elevenlabs"])("accepts the %s provider id", (provider) => {
     expect(isTtsProviderId(provider)).toBe(true);
   });
 

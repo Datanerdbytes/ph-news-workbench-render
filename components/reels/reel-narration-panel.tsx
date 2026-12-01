@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { VoiceOverPanel } from "@/components/compose/voice-over-panel";
 import type { TtsNarrationController } from "@/components/tts/use-tts-narration";
 import { MAX_TTS_CHARACTERS } from "@/lib/tts/text";
+import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import { cn } from "@/lib/utils";
 
 export function ReelNarrationPanel({
@@ -39,6 +40,7 @@ export function ReelNarrationPanel({
       providerRefreshing={narration.providerRefreshing}
       providerLoadError={narration.settingsError}
       clonedVoiceIds={narration.clonedVoiceIds}
+      elevenLabsVoiceIds={narration.elevenLabsVoiceIds}
       language={narration.language}
       voiceId={narration.voiceId}
       onVoiceChange={narration.setVoiceId}
@@ -132,7 +134,7 @@ export function ReelNarrationPanel({
             <option value="tl">Filipino / Tagalog</option>
           </select>
         </label>
-        {narration.provider === 'azure' ? (
+        {providerSupportsWordBoundaries(narration.provider) ? (
           <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 px-3 text-xs font-medium">
             <span>
               Animated subtitles

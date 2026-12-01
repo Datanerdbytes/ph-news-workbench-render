@@ -23,6 +23,7 @@ function controller(
     settingsLoaded: true,
     settingsError: "",
     clonedVoiceIds: [],
+    elevenLabsVoiceIds: [],
     voiceId: "en-PH-RosaNeural",
     setVoiceId: vi.fn(),
     speed: 1,

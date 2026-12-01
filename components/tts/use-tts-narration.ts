@@ -16,7 +16,9 @@ import {
   isVoiceForProvider,
   providerSupportsLanguage,
   providerSupportsSpeed,
+  providerSupportsWordBoundaries,
   readAssemblyAiVoiceIds,
+  readElevenLabsVoiceIds,
   voicesForProvider,
   type TtsProviderId,
 } from "@/lib/tts/providers";
@@ -58,6 +60,7 @@ export function useTtsNarration({
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [clonedVoiceIds, setClonedVoiceIds] = useState<string[]>([]);
+  const [elevenLabsVoiceIds, setElevenLabsVoiceIds] = useState<string[]>([]);
   const [voiceId, setVoiceIdState] = useState(() =>
     defaultVoiceForProvider(DEFAULT_TTS_PROVIDER, "en"),
   );
@@ -130,11 +133,15 @@ export function useTtsNarration({
           ? data.ttsProvider
           : DEFAULT_TTS_PROVIDER;
         const nextVoiceIds = readAssemblyAiVoiceIds(data.assemblyAiVoiceIds);
+        const nextElevenLabsVoiceIds = readElevenLabsVoiceIds(
+          data.elevenLabsVoiceIds,
+        );
         setProvider(nextProvider);
         setProviderConfigured(data.ttsConfigured === true);
         setClonedVoiceIds(nextVoiceIds);
+        setElevenLabsVoiceIds(nextElevenLabsVoiceIds);
         setVoiceIdState((current) =>
-          isVoiceForProvider(current, nextProvider, nextVoiceIds)
+          isVoiceForProvider(current, nextProvider, nextVoiceIds, nextElevenLabsVoiceIds)
             ? current
             : defaultVoiceForProvider(nextProvider, languageRef.current),
         );
@@ -181,7 +188,11 @@ export function useTtsNarration({
   const setVoiceId = useCallback(
     (next: string) => {
       setVoiceIdState(next);
-      const voice = voicesForProvider(provider, clonedVoiceIds).find(
+      const voice = voicesForProvider(
+        provider,
+        clonedVoiceIds,
+        elevenLabsVoiceIds,
+      ).find(
         (candidate) => candidate.id === next,
       );
       if (voice && voice.language !== languageRef.current) {
@@ -189,7 +200,7 @@ export function useTtsNarration({
         setLanguageState(voice.language);
       }
     },
-    [provider, clonedVoiceIds],
+    [provider, clonedVoiceIds, elevenLabsVoiceIds],
   );
 
   const cancel = useCallback(() => {
@@ -291,7 +302,7 @@ export function useTtsNarration({
           voiceId: requestVoiceId,
           speed: requestSpeed,
           language: requestLanguage,
-          includeWordBoundaries: requestProvider === "azure",
+          includeWordBoundaries: providerSupportsWordBoundaries(requestProvider),
         }),
         signal: controller.signal,
       });
@@ -383,6 +394,7 @@ export function useTtsNarration({
     settingsLoaded,
     settingsError,
     clonedVoiceIds,
+    elevenLabsVoiceIds,
     voiceId,
     setVoiceId,
     speed,

@@ -100,6 +100,7 @@ import {
   providerSupportsLanguage,
   providerSupportsSpeed,
   readAssemblyAiVoiceIds,
+  readElevenLabsVoiceIds,
   type TtsProviderId,
 } from '@/lib/tts/providers';
 import { fetchQueueItem, fetchQueuePage, type QueueItem } from '@/lib/story-queue';
@@ -262,6 +263,7 @@ function ComposeWorkspace() {
   const ttsSettingsRequestId = useRef(0);
   const [ttsSettingsError, setTtsSettingsError] = useState('');
   const [assemblyAiVoiceIds, setAssemblyAiVoiceIds] = useState<string[]>([]);
+  const [elevenLabsVoiceIds, setElevenLabsVoiceIds] = useState<string[]>([]);
   const [voiceOverVoiceId, setVoiceOverVoiceId] = useState(() =>
     defaultVoiceForProvider(DEFAULT_TTS_PROVIDER, 'en')
   );
@@ -291,11 +293,13 @@ function ComposeWorkspace() {
           ? data.ttsProvider
           : DEFAULT_TTS_PROVIDER;
         const nextVoiceIds = readAssemblyAiVoiceIds(data.assemblyAiVoiceIds);
+        const nextElevenLabsVoiceIds = readElevenLabsVoiceIds(data.elevenLabsVoiceIds);
         setTtsProvider(nextProvider);
         setTtsConfigured(data.ttsConfigured === true);
         setAssemblyAiVoiceIds(nextVoiceIds);
+        setElevenLabsVoiceIds(nextElevenLabsVoiceIds);
         setVoiceOverVoiceId((current) =>
-          isVoiceForProvider(current, nextProvider, nextVoiceIds)
+          isVoiceForProvider(current, nextProvider, nextVoiceIds, nextElevenLabsVoiceIds)
             ? current
             : defaultVoiceForProvider(nextProvider, language)
         );
@@ -1856,6 +1860,7 @@ function ComposeWorkspace() {
                           providerRefreshing={ttsSettingsRefreshing}
                           providerLoadError={ttsSettingsError}
                           clonedVoiceIds={assemblyAiVoiceIds}
+                          elevenLabsVoiceIds={elevenLabsVoiceIds}
                           language={language}
                           voiceId={voiceOverVoiceId}
                           onVoiceChange={setVoiceOverVoiceId}
