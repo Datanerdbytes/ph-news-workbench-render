@@ -134,6 +134,15 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
+      # A deleted or renamed env var only takes effect on the next restart,
+      # so it can sit undetected until a deploy kills the feature silently.
+      # Fail here, naming the key, while the previous version still serves.
+      - name: Verify the service's required environment variables
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+        run: node scripts/verify-render-env.mjs
+
       - name: Deploy the commit to Render
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}

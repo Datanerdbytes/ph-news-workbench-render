@@ -36,6 +36,13 @@ the code already serving, while new code needs its schema in place. A new
 next deploy — a migration can no longer be forgotten. Legacy `migrate-*.js`
 (CommonJS one-offs) are tracked but never executed automatically.
 
+The deploy job also runs a preflight (`scripts/verify-render-env.mjs`) that
+fetches the service's environment from the Render API and fails if any key in
+its `REQUIRED_ENV_VARS` list is missing. Render only applies env changes on a
+restart, so a deleted variable can otherwise sit undetected until a deploy
+silently kills the feature it fed. When a new env var becomes something the
+app silently degrades without, add it to that list.
+
 One commit runs the whole pipeline. The `resolve` job validates it once and
 hands it to CI (as the checkout ref and the image tag) and to Render (as
 `commitId`), so the code that was tested is the code that ships. A manual run
