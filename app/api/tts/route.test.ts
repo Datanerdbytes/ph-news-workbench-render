@@ -45,6 +45,15 @@ const assemblyAiClonedAccess = {
     assemblyAiVoiceIds: ["cloned-voice-id"],
   },
 };
+const elevenLabsAccess = {
+  user: { id: "u1" },
+  workspace: {
+    id: "ws1",
+    ttsProvider: "elevenlabs" as const,
+    assemblyAiVoiceIds: [],
+    elevenLabsVoiceIds: ["21m00Tcm4TlvDq8ikWAM"],
+  },
+};
 
 function post(body: unknown = {}) {
   return POST(
@@ -135,6 +144,7 @@ describe("POST /api/tts", () => {
         id: "ws1",
         ttsProvider: "azure",
         assemblyAiVoiceIds: [],
+        elevenLabsVoiceIds: [],
       },
       text: "Read this now.",
       voiceId: "en-PH-RosaNeural",
@@ -162,6 +172,7 @@ describe("POST /api/tts", () => {
         id: "ws1",
         ttsProvider: "azure",
         assemblyAiVoiceIds: [],
+        elevenLabsVoiceIds: [],
       },
         voiceId: "fil-PH-BlessicaNeural",
       }),
@@ -239,6 +250,30 @@ describe("POST /api/tts", () => {
     expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
   });
 
+  it("forwards exact word boundaries for ElevenLabs", async () => {
+    requireWorkspaceMock.mockResolvedValue(elevenLabsAccess);
+    synthesizeWorkspaceSpeechMock.mockResolvedValue({
+      audio: new Uint8Array([1, 2, 3]).buffer,
+      voiceId: "21m00Tcm4TlvDq8ikWAM",
+      characters: 5,
+      wordBoundaries: [{ text: "Hello", offsetMs: 0, durationMs: 400 }],
+    });
+
+    const res = await post({
+      text: "Hello",
+      voiceId: "21m00Tcm4TlvDq8ikWAM",
+      language: "en",
+      includeWordBoundaries: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-tts-provider")).toBe("elevenlabs");
+    expect(res.headers.get("x-tts-word-boundaries")).toBe("1");
+    expect(synthesizeWorkspaceSpeechMock).toHaveBeenCalledWith(
+      expect.objectContaining({ includeWordBoundaries: true }),
+    );
+  });
+
   it("uses the workspace AssemblyAI provider and returns its response header", async () => {
     requireWorkspaceMock.mockResolvedValue(assemblyAiAccess);
     synthesizeWorkspaceSpeechMock.mockResolvedValue({
@@ -264,6 +299,7 @@ describe("POST /api/tts", () => {
         id: "ws1",
         ttsProvider: "assemblyai",
         assemblyAiVoiceIds: [],
+        elevenLabsVoiceIds: [],
       },
       text: "Hello",
       voiceId: "aai-kyla",
@@ -294,6 +330,7 @@ describe("POST /api/tts", () => {
         id: "ws1",
         ttsProvider: "assemblyai",
         assemblyAiVoiceIds: ["cloned-voice-id"],
+        elevenLabsVoiceIds: [],
       },
       text: "Hello",
       voiceId: "cloned-voice-id",

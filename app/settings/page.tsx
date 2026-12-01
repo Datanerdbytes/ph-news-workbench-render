@@ -22,7 +22,10 @@ import {
   isTtsProviderId,
   MAX_ASSEMBLYAI_CLONED_VOICES,
   MAX_ASSEMBLYAI_VOICE_ID_LENGTH,
+  MAX_ELEVENLABS_VOICES,
+  MAX_ELEVENLABS_VOICE_ID_LENGTH,
   normalizeAssemblyAiVoiceIds,
+  normalizeElevenLabsVoiceIds,
   TTS_PROVIDERS,
   type TtsProviderId,
 } from "@/lib/tts/providers";
@@ -38,6 +41,8 @@ type WorkspaceInfo = {
   ttsConfigured: boolean;
   assemblyAiKeyConfigured: boolean;
   assemblyAiVoiceIds: string[];
+  elevenLabsKeyConfigured: boolean;
+  elevenLabsVoiceIds: string[];
   transcriptApiKeyConfigured: boolean;
   youtubeTranscriptsEnabled: boolean;
 };
@@ -118,6 +123,8 @@ export default function SettingsPage() {
   const [savingModel, setSavingModel] = useState(false);
   const [assemblyAiKey, setAssemblyAiKey] = useState("");
   const [assemblyAiVoiceIdsText, setAssemblyAiVoiceIdsText] = useState("");
+  const [elevenLabsKey, setElevenLabsKey] = useState("");
+  const [elevenLabsVoiceIdsText, setElevenLabsVoiceIdsText] = useState("");
   const [savingTts, setSavingTts] = useState(false);
   const [ttsError, setTtsError] = useState("");
   const [transcriptApiKey, setTranscriptApiKey] = useState("");
@@ -150,6 +157,11 @@ export default function SettingsPage() {
         setAssemblyAiVoiceIdsText(
           Array.isArray(data.assemblyAiVoiceIds)
             ? data.assemblyAiVoiceIds.join("\n")
+            : "",
+        );
+        setElevenLabsVoiceIdsText(
+          Array.isArray(data.elevenLabsVoiceIds)
+            ? data.elevenLabsVoiceIds.join("\n")
             : "",
         );
         setTtsError("");
@@ -283,6 +295,10 @@ export default function SettingsPage() {
       setTtsError("Save an AssemblyAI API key below before switching providers.");
       return;
     }
+    if (next === "elevenlabs" && !workspace.elevenLabsKeyConfigured) {
+      setTtsError("Save an ElevenLabs API key below before switching providers.");
+      return;
+    }
 
     setSavingTts(true);
     setTtsError("");
@@ -301,6 +317,7 @@ export default function SettingsPage() {
               ttsProvider: next,
               ttsConfigured: Boolean(data.ttsConfigured),
               assemblyAiKeyConfigured: Boolean(data.assemblyAiKeyConfigured),
+              elevenLabsKeyConfigured: Boolean(data.elevenLabsKeyConfigured),
             }
           : current,
       );
@@ -500,6 +517,133 @@ export default function SettingsPage() {
           description: savedVoiceIds.length
             ? "These voices are now available in Compose."
             : "Compose will use the built-in AssemblyAI voices.",
+        },
+      );
+    } catch (error) {
+      setTtsError(
+        error instanceof Error ? error.message : "Could not save the voice IDs.",
+      );
+    } finally {
+      setSavingTts(false);
+    }
+  }
+
+  async function saveElevenLabsKey(event: React.FormEvent) {
+    event.preventDefault();
+    const key = elevenLabsKey.trim();
+    if (!workspace || workspace.role !== "owner" || !key || savingTts) return;
+
+    setSavingTts(true);
+    setTtsError("");
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elevenlabsApiKey: key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not save the API key.");
+      setElevenLabsKey("");
+      setWorkspace((current) =>
+        current
+          ? {
+              ...current,
+              elevenLabsKeyConfigured: Boolean(data.elevenLabsKeyConfigured),
+              ttsConfigured: Boolean(data.ttsConfigured),
+            }
+          : current,
+      );
+      toast.success("ElevenLabs API key saved", {
+        description: "The key is encrypted and is never shown again.",
+      });
+    } catch (error) {
+      setTtsError(
+        error instanceof Error ? error.message : "Could not save the API key.",
+      );
+    } finally {
+      setSavingTts(false);
+    }
+  }
+
+  async function removeElevenLabsKey() {
+    if (!workspace || workspace.role !== "owner" || savingTts) return;
+    setSavingTts(true);
+    setTtsError("");
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          elevenlabsApiKey: null,
+          ...(workspace.ttsProvider === "elevenlabs"
+            ? { ttsProvider: "azure" }
+            : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not remove the API key.");
+      setElevenLabsKey("");
+      setWorkspace((current) =>
+        current
+          ? {
+              ...current,
+              ttsProvider: isTtsProviderId(data.ttsProvider)
+                ? data.ttsProvider
+                : current.ttsProvider,
+              ttsConfigured: Boolean(data.ttsConfigured),
+              elevenLabsKeyConfigured: false,
+            }
+          : current,
+      );
+      toast.success("ElevenLabs API key removed");
+    } catch (error) {
+      setTtsError(
+        error instanceof Error ? error.message : "Could not remove the API key.",
+      );
+    } finally {
+      setSavingTts(false);
+    }
+  }
+
+  async function saveElevenLabsVoiceIds(event: React.FormEvent) {
+    event.preventDefault();
+    const voiceIds = normalizeElevenLabsVoiceIds(
+      elevenLabsVoiceIdsText
+        .split(/\r?\n/)
+        .map((voiceId) => voiceId.trim())
+        .filter(Boolean),
+    );
+    if (!workspace || workspace.role !== "owner" || savingTts) return;
+    if (!voiceIds) {
+      setTtsError(
+        `Enter up to ${MAX_ELEVENLABS_VOICES} valid ElevenLabs voice IDs, each no longer than ${MAX_ELEVENLABS_VOICE_ID_LENGTH} characters.`,
+      );
+      return;
+    }
+
+    setSavingTts(true);
+    setTtsError("");
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elevenlabsVoiceIds: voiceIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not save the voice IDs.");
+      const savedVoiceIds = Array.isArray(data.elevenLabsVoiceIds)
+        ? data.elevenLabsVoiceIds
+        : voiceIds;
+      setElevenLabsVoiceIdsText(savedVoiceIds.join("\n"));
+      setWorkspace((current) =>
+        current ? { ...current, elevenLabsVoiceIds: savedVoiceIds } : current,
+      );
+      toast.success(
+        savedVoiceIds.length ? "ElevenLabs voices saved" : "ElevenLabs voices removed",
+        {
+          description: savedVoiceIds.length
+            ? "These voices are now available in Compose."
+            : "Compose will use the built-in ElevenLabs voices.",
         },
       );
     } catch (error) {
@@ -842,7 +986,9 @@ export default function SettingsPage() {
                 ? `${TTS_PROVIDERS.find((provider) => provider.id === workspace.ttsProvider)?.label} is ready for voice-over generation.`
                 : workspace.ttsProvider === "azure"
                   ? "Azure Speech is selected. Add AZURE_SPEECH_KEY and AZURE_SPEECH_REGION to the server environment to enable it."
-                  : "AssemblyAI is selected but no API key is saved."}
+                  : workspace.ttsProvider === "elevenlabs"
+                    ? "ElevenLabs is selected but no API key is saved."
+                    : "AssemblyAI is selected but no API key is saved."}
           </p>
           <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
             Provider changes apply to the next voice-over. Regenerate existing narration afterward. Talking avatars always use Azure Speech.
@@ -932,6 +1078,100 @@ export default function SettingsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[10.5px] text-muted-foreground">
                 {workspace?.assemblyAiVoiceIds?.length ?? 0} cloned voice{workspace?.assemblyAiVoiceIds?.length === 1 ? "" : "s"} saved.
+              </span>
+              <Button
+                type="submit"
+                disabled={!isOwner || savingTts}
+                className="h-11"
+              >
+                {savingTts ? "Saving…" : "Save voice IDs"}
+              </Button>
+            </div>
+          </form>
+          <form
+            onSubmit={saveElevenLabsKey}
+            className="mt-4 space-y-2 border-t border-border/60 pt-4"
+          >
+            <label htmlFor="elevenlabs-api-key" className="block text-[11px] font-semibold">
+              ElevenLabs API key
+            </label>
+            <p id="elevenlabs-key-help" className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Save your key before selecting ElevenLabs. It is encrypted at rest and never returned to the browser.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id="elevenlabs-api-key"
+                type="password"
+                autoComplete="off"
+                value={elevenLabsKey}
+                onChange={(event) => setElevenLabsKey(event.target.value)}
+                disabled={!isOwner || savingTts}
+                aria-describedby="elevenlabs-key-help tts-settings-error"
+                maxLength={4096}
+                placeholder={
+                  workspace?.elevenLabsKeyConfigured
+                    ? "Enter a new key to replace the saved key"
+                    : "Paste your ElevenLabs API key"
+                }
+                className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+              />
+              <Button
+                type="submit"
+                disabled={!isOwner || savingTts || !elevenLabsKey.trim()}
+                className="h-11"
+              >
+                {savingTts ? "Saving…" : "Save key"}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] text-muted-foreground">
+                {workspace?.elevenLabsKeyConfigured
+                  ? "API key saved."
+                  : "No ElevenLabs API key saved."}
+              </span>
+              {workspace?.elevenLabsKeyConfigured ? (
+                <ConfirmButton
+                  variant="ghost"
+                  className="h-11"
+                  onConfirm={removeElevenLabsKey}
+                  disabled={!isOwner || savingTts}
+                  confirmLabel="Confirm removal"
+                  busyLabel="Removing…"
+                >
+                  Remove key
+                </ConfirmButton>
+              ) : null}
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Removing the key switches an active ElevenLabs workspace back to Azure Speech.
+            </p>
+          </form>
+          <form
+            onSubmit={saveElevenLabsVoiceIds}
+            className="mt-4 space-y-2 border-t border-border/60 pt-4"
+          >
+            <label htmlFor="elevenlabs-voice-ids" className="block text-[11px] font-semibold">
+              ElevenLabs voice IDs
+            </label>
+            <p id="elevenlabs-voices-help" className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Paste one ElevenLabs voice ID per line. Saved IDs appear in Compose when ElevenLabs is selected, alongside the premade voices.
+            </p>
+            <textarea
+              id="elevenlabs-voice-ids"
+              value={elevenLabsVoiceIdsText}
+              onChange={(event) => setElevenLabsVoiceIdsText(event.target.value)}
+              disabled={!isOwner || savingTts}
+              aria-describedby="elevenlabs-voices-help tts-settings-error"
+              rows={4}
+              maxLength={MAX_ELEVENLABS_VOICES * (MAX_ELEVENLABS_VOICE_ID_LENGTH + 1)}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={"21m00Tcm4TlvDq8ikWAM\nanother-voice-id"}
+              className="min-h-11 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] text-muted-foreground">
+                {workspace?.elevenLabsVoiceIds?.length ?? 0} custom voice{workspace?.elevenLabsVoiceIds?.length === 1 ? "" : "s"} saved.
               </span>
               <Button
                 type="submit"

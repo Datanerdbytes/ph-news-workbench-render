@@ -6,6 +6,7 @@ import {
   DEFAULT_TTS_PROVIDER,
   isVoiceForProvider,
   providerSupportsSpeed,
+  providerSupportsWordBoundaries,
 } from "@/lib/tts/providers";
 import { synthesizeWorkspaceSpeech } from "@/lib/tts/synthesize";
 import { TtsError } from "@/lib/tts/shared";
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
   const correlationId = randomUUID();
   const provider = access.workspace.ttsProvider ?? DEFAULT_TTS_PROVIDER;
   const clonedVoiceIds = access.workspace.assemblyAiVoiceIds ?? [];
+  const elevenLabsVoiceIds = access.workspace.elevenLabsVoiceIds ?? [];
 
   let body: unknown;
   try {
@@ -76,15 +78,15 @@ export async function POST(request: Request) {
     );
   }
   const includeWordBoundaries = payload.includeWordBoundaries === true;
-  if (includeWordBoundaries && provider !== "azure") {
+  if (includeWordBoundaries && !providerSupportsWordBoundaries(provider)) {
     return errorResponse(
       400,
       "word_boundaries_unsupported",
-      "Animated subtitles with exact word timing require Azure Speech.",
+      "Animated subtitles with exact word timing require Azure Speech or ElevenLabs.",
       correlationId,
     );
   }
-  if (!isVoiceForProvider(payload.voiceId, provider, clonedVoiceIds)) {
+  if (!isVoiceForProvider(payload.voiceId, provider, clonedVoiceIds, elevenLabsVoiceIds)) {
     return errorResponse(400, "invalid_voice", "Choose a supported voice.", correlationId);
   }
   const speed = payload.speed === undefined ? 1 : payload.speed;
@@ -100,7 +102,9 @@ export async function POST(request: Request) {
       providerSupportsSpeed(provider) ? "invalid_speed" : "fixed_speed",
       providerSupportsSpeed(provider)
         ? "Speaking speed must be between 0.75 and 1.25."
-        : "AssemblyAI voice-over uses natural speaking speed.",
+        : provider === "elevenlabs"
+          ? "ElevenLabs voice-over uses natural speaking speed."
+          : "AssemblyAI voice-over uses natural speaking speed.",
       correlationId,
     );
   }
@@ -111,6 +115,7 @@ export async function POST(request: Request) {
         id: access.workspace.id,
         ttsProvider: provider,
         assemblyAiVoiceIds: clonedVoiceIds,
+        elevenLabsVoiceIds,
       },
       text,
       voiceId: payload.voiceId as string,

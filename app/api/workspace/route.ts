@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
-import { encryptAssemblyAiKey, encryptTranscriptApiKey } from "@/lib/facebook-token";
+import {
+  encryptAssemblyAiKey,
+  encryptElevenLabsKey,
+  encryptTranscriptApiKey,
+} from "@/lib/facebook-token";
 import { isTextModel } from "@/lib/models";
 import { defaultTextModel } from "@/lib/openrouter";
 import { youtubeTranscriptsEnabled } from "@/lib/transcripts/config";
@@ -10,8 +14,12 @@ import {
   isTtsProviderId,
   MAX_ASSEMBLYAI_CLONED_VOICES,
   MAX_ASSEMBLYAI_VOICE_ID_LENGTH,
+  MAX_ELEVENLABS_VOICES,
+  MAX_ELEVENLABS_VOICE_ID_LENGTH,
   normalizeAssemblyAiVoiceIds,
+  normalizeElevenLabsVoiceIds,
   readAssemblyAiVoiceIds,
+  readElevenLabsVoiceIds,
   type TtsProviderId,
 } from "@/lib/tts/providers";
 
@@ -19,11 +27,16 @@ export const dynamic = "force-dynamic";
 
 function ttsConfigured(
   provider: TtsProviderId,
-  assemblyAiKeyConfigured: boolean,
+  keys: {
+    assemblyAiKeyConfigured: boolean;
+    elevenLabsKeyConfigured: boolean;
+  },
 ): boolean {
-  return provider === "assemblyai"
-    ? assemblyAiKeyConfigured
-    : Boolean(process.env.AZURE_SPEECH_KEY?.trim() && process.env.AZURE_SPEECH_REGION?.trim());
+  if (provider === "assemblyai") return keys.assemblyAiKeyConfigured;
+  if (provider === "elevenlabs") return keys.elevenLabsKeyConfigured;
+  return Boolean(
+    process.env.AZURE_SPEECH_KEY?.trim() && process.env.AZURE_SPEECH_REGION?.trim(),
+  );
 }
 
 export async function GET(request: Request) {
@@ -44,12 +57,14 @@ export async function GET(request: Request) {
       aiModel: access.workspace.aiModel,
       defaultModel: defaultTextModel(),
       ttsProvider: access.workspace.ttsProvider,
-      ttsConfigured: ttsConfigured(
-        access.workspace.ttsProvider,
-        access.workspace.assemblyAiKeyConfigured,
-      ),
+      ttsConfigured: ttsConfigured(access.workspace.ttsProvider, {
+        assemblyAiKeyConfigured: access.workspace.assemblyAiKeyConfigured,
+        elevenLabsKeyConfigured: access.workspace.elevenLabsKeyConfigured,
+      }),
       assemblyAiKeyConfigured: access.workspace.assemblyAiKeyConfigured,
       assemblyAiVoiceIds: access.workspace.assemblyAiVoiceIds,
+      elevenLabsKeyConfigured: access.workspace.elevenLabsKeyConfigured,
+      elevenLabsVoiceIds: access.workspace.elevenLabsVoiceIds,
       transcriptApiKeyConfigured: access.workspace.transcriptApiKeyConfigured,
       youtubeTranscriptsEnabled: youtubeTranscriptsEnabled(),
       user: { id: access.user.id, name: access.user.name },
@@ -80,8 +95,19 @@ export async function PATCH(request: Request) {
   const hasProvider = "ttsProvider" in body;
   const hasKey = "assemblyaiApiKey" in body;
   const hasVoiceIds = "assemblyaiVoiceIds" in body;
+  const hasElevenLabsKey = "elevenlabsApiKey" in body;
+  const hasElevenLabsVoiceIds = "elevenlabsVoiceIds" in body;
   const hasTranscriptKey = "transcriptApiKey" in body;
-  if (!hasName && !hasModel && !hasProvider && !hasKey && !hasVoiceIds && !hasTranscriptKey) {
+  if (
+    !hasName &&
+    !hasModel &&
+    !hasProvider &&
+    !hasKey &&
+    !hasVoiceIds &&
+    !hasElevenLabsKey &&
+    !hasElevenLabsVoiceIds &&
+    !hasTranscriptKey
+  ) {
     return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
   }
 
@@ -151,6 +177,35 @@ export async function PATCH(request: Request) {
     }
   }
 
+  let encryptedElevenLabsKey: string | null = null;
+  if (hasElevenLabsKey) {
+    const value = body.elevenlabsApiKey;
+    if (value === null) {
+      encryptedElevenLabsKey = null;
+    } else if (typeof value === "string") {
+      const key = value.trim();
+      if (!key || key.length > 4096) {
+        return NextResponse.json(
+          { error: "Enter a valid ElevenLabs API key." },
+          { status: 400 },
+        );
+      }
+      try {
+        encryptedElevenLabsKey = encryptElevenLabsKey(key);
+      } catch {
+        return NextResponse.json(
+          { error: "The server cannot save encrypted API keys." },
+          { status: 503 },
+        );
+      }
+    } else {
+      return NextResponse.json(
+        { error: "Enter a valid ElevenLabs API key." },
+        { status: 400 },
+      );
+    }
+  }
+
   let encryptedTranscriptKey: string | null = null;
   if (hasTranscriptKey) {
     const value = body.transcriptApiKey;
@@ -192,6 +247,18 @@ export async function PATCH(request: Request) {
     assemblyAiVoiceIds = normalized;
   }
 
+  let elevenLabsVoiceIds = access.workspace.elevenLabsVoiceIds;
+  if (hasElevenLabsVoiceIds) {
+    const normalized = normalizeElevenLabsVoiceIds(body.elevenlabsVoiceIds);
+    if (!normalized) {
+      return NextResponse.json(
+        { error: `Enter up to ${MAX_ELEVENLABS_VOICES} valid ElevenLabs voice IDs, each no longer than ${MAX_ELEVENLABS_VOICE_ID_LENGTH} characters.` },
+        { status: 400 },
+      );
+    }
+    elevenLabsVoiceIds = normalized;
+  }
+
   const rows = (await sql`
     UPDATE workspaces
     SET name = CASE WHEN ${hasName}::boolean THEN ${name}::text ELSE name END,
@@ -208,6 +275,14 @@ export async function PATCH(request: Request) {
           WHEN ${hasVoiceIds}::boolean THEN ${JSON.stringify(assemblyAiVoiceIds)}::jsonb
           ELSE assemblyai_voice_ids
         END,
+        elevenlabs_api_key_encrypted = CASE
+          WHEN ${hasElevenLabsKey}::boolean THEN ${encryptedElevenLabsKey}::text
+          ELSE elevenlabs_api_key_encrypted
+        END,
+        elevenlabs_voice_ids = CASE
+          WHEN ${hasElevenLabsVoiceIds}::boolean THEN ${JSON.stringify(elevenLabsVoiceIds)}::jsonb
+          ELSE elevenlabs_voice_ids
+        END,
         transcript_api_key_encrypted = CASE
           WHEN ${hasTranscriptKey}::boolean THEN ${encryptedTranscriptKey}::text
           ELSE transcript_api_key_encrypted
@@ -222,14 +297,25 @@ export async function PATCH(request: Request) {
         OR assemblyai_api_key_encrypted IS NOT NULL
         OR (${hasTranscriptKey}::boolean AND NOT ${hasProvider}::boolean)
       )
-    RETURNING name, ai_model, tts_provider, assemblyai_voice_ids,
+      AND (
+        (CASE
+          WHEN ${hasProvider}::boolean THEN ${ttsProvider}::text
+          ELSE tts_provider
+        END) <> 'elevenlabs'
+        OR (${hasElevenLabsKey}::boolean AND ${encryptedElevenLabsKey}::text IS NOT NULL)
+        OR elevenlabs_api_key_encrypted IS NOT NULL
+      )
+    RETURNING name, ai_model, tts_provider, assemblyai_voice_ids, elevenlabs_voice_ids,
       (assemblyai_api_key_encrypted IS NOT NULL) AS assemblyai_key_configured,
+      (elevenlabs_api_key_encrypted IS NOT NULL) AS elevenlabs_key_configured,
       (transcript_api_key_encrypted IS NOT NULL) AS transcript_api_key_configured`) as unknown as Array<{
     name: string;
     ai_model: string | null;
     tts_provider: string;
     assemblyai_voice_ids: unknown;
+    elevenlabs_voice_ids: unknown;
     assemblyai_key_configured: boolean;
+    elevenlabs_key_configured: boolean;
     transcript_api_key_configured: boolean;
   }>;
 
@@ -237,8 +323,11 @@ export async function PATCH(request: Request) {
   if (!updated) {
     return NextResponse.json(
       {
-        error: "Add an AssemblyAI API key before selecting AssemblyAI.",
-        code: "assemblyai_key_required",
+        error:
+          ttsProvider === "elevenlabs"
+            ? "Add an ElevenLabs API key before selecting ElevenLabs."
+            : "Add an AssemblyAI API key before selecting AssemblyAI.",
+        code: ttsProvider === "elevenlabs" ? "elevenlabs_key_required" : "assemblyai_key_required",
       },
       { status: 400 },
     );
@@ -248,17 +337,24 @@ export async function PATCH(request: Request) {
     ? updated.tts_provider
     : DEFAULT_TTS_PROVIDER;
   const assemblyAiKeyConfigured = updated.assemblyai_key_configured === true;
+  const elevenLabsKeyConfigured = updated.elevenlabs_key_configured === true;
   const transcriptApiKeyConfigured = updated.transcript_api_key_configured === true;
   const updatedVoiceIds = readAssemblyAiVoiceIds(updated.assemblyai_voice_ids);
+  const updatedElevenLabsVoiceIds = readElevenLabsVoiceIds(updated.elevenlabs_voice_ids);
 
   return NextResponse.json({
     id: access.workspace.id,
     name: updated.name,
     aiModel: updated.ai_model,
     ttsProvider: updatedProvider,
-    ttsConfigured: ttsConfigured(updatedProvider, assemblyAiKeyConfigured),
+    ttsConfigured: ttsConfigured(updatedProvider, {
+      assemblyAiKeyConfigured,
+      elevenLabsKeyConfigured,
+    }),
     assemblyAiKeyConfigured,
     assemblyAiVoiceIds: updatedVoiceIds,
+    elevenLabsKeyConfigured,
+    elevenLabsVoiceIds: updatedElevenLabsVoiceIds,
     transcriptApiKeyConfigured,
     youtubeTranscriptsEnabled: youtubeTranscriptsEnabled(),
   });

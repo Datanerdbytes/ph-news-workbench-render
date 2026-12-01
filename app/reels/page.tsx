@@ -33,6 +33,7 @@ import { resolveScheduledFor } from '@/lib/publishing/schedule';
 import { cn } from '@/lib/utils';
 import { bakeReelAnimation } from '@/lib/reels/bake';
 import { getReelEffect } from '@/lib/reels/effects';
+import { providerSupportsWordBoundaries } from '@/lib/tts/providers';
 import { bakeReelPhotoSlideshow } from '@/lib/reels/photo-slideshow';
 import {
   finalizeBakedVideo,
@@ -195,7 +196,7 @@ export default function ReelsPage() {
             : 'off';
   const renderLabel = [
     narration.enabled ? 'narration' : null,
-    narration.enabled && narration.provider === 'azure' && subtitlesEnabled
+    narration.enabled && providerSupportsWordBoundaries(narration.provider) && subtitlesEnabled
       ? 'subtitles'
       : null,
     attachments.length ? 'animations' : null,
@@ -517,7 +518,7 @@ export default function ReelsPage() {
       if (
         submitNarration &&
         subtitlesEnabled &&
-        submitNarration.provider === 'azure'
+        providerSupportsWordBoundaries(submitNarration.provider)
       ) {
         submitCaptionCues = buildNarrationCaptionCues(
           submitNarration.wordBoundaries ?? [],
@@ -1155,7 +1156,7 @@ export default function ReelsPage() {
               narration.ready ? narration.audio?.wordBoundaries : undefined
             }
             subtitlesEnabled={
-              subtitlesEnabled && narration.provider === 'azure'
+              subtitlesEnabled && providerSupportsWordBoundaries(narration.provider)
             }
             photoSources={sourceMode === 'photos' ? photos.map((photo) => photo.url) : null}
             photoPresetId={slideshowPresetId}

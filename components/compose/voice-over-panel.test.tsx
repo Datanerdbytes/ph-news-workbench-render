@@ -149,7 +149,7 @@ describe("VoiceOverPanel", () => {
     ).toBeNull();
     expect(screen.getByText("Natural (1.00×)")).toBeTruthy();
     expect(
-      screen.getByText("AssemblyAI uses a fixed natural speaking speed."),
+      screen.getByText("AssemblyAI and ElevenLabs use a fixed natural speaking speed."),
     ).toBeTruthy();
     expect(
       screen.queryByRole("slider", { name: /Speaking speed/ }),
