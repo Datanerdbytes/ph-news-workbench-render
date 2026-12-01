@@ -1108,7 +1108,7 @@ describe("ReelsPage composer", () => {
     stageVideo();
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Midnight Ink" }));
-    bakeMock.mockRejectedValue(new Error("Effect rendering failed."));
+    bakeMock.mockRejectedValueOnce(new Error("Effect rendering failed."));
 
     fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
 
@@ -1118,9 +1118,68 @@ describe("ReelsPage composer", () => {
         expect.objectContaining({ description: "Effect rendering failed." }),
       ),
     );
+    const failureReport = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/reels/failure",
+    );
+    expect(failureReport).toBeDefined();
+    expect(JSON.parse(String(failureReport?.[1]?.body))).toEqual({
+      stage: "rendering",
+      detail: "Rendering failed: Effect rendering failed.",
+    });
     expect(stageUploadMock).not.toHaveBeenCalled();
     expect(reelPost()).toBeUndefined();
     expect(screen.getByRole("button", { name: /Publish reel/ })).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Rendering failed: Effect rendering failed.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Retry reel publish" }),
+    ).toBeEnabled();
+
+    bakeMock.mockResolvedValueOnce(new Blob(["baked"], { type: "video/mp4" }));
+    finalizeMock.mockResolvedValueOnce(
+      new File(["final"], "reel.mp4", { type: "video/mp4" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry reel publish" }));
+
+    await waitFor(() => expect(reelPost()).toBeDefined());
+    expect(bakeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("records staging failures with upload progress in the activity log", async () => {
+    render(<ReelsPage />);
+    await flush();
+    stageVideo();
+    await flush();
+    stageUploadMock.mockImplementation(
+      async (
+        _pathname: string,
+        _file: File | Blob,
+        options: {
+          onUploadProgress?: (progress: { percentage: number }) => void;
+        },
+      ) => {
+        options.onUploadProgress?.({ percentage: 31 });
+        throw new Error("The upload failed.");
+      },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish reel/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Reel upload failed",
+        expect.objectContaining({ description: "The upload failed." }),
+      ),
+    );
+    const failureReport = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/reels/failure",
+    );
+    expect(failureReport).toBeDefined();
+    expect(JSON.parse(String(failureReport?.[1]?.body))).toEqual({
+      stage: "staging",
+      detail: "Staging failed at 31%: The upload failed.",
+    });
   });
 
   it("strips audio from a raw muted video before staging", async () => {

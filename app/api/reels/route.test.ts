@@ -316,4 +316,22 @@ describe("POST /api/reels (Blob-staged)", () => {
       reason: "Facebook rejected the reel",
     });
   });
+
+  it("records unexpected reel preparation errors in the activity log", async () => {
+    notifyMock.mockClear();
+    durationMock.mockRejectedValueOnce(new Error("Video analysis timed out."));
+
+    const res = await POST(post({
+      videoUrl: "https://store.public.blob.vercel-storage.com/reels/c.mp4",
+      pageIds: ["p1"],
+    }));
+
+    const event = await finalEvent(res);
+    expect(event.status).toBe(500);
+    expect(notifyMock).toHaveBeenCalledWith({
+      workspaceId: "ws_1",
+      kind: "reel",
+      reason: "Video analysis timed out.",
+    });
+  });
 });

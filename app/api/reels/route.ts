@@ -263,6 +263,7 @@ export async function POST(request: Request) {
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'The reel could not be posted.';
+        await notifyFailure(message);
         emit({ type: 'error', ok: false, status: 500, error: message });
       } finally {
         if (staged) {
