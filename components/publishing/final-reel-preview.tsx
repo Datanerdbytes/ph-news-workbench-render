@@ -9,6 +9,7 @@ import {
   Play,
   Share2,
   ThumbsUp,
+  TriangleAlert,
 } from 'lucide-react';
 import { FacebookMark } from '@/components/facebook-mark';
 import { Button } from '@/components/ui/button';
@@ -112,6 +113,10 @@ export function FinalReelPreview({
     source: string | null;
     message: string;
   } | null>(null);
+  const [videoMetadata, setVideoMetadata] = useState<{
+    source: string;
+    duration: number;
+  } | null>(null);
   const [loadedPhotos, setLoadedPhotos] = useState<{
     key: string;
     images: HTMLImageElement[];
@@ -143,6 +148,22 @@ export function FinalReelPreview({
             ? narrationDuration
             : (photoSources?.length ?? 0) * 3,
         );
+  const videoDuration =
+    videoMetadata?.source === videoUrl ? videoMetadata.duration : 0;
+  const footageDuration = photoMode ? slideshowDuration : videoDuration;
+  const narrationOverhang =
+    hasNarration && footageDuration > 0
+      ? narrationDuration - footageDuration
+      : 0;
+  const narrationExceedsFootage = narrationOverhang > 0.5;
+  const footageType = photoMode ? 'slideshow' : 'footage';
+  const updateVideoDuration = (video: HTMLVideoElement) => {
+    if (!videoUrl) return;
+    const duration = video.duration;
+    if (Number.isFinite(duration) && duration > 0) {
+      setVideoMetadata({ source: videoUrl, duration });
+    }
+  };
   const playbackKey = `${photoSourceKey}\u0000${slideshowDuration}\u0000${narrationUrl ?? ''}`;
   const playhead = playback.key === playbackKey ? playback.time : 0;
   const playing = playback.key === playbackKey && playback.playing;
@@ -556,6 +577,12 @@ export function FinalReelPreview({
                     controls
                     playsInline
                     aria-label="Reel preview"
+                    onLoadedMetadata={(event) =>
+                      updateVideoDuration(event.currentTarget)
+                    }
+                    onDurationChange={(event) =>
+                      updateVideoDuration(event.currentTarget)
+                    }
                     className={cn(
                       'h-full w-full will-change-transform',
                       coverPreview ? 'object-cover' : 'object-contain'
@@ -589,6 +616,24 @@ export function FinalReelPreview({
                 />
               ) : null}
             </div>
+
+            {narrationExceedsFootage ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="mt-2 flex items-start gap-2 rounded-md border border-warning/25 bg-warning/10 p-2.5 text-[11px] leading-4 text-neutral-700"
+              >
+                <TriangleAlert
+                  className="mt-0.5 size-4 shrink-0 text-warning"
+                  aria-hidden
+                />
+                <span>
+                  Voice-over is {Math.ceil(narrationOverhang)} seconds longer
+                  than the {footageType}. Add footage or shorten the voice-over
+                  to match.
+                </span>
+              </p>
+            ) : null}
 
             {narrationStatus ? (
               <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-neutral-500">
