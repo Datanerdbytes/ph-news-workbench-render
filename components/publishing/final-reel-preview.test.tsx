@@ -71,6 +71,39 @@ describe("FinalReelPreview narration", () => {
     expect(audio.currentTime).toBe(0);
   });
 
+  it("warns when the voice-over is longer than the footage", () => {
+    render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        narrationDuration={15.2}
+        narrationState="ready"
+      />,
+    );
+
+    const video = screen.getByLabelText("Reel preview") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", {
+      configurable: true,
+      value: 10,
+    });
+    fireEvent.loadedMetadata(video);
+
+    expect(
+      screen.getByText(
+        "Voice-over is 6 seconds longer than the footage. Add footage or shorten the voice-over to match.",
+      ),
+    ).toBeInTheDocument();
+
+    Object.defineProperty(video, "duration", {
+      configurable: true,
+      value: 20,
+    });
+    fireEvent.durationChange(video);
+    expect(
+      screen.queryByText(/Voice-over is .* longer than the footage/),
+    ).not.toBeInTheDocument();
+  });
+
   it("draws an effect-only video overlay using narration time when it runs longer", () => {
     const context = {
       clearRect: vi.fn(),
