@@ -1,6 +1,8 @@
 import { publishDuePosts } from "@/lib/schedule-worker";
 
-const INTERVAL_MS = 60_000;
+// A 5-minute sweep is plenty for scheduled posts and lets the database compute
+// scale to zero between checks (each tick wakes Neon for ~5 min).
+const INTERVAL_MS = 300_000;
 
 type SchedulerGlobal = typeof globalThis & {
   __phScheduleTimer?: ReturnType<typeof setInterval>;

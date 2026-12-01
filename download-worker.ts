@@ -453,7 +453,18 @@ type ActiveJob = {
   heartbeat: ReturnType<typeof setInterval>;
 };
 
+// Fast poll while a job is active so extra queue slots fill immediately.
 const POLL_MS = 3000;
+// When the queue is empty, ramp the poll interval down to a slow heartbeat so
+// Neon's compute can scale to zero between checks instead of being kept awake
+// 24/7 (every query resets Neon's 5-minute idle timer). The 15-minute cap means
+// a queued download starts within ~15 min; the ramp keeps it snappy right after
+// activity.
+const IDLE_BACKOFF_MS = [30_000, 120_000, 600_000, 900_000];
+// While Neon is unreachable, back off exponentially (capped) instead of
+// hammering it every 3 s — a quota outage previously produced ~30k failed polls.
+const ERROR_BACKOFF_MS = 60_000;
+const MAX_ERROR_BACKOFF_MS = 900_000;
 const MAX_CONCURRENT = 2;
 const MAX_ATTEMPTS = 3;
 const STALE_MINUTES = 3;
@@ -725,7 +736,12 @@ async function main() {
 
   console.log(`Download worker ready (${workerId}). Videos save to ${downloadRoot()} and sync to the cloud library.`);
 
+  let idleStep = 0;
+  let errorStep = 0;
+  let lastError: string | null = null;
+
   while (!shuttingDown) {
+    let busy = active.size > 0;
     try {
       await sql`
         UPDATE download_jobs
@@ -742,12 +758,37 @@ async function main() {
       while (!shuttingDown && active.size < MAX_CONCURRENT) {
         const job = await claimNextJob(sql, workerId);
         if (!job) break;
+        busy = true;
         void runJob(sql, job, active, () => shuttingDown);
       }
+      errorStep = 0;
+      lastError = null;
     } catch (error) {
-      console.error("Queue poll failed:", error);
+      // Log once per distinct failure so a long outage doesn't flood the log,
+      // then let the backoff below stretch the retry interval.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== lastError) {
+        console.error("Queue poll failed:", error);
+        lastError = message;
+      }
+      errorStep = Math.min(errorStep + 1, 10);
+      busy = true;
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+
+    let delay: number;
+    if (errorStep > 0) {
+      delay = Math.min(
+        ERROR_BACKOFF_MS * 2 ** (errorStep - 1),
+        MAX_ERROR_BACKOFF_MS
+      );
+    } else if (busy) {
+      idleStep = 0;
+      delay = POLL_MS;
+    } else {
+      delay = IDLE_BACKOFF_MS[Math.min(idleStep, IDLE_BACKOFF_MS.length - 1)];
+      idleStep = Math.min(idleStep + 1, IDLE_BACKOFF_MS.length);
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }
 
