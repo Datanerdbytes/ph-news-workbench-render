@@ -28,6 +28,9 @@ describe("bakeNarratedSlideshow", () => {
   let frames: FrameRequestCallback[];
   let recorders: FakeRecorder[];
   let drawImage: ReturnType<typeof vi.fn>;
+  let fill: ReturnType<typeof vi.fn>;
+  let roundRect: ReturnType<typeof vi.fn>;
+  let translate: ReturnType<typeof vi.fn>;
   let narrationStart: ReturnType<typeof vi.fn>;
   let avatar: ReturnType<typeof makeAvatarVideo>;
   let capturedCanvases: HTMLCanvasElement[];
@@ -112,7 +115,11 @@ describe("bakeNarratedSlideshow", () => {
       };
     }
     decodeAudioData() {
-      return Promise.resolve({ duration: audioDuration });
+      return Promise.resolve({
+        duration: audioDuration,
+        getChannelData: () =>
+          Float32Array.from([0.1, 0.8, 0.3, 0.9, 0.2, 0.7, 0.4, 1]),
+      });
     }
     createBufferSource() {
       narrationStart = vi.fn();
@@ -141,6 +148,9 @@ describe("bakeNarratedSlideshow", () => {
     now = 0;
     audioDuration = 2;
     drawImage = vi.fn();
+    fill = vi.fn();
+    roundRect = vi.fn();
+    translate = vi.fn();
     narrationStart = vi.fn();
     avatarDuration = 2;
     avatar = makeAvatarVideo();
@@ -157,9 +167,21 @@ describe("bakeNarratedSlideshow", () => {
     vi.stubGlobal("MediaRecorder", FakeRecorder);
     vi.stubGlobal("AudioContext", FakeAudioContext);
     vi.spyOn(performance, "now").mockImplementation(() => now);
+    fill = vi.fn();
+    roundRect = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
       clearRect: vi.fn(),
       drawImage,
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      fill,
+      roundRect,
+      fillRect: vi.fn(),
+      translate,
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     } as unknown as CanvasRenderingContext2D);
     originalCaptureStream = (
       HTMLCanvasElement.prototype as unknown as { captureStream?: unknown }
@@ -252,6 +274,100 @@ describe("bakeNarratedSlideshow", () => {
     expect(onProgress).toHaveBeenLastCalledWith(1);
     expect(avatar.pause).toHaveBeenCalled();
     expect(avatar.src).toBe("");
+  });
+
+  it("draws the narration waveform when showWaveform is set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1", "photo-2"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      showWaveform: true,
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(narrationStart).toHaveBeenCalledTimes(1);
+    // the pre-recording frame already painted the pill and the bars
+    expect(fill).toHaveBeenCalled();
+    expect(roundRect).toHaveBeenCalled();
+    const fillsAfterFirstFrame = fill.mock.calls.length;
+
+    now = 40;
+    frames.shift()?.(40);
+    expect(fill.mock.calls.length).toBeGreaterThan(fillsAfterFirstFrame);
+
+    now = 1_100;
+    frames.shift()?.(1_100);
+
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("does not draw the waveform unless showWaveform is set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1", "photo-2"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+
+    now = 40;
+    frames.shift()?.(40);
+    now = 1_100;
+    frames.shift()?.(1_100);
+    now = 2_100;
+    frames.shift()?.(2_100);
+
+    expect(fill).not.toHaveBeenCalled();
+    expect(roundRect).not.toHaveBeenCalled();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("animates photos with the carousel preset when one is set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1", "photo-2"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      presetId: "carousel",
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 40;
+    frames.shift()?.(40);
+    now = 1_100;
+    frames.shift()?.(1_100);
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    // Coverflow paints a backdrop and transformed cards instead of the bare
+    // full-frame photos of straight cuts (2 cards per frame here).
+    expect(translate).toHaveBeenCalled();
+    expect(drawImage.mock.calls.length).toBeGreaterThan(4);
+  });
+
+  it("loops the photos across a long narration when loopPhotos is set", async () => {
+    audioDuration = 8;
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1", "photo-2"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      loopPhotos: true,
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+
+    // 3s dwell: photo 0 holds 0–3s, photo 1 holds 3–6s, then photo 0 again.
+    now = 1_100;
+    frames.shift()?.(1_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 3_100;
+    frames.shift()?.(3_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 6_100;
+    frames.shift()?.(6_100);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 8_100;
+    frames.shift()?.(8_100);
+
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    const drawn = drawImage.mock.calls.map((call) => call[0]);
+    // Initial frame plus 1.1s on photo 0, 3.1s on photo 1, 6.1s back on photo 0.
+    expect(drawn[0]).toBe(drawn[1]);
+    expect(drawn[2]).not.toBe(drawn[0]);
+    expect(drawn[3]).toBe(drawn[0]);
   });
 
   it("waits for the avatar ended event after the slideshow timeline expires", async () => {

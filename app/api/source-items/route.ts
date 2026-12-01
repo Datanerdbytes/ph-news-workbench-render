@@ -50,7 +50,7 @@ export async function GET(request: Request) {
                    WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status = 'published')
                    THEN 'published'
                  WHEN EXISTS (SELECT 1 FROM drafts d
-                   WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id})
+                   WHERE d.news_item_id = n.id AND d.workspace_id = ${access.workspace.id} AND d.status <> 'failed')
                    THEN 'drafted'
                  ELSE 'pending'
                END AS status

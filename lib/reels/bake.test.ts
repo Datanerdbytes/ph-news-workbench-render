@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { bakeReelAnimation, composeFrame } from "./bake";
+import { drawReelEffect } from "./effects";
 import {
   breaking,
   endcard,
@@ -7,6 +8,21 @@ import {
   planEffects,
   type ReelAttachment,
 } from "@/lib/reels/presets";
+
+const { drawNarrationCaptionsMock } = vi.hoisted(() => ({
+  drawNarrationCaptionsMock: vi.fn(),
+}));
+
+vi.mock("@/lib/narration-captions", () => ({
+  drawNarrationCaptions: drawNarrationCaptionsMock,
+}));
+
+vi.mock("./effects", () => ({
+  drawReelEffect: vi.fn(),
+  getReelEffect: vi.fn((effectId: string | null | undefined) =>
+    effectId === "midnight-ink" ? { id: "midnight-ink" } : null,
+  ),
+}));
 
 /**
  * bakeReelAnimation drives the browser's video + canvas + MediaRecorder
@@ -101,6 +117,9 @@ let canvas: {
 };
 let ctx: FakeCtx;
 let closes: number[];
+let audioTime = 0;
+let narrationStart: Mock;
+let narrationStop: Mock;
 let recorder: {
   state: string;
   start: Mock;
@@ -119,7 +138,8 @@ let captureStreamMock: Mock;
  */
 function installBrowserStubs(
   play: (video: FakeVideo) => Promise<void>,
-  mimeSupport: "all" | "webm-only" | "mp4-only" = "all"
+  mimeSupport: "all" | "webm-only" | "mp4-only" = "all",
+  narrationDuration = 0,
 ) {
   video = {
     src: "",
@@ -199,19 +219,33 @@ function installBrowserStubs(
     "AudioContext",
     class AudioContextStub {
       state = "running";
+      get currentTime() {
+        return audioTime;
+      }
       resume = vi.fn(async () => {});
       close = vi.fn(async () => {
         closes.push(1);
       });
       destination = {};
       createMediaElementSource() {
-        return { connect: vi.fn() };
+        return { connect: vi.fn(), disconnect: vi.fn() };
       }
       createMediaStreamDestination() {
         return { stream: { getAudioTracks: () => [] }, connect: vi.fn() };
       }
       createGain() {
-        return { gain: { value: 1 }, connect: vi.fn() };
+        return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+      }
+      decodeAudioData = vi.fn(async () => ({ duration: narrationDuration }));
+      createBufferSource() {
+        narrationStart = vi.fn();
+        narrationStop = vi.fn();
+        return {
+          connect: vi.fn(),
+          start: narrationStart,
+          stop: narrationStop,
+          disconnect: vi.fn(),
+        };
       }
     }
   );
@@ -222,6 +256,9 @@ function installBrowserStubs(
 
 beforeEach(() => {
   closes = [];
+  audioTime = 0;
+  narrationStart = vi.fn();
+  narrationStop = vi.fn();
 });
 
 afterEach(() => {
@@ -281,6 +318,36 @@ describe("bakeReelAnimation", () => {
     expect(closes.length).toBe(1);
     expect(video.muted).toBe(false);
     expect(captureStreamMock).toHaveBeenCalledWith(30);
+  });
+
+  it("fails clearly when the tab becomes hidden during rendering", async () => {
+    installBrowserStubs(() => Promise.resolve());
+    const visibility: { handler: (() => void) | null } = { handler: null };
+    const fakeDocument = document as unknown as {
+      hidden: boolean;
+      addEventListener: (type: string, callback: () => void) => void;
+      removeEventListener: (type: string, callback: () => void) => void;
+    };
+    fakeDocument.hidden = false;
+    fakeDocument.addEventListener = vi.fn((type, callback) => {
+      if (type === "visibilitychange") visibility.handler = callback;
+    });
+    fakeDocument.removeEventListener = vi.fn();
+
+    const bake = bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [{ presetId: "headline", slot: "start", loop: false }],
+      values: {},
+    });
+    await vi.waitFor(() => expect(recorder.start).toHaveBeenCalled());
+    fakeDocument.hidden = true;
+    visibility.handler?.();
+
+    await expect(bake).rejects.toThrow(/Keep this tab visible/);
+    expect(fakeDocument.removeEventListener).toHaveBeenCalledWith(
+      "visibilitychange",
+      visibility.handler,
+    );
   });
 
   it("records the composited reel at the reel's native 1080×1920, as MP4", async () => {
@@ -423,14 +490,190 @@ describe("bakeReelAnimation", () => {
     expect(recorder.stop).toHaveBeenCalled();
     expect(video.src).toBe("");
   });
+
+  it("records narration without requiring an animation attachment", async () => {
+    installBrowserStubs(
+      (element) => {
+        setTimeout(() => {
+          audioTime = 3;
+          element.onended?.(new Event("ended"));
+        }, 0);
+        return Promise.resolve();
+      },
+      "all",
+      3,
+    );
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      originalAudioVolume: 0.25,
+    });
+
+    expect(blob.type).toBe("video/mp4");
+    expect(narrationStart).toHaveBeenCalledTimes(1);
+    expect(narrationStop).toHaveBeenCalledTimes(1);
+    expect(recorder.start).toHaveBeenCalledWith(250);
+  });
+
+  it("records an effect-only reel without animation attachments", async () => {
+    installBrowserStubs((element) => {
+      setTimeout(() => element.onended?.(new Event("ended")), 0);
+      return Promise.resolve();
+    });
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      effectId: "midnight-ink",
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(recorder.start).toHaveBeenCalledWith(250);
+  });
+
+  it("records a muted reel without animation attachments", async () => {
+    installBrowserStubs((element) => {
+      setTimeout(() => element.onended?.(new Event("ended")), 0);
+      return Promise.resolve();
+    });
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      originalAudioVolume: 0,
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(recorder.start).toHaveBeenCalledWith(250);
+  });
+
+  it("rejects an unknown ambient effect before recording", async () => {
+    installBrowserStubs(() => Promise.resolve());
+    await expect(
+      bakeReelAnimation({
+        videoUrl: "blob:x",
+        attachments: [],
+        values: {},
+        effectId: "ghost",
+      }),
+    ).rejects.toThrow("Unknown reel effect.");
+    expect(recorder.start).not.toHaveBeenCalled();
+  });
+
+  it("holds the final frame until longer narration finishes", async () => {
+    installBrowserStubs(
+      (element) => {
+        element.currentTime = element.duration;
+        setTimeout(() => element.onended?.(new Event("ended")), 0);
+        return Promise.resolve();
+      },
+      "all",
+      7,
+    );
+    let ticks = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => audioTime * 1000);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      if (ticks < 3) {
+        audioTime = ++ticks * 3;
+        callback(audioTime * 1000);
+      }
+      return ticks;
+    });
+    const progress = vi.fn();
+
+    const blob = await bakeReelAnimation({
+      videoUrl: "blob:x",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      onProgress: progress,
+    });
+
+    expect(blob.size).toBeGreaterThan(0);
+    expect(ticks).toBe(3);
+    expect(ctx.clearRect).toHaveBeenCalledTimes(3);
+    expect(progress.mock.calls.at(-1)?.[0]).toBe(1);
+  });
+
+  it("rejects renders outside the Reels duration envelope before recording", async () => {
+    installBrowserStubs(() => Promise.resolve());
+    video.duration = 45 * 60 + 1;
+
+    await expect(
+      bakeReelAnimation({
+        videoUrl: "blob:x",
+        attachments: [{ presetId: "headline", slot: "start", loop: false }],
+        values: {},
+      }),
+    ).rejects.toThrow(/45 minutes/);
+    expect(recorder.start).not.toHaveBeenCalled();
+  });
 });
 
 describe("composeFrame", () => {
   const ctx = makeCtx() as unknown as CanvasRenderingContext2D;
 
+  it("draws narration captions last using the audio clock", () => {
+    drawNarrationCaptionsMock.mockClear();
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+
+    composeFrame(
+      ctx,
+      [],
+      2,
+      vi.fn(),
+      undefined,
+      2,
+      captionCues,
+      1.25,
+    );
+
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(
+      ctx,
+      captionCues,
+      1250,
+      { width: 1080, height: 1920 },
+    );
+  });
+
   function effects(attachments: ReelAttachment[], duration = 30) {
     return planEffects(attachments, duration, {});
   }
+
+  it("draws the ambient effect after footage and before slot overlays", () => {
+    const drawFootage = vi.fn();
+    const headlineSpy = vi.spyOn(headline, "draw");
+    const effectMock = drawReelEffect as unknown as Mock;
+    effectMock.mockClear();
+    composeFrame(
+      ctx,
+      effects([{ presetId: "headline", slot: "start", loop: false }]),
+      1,
+      drawFootage,
+      "midnight-ink",
+      7,
+    );
+
+    expect(effectMock).toHaveBeenCalledWith(ctx, "midnight-ink", 7);
+    expect(drawFootage.mock.invocationCallOrder[0]).toBeLessThan(
+      effectMock.mock.invocationCallOrder[0],
+    );
+    expect(effectMock.mock.invocationCallOrder[0]).toBeLessThan(
+      headlineSpy.mock.invocationCallOrder[0],
+    );
+    headlineSpy.mockRestore();
+  });
 
   it("draws the footage once, with the active camera zoom applied", () => {
     const drawFootage = vi.fn();

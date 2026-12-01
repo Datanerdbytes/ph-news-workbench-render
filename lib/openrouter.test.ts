@@ -44,8 +44,8 @@ const candidateIds = (requested: string) => [
 
 describe("model resolution", () => {
   it("honors a valid OPENROUTER_MODEL override", () => {
-    vi.stubEnv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free");
-    expect(defaultTextModel()).toBe("inclusionai/ling-3.2-flash:free");
+    vi.stubEnv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free");
+    expect(defaultTextModel()).toBe("nvidia/nemotron-3.5-lightning:free");
   });
 
   it("falls back to the default for invalid or blank overrides", () => {

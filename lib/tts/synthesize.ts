@@ -12,6 +12,7 @@ export async function synthesizeWorkspaceSpeech(input: {
   voiceId: string;
   speed: number;
   correlationId: string;
+  includeWordBoundaries?: boolean;
 }): Promise<TtsSynthesisResult> {
   if (input.workspace.ttsProvider === "assemblyai") {
     const rows = (await sql`
@@ -59,5 +60,6 @@ export async function synthesizeWorkspaceSpeech(input: {
     speed: input.speed,
     workspaceId: input.workspace.id,
     correlationId: input.correlationId,
+    includeWordBoundaries: input.includeWordBoundaries,
   });
 }

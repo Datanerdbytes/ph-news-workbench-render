@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("startLocalScheduler", () => {
-  it("starts once and publishes due posts every minute", async () => {
+  it("starts once and publishes due posts every five minutes", async () => {
     startLocalScheduler();
     startLocalScheduler(); // second call is a no-op
 
@@ -36,10 +36,10 @@ describe("startLocalScheduler", () => {
     expect(publishMock).toHaveBeenCalledTimes(1);
     expect(publishMock).toHaveBeenCalledWith({ source: "scheduler" });
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(publishMock).toHaveBeenCalledTimes(2);
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(publishMock).toHaveBeenCalledTimes(3);
   });
 
@@ -67,7 +67,7 @@ describe("startLocalScheduler", () => {
     expect(vi.mocked(console.error).mock.calls[0][0]).toContain("scheduler");
 
     publishMock.mockResolvedValue({ due: 0, published: 0, failed: 0, synced: 0 });
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(publishMock).toHaveBeenCalledTimes(2);
   });
 

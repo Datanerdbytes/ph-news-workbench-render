@@ -8,6 +8,11 @@ import {
   probeVideoDurationSeconds,
   transcodeToReelFootage,
 } from '@/lib/reels/media';
+import {
+  MAX_REEL_BYTES,
+  MAX_REEL_SECONDS,
+  MIN_REEL_SECONDS,
+} from '@/lib/reels/limits';
 import { requireWorkspace, unauthorized } from '@/lib/session';
 import {
   parseMultipartToDisk,
@@ -19,11 +24,11 @@ import {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const MIN_DURATION = 3;
+const MIN_DURATION = MIN_REEL_SECONDS;
 // Facebook's chunked video upload (used for clips over 90 seconds) accepts
 // up to 45 minutes; the reel-length cap lives in the publish route only.
-const MAX_DURATION = 45 * 60;
-const MAX_BYTES = 1024 * 1024 * 1024;
+const MAX_DURATION = MAX_REEL_SECONDS;
+const MAX_BYTES = MAX_REEL_BYTES;
 // WebM is accepted for reels baked in the browser (the GSAP animation overlay
 // is recorded to WebM by MediaRecorder) — it is transcoded to H.264 MP4 here
 // like every other input.

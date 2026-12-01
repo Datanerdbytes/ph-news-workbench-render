@@ -98,6 +98,25 @@ describe("GET /api/items", () => {
     expect(queryText(sqlMock.mock.calls[0])).toContain("n.id = ?");
   });
 
+  it("excludes failed drafts from the loaded draft and the drafted status", async () => {
+    // Single-item mode: the draft_id subselect and the drafted-status EXISTS
+    // must both skip status='failed' rows.
+    sqlMock.mockResolvedValueOnce([row(5)]);
+    await GET(new Request("http://localhost/api/items?item=5"));
+    const singleText = queryText(sqlMock.mock.calls[0]);
+    expect(singleText.split("d.status <> 'failed'").length - 1).toBe(2);
+
+    // List mode: same exclusions in the stories CTE (first of the three
+    // queries: rows, totals, feed counts).
+    sqlMock
+      .mockResolvedValueOnce([row(1)])
+      .mockResolvedValueOnce([{ total: 1, pending: 1, drafted: 0, published: 0 }])
+      .mockResolvedValueOnce([]);
+    await GET(new Request("http://localhost/api/items"));
+    const listText = queryText(sqlMock.mock.calls[1]);
+    expect(listText.split("d.status <> 'failed'").length - 1).toBe(2);
+  });
+
   it("paginates with the before cursor and reports hasMore", async () => {
     sqlMock
       .mockResolvedValueOnce([row(5), row(4), row(3)]) // limit + 1

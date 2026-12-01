@@ -9,7 +9,12 @@
 
 export type PresetValues = Record<string, string>;
 
-export type PresetField = { key: string; label: string; value: string };
+export type PresetField = {
+  key: string;
+  label: string;
+  value: string;
+  maxWords?: number;
+};
 
 /** Where in the video an animation can be attached. */
 export type PresetSlot = 'start' | 'middle' | 'end';

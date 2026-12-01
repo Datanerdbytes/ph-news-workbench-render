@@ -164,6 +164,8 @@ const requiredTables = [
   "live_streams",
   "notifications",
   "download_jobs",
+  "youtube_transcripts",
+  "youtube_transcript_usage_daily",
 ];
 
 const tables = await sql`
@@ -187,6 +189,10 @@ const requiredColumns = [
   ["workspaces", "tts_provider"],
   ["workspaces", "assemblyai_api_key_encrypted"],
   ["workspaces", "assemblyai_voice_ids"],
+  ["workspaces", "transcript_api_key_encrypted"],
+  ["youtube_transcripts", "segments"],
+  ["youtube_transcripts", "plain_text"],
+  ["youtube_transcript_usage_daily", "credits_reserved"],
   ["live_streams", "source_url"],
   ["live_streams", "source_mode"],
   ["live_streams", "pump_status"],

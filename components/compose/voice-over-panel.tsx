@@ -1,5 +1,6 @@
 "use client";
 
+import gsap from "gsap";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -8,6 +9,13 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
   providerSupportsLanguage,
@@ -17,6 +25,8 @@ import {
   type TtsProviderId,
 } from "@/lib/tts/providers";
 import { MAX_TTS_SPEED, MIN_TTS_SPEED } from "@/lib/tts/voices";
+import type { TtsWordBoundary } from "@/lib/tts/boundaries";
+import { computeNarrationPeaks } from "@/lib/videos/waveform";
 import { cn } from "@/lib/utils";
 
 export type VoiceOverAudio = {
@@ -28,6 +38,7 @@ export type VoiceOverAudio = {
   language: "en" | "tl";
   speed: number;
   duration: number;
+  wordBoundaries?: TtsWordBoundary[];
 };
 
 type VoiceOverPanelProps = {
@@ -54,10 +65,20 @@ type VoiceOverPanelProps = {
   stale: boolean;
   hasMedia: boolean;
   hasText: boolean;
+  hasPhotos?: boolean;
+  showWaveform?: boolean;
+  onShowWaveformChange?: (show: boolean) => void;
   disabled: boolean;
   onGenerate: () => void;
   onRemove: () => void;
   onDurationChange: (duration: number) => void;
+  onCancel?: () => void;
+  children?: ReactNode;
+  description?: string;
+  missingMediaMessage?: string;
+  unsupportedLanguageMessage?: string;
+  staleMessage?: string;
+  idleMessage?: string;
 };
 
 export function VoiceOverPanel({
@@ -84,10 +105,20 @@ export function VoiceOverPanel({
   stale,
   hasMedia,
   hasText,
+  hasPhotos = false,
+  showWaveform = false,
+  onShowWaveformChange = () => {},
   disabled,
   onGenerate,
   onRemove,
   onDurationChange,
+  onCancel,
+  children,
+  description = "Narrate the current draft and bake it into your photo or video.",
+  missingMediaMessage = "Add a photo or video to attach the voice-over to a post.",
+  unsupportedLanguageMessage = "AssemblyAI supports English voice-over only. Switch the draft to English or choose Azure Speech in Settings for Filipino or Tagalog.",
+  staleMessage = "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing.",
+  idleMessage = "Generate a voice-over from the current draft.",
 }: VoiceOverPanelProps) {
   const voices = voicesForProvider(provider, clonedVoiceIds);
   const languageSupported = providerSupportsLanguage(provider, language);
@@ -99,7 +130,7 @@ export function VoiceOverPanel({
   } else if (!providerConfigured) {
     blockedReason = `${ttsProviderLabel(provider)} is not configured. Update the voice-over provider or credentials in Settings.`;
   } else if (!languageSupported) {
-    blockedReason = "AssemblyAI supports English voice-over only. Switch the draft to English or choose Azure Speech in Settings for Filipino or Tagalog.";
+    blockedReason = unsupportedLanguageMessage;
   }
   const status = generating
     ? "Generating voice-over…"
@@ -108,13 +139,13 @@ export function VoiceOverPanel({
       : error
         ? error
         : stale
-          ? "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing."
+          ? staleMessage
           : audio
             ? "Voice-over ready."
             : providerRefreshing
               ? "Refreshing the saved voice-over provider…"
               : enabled
-                ? "Generate a voice-over from the current draft."
+                ? idleMessage
                 : "Voice-over is off.";
 
   return (
@@ -155,7 +186,7 @@ export function VoiceOverPanel({
             </div>
           )}
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            Narrate the current draft and bake it into your photo or video.
+            {description}
           </p>
         </div>
         {audio && enabled ? (
@@ -175,6 +206,7 @@ export function VoiceOverPanel({
 
       {enabled ? (
         <div className="mt-3 space-y-4 border-t border-border/60 pt-3">
+          {children}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <p className="text-muted-foreground">
               Provider: <strong className="font-semibold text-foreground">{ttsProviderLabel(provider)}</strong>
@@ -266,7 +298,7 @@ export function VoiceOverPanel({
                 className="mt-0.5 h-4 w-4 shrink-0"
                 aria-hidden="true"
               />
-              Add a photo or video to attach the voice-over to a post.
+              {missingMediaMessage}
             </p>
           ) : null}
 
@@ -304,6 +336,18 @@ export function VoiceOverPanel({
                   ? "Regenerate voice-over"
                   : "Generate voice-over"}
             </Button>
+            {generating && onCancel ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onCancel}
+                disabled={disabled}
+                className="min-h-11"
+              >
+                Cancel
+              </Button>
+            ) : null}
             {audio ? (
               <span className="text-xs text-muted-foreground">
                 {audio.duration > 0
@@ -328,6 +372,45 @@ export function VoiceOverPanel({
             />
           ) : null}
 
+          {hasPhotos ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showWaveform}
+                onClick={() => onShowWaveformChange(!showWaveform)}
+                disabled={disabled}
+                className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md text-left text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              >
+                <span className="flex items-center gap-2">
+                  <AudioLines
+                    className="h-3.5 w-3.5 text-primary"
+                    aria-hidden="true"
+                  />
+                  Show waveform on photos
+                </span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                    showWaveform
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {showWaveform ? "On" : "Off"}
+                </span>
+              </button>
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                {showWaveform
+                  ? "Bakes an animated waveform over the photos so viewers can tell the still image has narration."
+                  : "The photos bake without the waveform indicator."}
+              </p>
+              {showWaveform && audio ? (
+                <WaveformPanelPreview blob={audio.blob} duration={audio.duration} />
+              ) : null}
+            </div>
+          ) : null}
+
           <p
             role="status"
             aria-live="polite"
@@ -348,6 +431,98 @@ export function VoiceOverPanel({
           </p>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+const WAVEFORM_PREVIEW_BARS = 28;
+
+/**
+ * Live GSAP preview of the waveform pill the photo bake draws. Peaks come
+ * from the real TTS audio; the timeline loops the same pop-in + dance the
+ * deterministic bake draw renders per frame (see lib/videos/waveform.ts).
+ */
+function WaveformPanelPreview({
+  blob,
+  duration,
+}: {
+  blob: Blob;
+  duration: number;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let context: AudioContext | undefined;
+    setPeaks(null);
+    const decode = async () => {
+      try {
+        context = new AudioContext();
+        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+        if (cancelled) return;
+        setPeaks(computeNarrationPeaks(buffer, WAVEFORM_PREVIEW_BARS));
+      } catch {
+        if (!cancelled) setPeaks(null);
+      } finally {
+        await context?.close?.().catch(() => {});
+      }
+    };
+    void decode();
+    return () => {
+      cancelled = true;
+    };
+  }, [blob]);
+
+  useLayoutEffect(() => {
+    if (!peaks || !containerRef.current) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const bars =
+      containerRef.current.querySelectorAll<HTMLElement>("[data-bar]");
+    const scope = gsap.context(() => {
+      gsap.from(bars, {
+        scaleY: 0.12,
+        opacity: 0.25,
+        transformOrigin: "50% 50%",
+        duration: 0.45,
+        ease: "power2.out",
+        stagger: 0.015,
+      });
+      bars.forEach((bar, index) => {
+        const peak = Math.max(0.2, peaks[index] ?? 0.4);
+        gsap.to(bar, {
+          scaleY: Math.max(0.15, peak * 0.55),
+          duration: 0.5 + (index % 5) * 0.18,
+          ease: "sine.inOut",
+          yoyo: true,
+          repeat: -1,
+          delay: 0.9,
+        });
+      });
+    }, containerRef);
+    return () => scope.revert();
+  }, [peaks]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="flex h-12 items-end gap-[3px] rounded-full bg-[rgba(23,27,38,0.72)] px-4 py-2.5"
+      role="img"
+      aria-label="Preview of the waveform that will be baked over the photos"
+    >
+      {(peaks ?? new Array(WAVEFORM_PREVIEW_BARS).fill(0.5)).map(
+        (peak, index) => (
+          <span
+            key={index}
+            data-bar
+            className="w-[3px] shrink-0 rounded-full bg-white"
+            style={{ height: `${Math.max(3, Math.round(6 + peak * 26))}px` }}
+          />
+        ),
+      )}
+      <span className="ml-2 shrink-0 text-[10px] font-medium leading-none text-white/70">
+        {duration > 0 ? `${duration.toFixed(1)}s audio` : "audio"}
+      </span>
     </div>
   );
 }

@@ -43,6 +43,7 @@
     "hls.js": "^1.7.4",
     "ipaddr.js": "^2.5.0",
     "lucide-react": "^1.67.0",
+    "microsoft-cognitiveservices-speech-sdk": "^1.53.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
     "react": "^19.3.1",

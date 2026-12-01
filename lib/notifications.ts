@@ -167,6 +167,18 @@ export function kindComposerPath(kind: string | null | undefined) {
   return KIND_COMPOSER_PATHS[kind ?? ""] ?? null;
 }
 
+/** Reverse of kindComposerPath, so an activity row can badge a notification. */
+export function kindFromComposerPath(
+  link: string | null | undefined,
+): string | null {
+  if (!link) return null;
+  const path = link.split("?")[0].split("#")[0];
+  for (const [kind, composerPath] of Object.entries(KIND_COMPOSER_PATHS)) {
+    if (composerPath === path) return kind;
+  }
+  return null;
+}
+
 /** Long post text becomes a one-line body, not a wall. */
 function snippet(text: string | null | undefined, max = 140) {
   const value = (text ?? "").trim();

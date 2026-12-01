@@ -1,9 +1,8 @@
 /**
- * SSML builder for the authoritative Filipino news-anchor delivery.
- *
- * Everything narrated through /api/tts is spoken by `fil-PH-AngeloNeural`
- * with broadcast prosody, Philippine acronym spell-outs and news pauses.
+ * Shared Filipino speech preparation and the Angelo news-anchor SSML builder.
  */
+
+import { verbalizeFilipinoNumbers } from "./numbers";
 
 export const ANGELO_NEWS_VOICE_ID = "fil-PH-AngeloNeural";
 export const ANGELO_NEWS_LOCALE = "fil-PH";
@@ -59,18 +58,15 @@ function rateValueForSpeed(speed: number): string {
   return `${rate >= 0 ? "+" : ""}${rate}%`;
 }
 
-export function buildAngeloNewsSSML(
+export function prepareFilipinoSpeechText(
   text: string,
-  options: AngeloNewsSsmlOptions = {},
+  replacements: Record<string, string> = {},
 ): string {
-  const speed =
-    typeof options.speed === "number" && Number.isFinite(options.speed)
-      ? options.speed
-      : 1;
+  const numberedText = verbalizeFilipinoNumbers(text);
   const pronunciations: Record<string, string> = {
     ...PH_NEWS_PRONUNCIATIONS,
     ...Object.fromEntries(
-      Object.entries(options.replacements ?? {}).map(([key, value]) => [
+      Object.entries(replacements).map(([key, value]) => [
         key.toUpperCase(),
         value,
       ]),
@@ -80,27 +76,37 @@ export function buildAngeloNewsSSML(
   // Whole-word, case-insensitive spell-outs in a single pass so overlapping
   // entries can never double-replace.
   const keys = Object.keys(pronunciations).sort((a, b) => b.length - a.length);
-  const spelledOut = keys.length
-    ? text.replace(
+  return keys.length
+    ? numberedText.replace(
         new RegExp(`\\b(${keys.join("|")})\\b`, "gi"),
         (match) => pronunciations[match.toUpperCase()] ?? match,
       )
-    : text;
+    : numberedText;
+}
 
-  const escaped = escapeXml(spelledOut);
-
-  // Broadcast pauses: blank lines breathe like paragraph transitions, and
-  // colons lead into the next beat — except in times/ratios such as 10:30.
-  const withParagraphPauses = escaped.replace(/\n\s*\n/g, PARAGRAPH_PAUSE);
-  const withColonPauses = withParagraphPauses.replace(
-    /:(?!\d)/g,
-    `: ${COLON_PAUSE}`,
+export function addFilipinoSpeechPauses(escapedText: string): string {
+  const withParagraphPauses = escapedText.replace(
+    /\n\s*\n/g,
+    PARAGRAPH_PAUSE,
   );
+  return withParagraphPauses.replace(/:(?!\d)/g, `: ${COLON_PAUSE}`);
+}
+
+export function buildAngeloNewsSSML(
+  text: string,
+  options: AngeloNewsSsmlOptions = {},
+): string {
+  const speed =
+    typeof options.speed === "number" && Number.isFinite(options.speed)
+      ? options.speed
+      : 1;
+  const spokenText = prepareFilipinoSpeechText(text, options.replacements);
+  const withPauses = addFilipinoSpeechPauses(escapeXml(spokenText));
 
   return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${ANGELO_NEWS_LOCALE}">
   <voice name="${ANGELO_NEWS_VOICE_ID}">
     <prosody rate="${rateValueForSpeed(speed)}" pitch="-3%" volume="+10%">
-      ${withColonPauses}
+      ${withPauses}
     </prosody>
   </voice>
 </speak>`;

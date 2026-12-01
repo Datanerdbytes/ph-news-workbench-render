@@ -6,6 +6,7 @@ import { sql } from "@/lib/db";
 import {
   clearNotificationsByDedupeKey,
   kindComposerPath,
+  kindFromComposerPath,
   kindLabel,
   notifyWorkspace,
   scheduledOutcomeCopy,
@@ -119,6 +120,13 @@ describe("kindLabel / kindComposerPath", () => {
   it("maps kinds to their composer routes", () => {
     expect(kindComposerPath("reel")).toBe("/reels");
     expect(kindComposerPath("mystery")).toBeNull();
+  });
+
+  it("recovers the kind from a notification link", () => {
+    expect(kindFromComposerPath("/reels")).toBe("reel");
+    expect(kindFromComposerPath("/youtube?draft=1")).toBe("youtube-video");
+    expect(kindFromComposerPath("/settings")).toBeNull();
+    expect(kindFromComposerPath(null)).toBeNull();
   });
 });
 

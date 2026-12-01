@@ -31,6 +31,7 @@ export type DownloadJobRow = {
 export function publicDownloadRow(row: DownloadJobRow) {
   return {
     id: row.id,
+    kind: "video" as const,
     platform: row.platform,
     quality: row.quality,
     status: row.status,

@@ -1,3 +1,10 @@
+import { createAudioMix } from '@/lib/videos/audio-mix';
+import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+} from '@/lib/narration-captions';
+import { drawReelEffect, getReelEffect } from './effects';
+import { MAX_REEL_SECONDS, MIN_REEL_SECONDS } from './limits';
 import {
   effectRenderer,
   getPreset,
@@ -63,6 +70,10 @@ export type BakeOptions = {
   attachments: ReelAttachment[];
   /** Edited text values keyed by preset id. */
   values: Record<string, PresetValues>;
+  narration?: Blob;
+  originalAudioVolume?: number;
+  captionCues?: NarrationCaptionCue[];
+  effectId?: string | null;
   onProgress?: (fraction: number) => void;
 };
 
@@ -77,7 +88,11 @@ export function composeFrame(
   ctx: CanvasRenderingContext2D,
   effects: PlannedEffect[],
   videoTime: number,
-  drawFootage: (zoom: number) => void
+  drawFootage: (zoom: number) => void,
+  effectId?: string | null,
+  effectTime = videoTime,
+  captionCues?: NarrationCaptionCue[],
+  narrationTime = 0,
 ): void {
   let zoom = 1;
   const frames = plannedFrames(effects, videoTime);
@@ -85,12 +100,19 @@ export function composeFrame(
     if (effect.preset.scale) zoom *= effect.preset.scale(local);
   }
   drawFootage(zoom);
+  drawReelEffect(ctx, effectId, effectTime);
   for (const { effect, local } of frames) {
     const draw = effectRenderer(effect);
     if (!draw) continue;
     ctx.save();
     draw(ctx, local, effect.preset.duration, effect.values);
     ctx.restore();
+  }
+  if (captionCues?.length) {
+    drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
+      width: DESIGN_W,
+      height: DESIGN_H,
+    });
   }
 }
 
@@ -100,7 +122,22 @@ export function composeFrame(
  * the original footage).
  */
 export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
-  const { videoUrl, attachments, values, onProgress } = options;
+  const {
+    videoUrl,
+    attachments,
+    values,
+    narration,
+    originalAudioVolume,
+    captionCues,
+    effectId,
+    onProgress,
+  } = options;
+  const hasNarration = Boolean(narration);
+  const hasEffect = Boolean(getReelEffect(effectId));
+  const mutesOriginalAudio = originalAudioVolume === 0;
+  if (effectId && !hasEffect) {
+    throw new Error('Unknown reel effect.');
+  }
   // Reject a fully unknown attachment before touching the DOM; planEffects
   // re-filters after metadata once the reel duration is known.
   const usable = attachments.some((attachment) => {
@@ -112,12 +149,16 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
       preset.slots.includes(attachment.slot)
     );
   });
-  if (!usable) {
+  if (!usable && !hasNarration && !hasEffect && !mutesOriginalAudio) {
     throw new Error('Unknown animation preset.');
   }
   const mimeType = pickMimeType();
   if (!mimeType || typeof HTMLCanvasElement === 'undefined') {
-    throw new Error('This browser cannot record the animation.');
+    throw new Error(
+      hasNarration || hasEffect || mutesOriginalAudio
+        ? 'This browser cannot record the reel.'
+        : 'This browser cannot record the animation.',
+    );
   }
 
   const video = document.createElement('video');
@@ -137,20 +178,50 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
   if (!ctx) throw new Error('Canvas is unavailable.');
   ctx.scale(CANVAS_W / DESIGN_W, CANVAS_H / DESIGN_H);
 
-  // Route the video's audio into the recording while keeping the speakers
-  // silent (unmuted capture through a zero-gain monitor).
   const audioCtx = new AudioContext();
-  const source = audioCtx.createMediaElementSource(video);
-  const dest = audioCtx.createMediaStreamDestination();
-  source.connect(dest);
-  const monitor = audioCtx.createGain();
-  monitor.gain.value = 0;
-  source.connect(monitor);
-  monitor.connect(audioCtx.destination);
-  if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+  let audioMix: Awaited<ReturnType<typeof createAudioMix>>;
+  try {
+    audioMix = await createAudioMix(audioCtx, {
+      video,
+      narration,
+      originalVolume: originalAudioVolume,
+    });
+  } catch (error) {
+    await audioCtx.close().catch(() => {});
+    video.src = '';
+    throw error;
+  }
 
-  const stream = canvas.captureStream(30);
-  for (const track of dest.stream.getAudioTracks()) stream.addTrack(track);
+  const sourceDuration =
+    Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  const duration = Math.max(sourceDuration, audioMix.duration);
+  if (!sourceDuration) {
+    audioMix.stop();
+    await audioCtx.close().catch(() => {});
+    video.src = '';
+    throw new Error('Could not read the reel duration.');
+  }
+  if (duration < MIN_REEL_SECONDS || duration > MAX_REEL_SECONDS) {
+    audioMix.stop();
+    await audioCtx.close().catch(() => {});
+    video.src = '';
+    throw new Error(
+      `Facebook reels must be ${MIN_REEL_SECONDS} seconds to ${Math.floor(MAX_REEL_SECONDS / 60)} minutes (this one is ${duration.toFixed(1)}s).`,
+    );
+  }
+
+  let stream: MediaStream;
+  try {
+    stream = canvas.captureStream(30);
+    for (const track of audioMix.destination.stream.getAudioTracks()) {
+      stream.addTrack(track);
+    }
+  } catch (error) {
+    audioMix.stop();
+    await audioCtx.close().catch(() => {});
+    video.src = '';
+    throw error;
+  }
 
   const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
   const chunks: BlobPart[] = [];
@@ -172,20 +243,19 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
   try {
     await video.play();
   } catch {
-    // Playback was blocked. Do NOT retry muted: the audio track is captured
-    // through the AudioContext from this element, so a muted play would bake
-    // a silent reel. Fail loudly instead — the composer falls back to posting
-    // the footage without the animation.
+    audioMix.stop();
     await audioCtx.close().catch(() => {});
     stream.getTracks().forEach((track) => track.stop());
+    video.src = '';
     throw new Error(
-      'Playback was blocked, so the animation bake was skipped. Try posting again — the reel still publishes without it.'
+      'Playback was blocked, so the reel could not be rendered. Try posting again.',
     );
   }
   recorder.start(250);
+  if (hasNarration) audioMix.startNarration();
+  const narrationStartedAt = hasNarration ? audioCtx.currentTime : null;
 
-  const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-  const effects = planEffects(attachments, duration, values);
+  const effects = planEffects(attachments, sourceDuration, values);
 
   let playbackError: Error | null = null;
   try {
@@ -196,18 +266,48 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
       let lastFrameTime = start;
       let lastProgressAt = start;
       let lastPlayhead = 0;
+      let videoEnded = false;
       let raf = 0;
       let settled = false;
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
         cancelAnimationFrame(raf);
+        if (
+          typeof document !== 'undefined' &&
+          typeof document.removeEventListener === 'function'
+        ) {
+          document.removeEventListener('visibilitychange', onVisibility);
+        }
         if (error) reject(error);
         else resolve();
       };
+      const onVisibility = () => {
+        if (document.hidden) {
+          finish(new Error('Keep this tab visible while the reel is rendering.'));
+        }
+      };
+      if (
+        typeof document !== 'undefined' &&
+        typeof document.addEventListener === 'function'
+      ) {
+        document.addEventListener('visibilitychange', onVisibility);
+      }
+      const narrationElapsed = () =>
+        narrationStartedAt === null
+          ? 0
+          : Math.max(0, audioCtx.currentTime - narrationStartedAt);
+      const finishIfReady = () => {
+        const sourceFinished =
+          videoEnded ||
+          (sourceDuration > 0 && video.currentTime >= sourceDuration - 0.05);
+        const narrationFinished =
+          !hasNarration || narrationElapsed() >= audioMix.duration - 0.02;
+        if (sourceFinished && narrationFinished) finish();
+      };
       const tick = () => {
         const now = performance.now();
-        const playhead = video.currentTime;
+        const playhead = Math.min(video.currentTime, sourceDuration);
         // Draw the frame the element is presenting right now at 30 fps. Never
         // assign video.currentTime here: every seek restarts audio decoding,
         // and the captured soundtrack comes out choppy once Facebook plays it.
@@ -217,28 +317,44 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
             lastFrameTime += minFrameMs;
           } while (now - lastFrameTime >= minFrameMs);
           ctx.clearRect(0, 0, DESIGN_W, DESIGN_H);
-          composeFrame(ctx, effects, playhead, (zoom) =>
-            drawFootage(ctx, video, zoom)
+          composeFrame(
+            ctx,
+            effects,
+            playhead,
+            (zoom) => drawFootage(ctx, video, zoom),
+            effectId,
+            Math.max(playhead, narrationElapsed()),
+            captionCues,
+            narrationElapsed(),
           );
-          if (duration) onProgress?.(Math.min(1, playhead / duration));
+          const sourceProgress = sourceDuration
+            ? Math.min(1, playhead / sourceDuration)
+            : 0;
+          const narrationProgress = audioMix.duration
+            ? Math.min(1, narrationElapsed() / audioMix.duration)
+            : 0;
+          onProgress?.(Math.max(sourceProgress, narrationProgress));
         }
-        if (duration && playhead >= duration - 0.05) {
-          finish();
-          return;
-        }
+        finishIfReady();
+        if (settled) return;
         // Playback stalls (buffering, a decoding error) would otherwise hang
         // the bake forever now that no seek keeps the playhead moving.
-        if (playhead > lastPlayhead + 0.01) {
-          lastPlayhead = playhead;
-          lastProgressAt = now;
-        } else if (now - lastProgressAt > 15_000) {
-          finish(new Error('The video stopped playing during the bake.'));
-          return;
+        if (!videoEnded && video.currentTime < sourceDuration - 0.05) {
+          if (playhead > lastPlayhead + 0.01) {
+            lastPlayhead = playhead;
+            lastProgressAt = now;
+          } else if (now - lastProgressAt > 15_000) {
+            finish(new Error('The video stopped playing during the bake.'));
+            return;
+          }
         }
         raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);
-      video.onended = () => finish();
+      video.onended = () => {
+        videoEnded = true;
+        finishIfReady();
+      };
       video.onerror = () =>
         finish(new Error('The video stopped playing during the bake.'));
     });
@@ -249,10 +365,15 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
 
   video.pause();
   if (recorder.state !== 'inactive') recorder.stop();
-  const blob = await finished;
-  stream.getTracks().forEach((track) => track.stop());
-  await audioCtx.close().catch(() => {});
-  video.src = '';
+  let blob: Blob;
+  try {
+    blob = await finished;
+  } finally {
+    stream.getTracks().forEach((track) => track.stop());
+    audioMix.stop();
+    await audioCtx.close().catch(() => {});
+    video.src = '';
+  }
   if (playbackError) throw playbackError;
   if (blob.size === 0) throw new Error('Recording produced no data.');
   return blob;

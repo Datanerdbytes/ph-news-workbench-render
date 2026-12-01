@@ -19,17 +19,21 @@ vi.mock("@/lib/facebook-token", async (importOriginal) => {
   return {
     ...actual,
     encryptAssemblyAiKey: vi.fn(actual.encryptAssemblyAiKey),
+    encryptTranscriptApiKey: vi.fn(actual.encryptTranscriptApiKey),
   };
 });
 
 import {
   decryptAssemblyAiKey,
+  decryptTranscriptApiKey,
   encryptAssemblyAiKey,
+  encryptTranscriptApiKey,
 } from "@/lib/facebook-token";
 import { GET, PATCH } from "./route";
 
 const sql = sqlMock as unknown as Mock;
 const encryptKeyMock = encryptAssemblyAiKey as unknown as Mock;
+const encryptTranscriptKeyMock = encryptTranscriptApiKey as unknown as Mock;
 const ownerAccess = {
   user: { id: "u1", name: "Alice" },
   workspace: {
@@ -41,6 +45,7 @@ const ownerAccess = {
     ttsProvider: "azure" as const,
     assemblyAiKeyConfigured: false,
     assemblyAiVoiceIds: [],
+    transcriptApiKeyConfigured: false,
   },
 };
 
@@ -91,6 +96,7 @@ function returningUpdate(
       tts_provider: ttsProvider,
       assemblyai_voice_ids: [],
       assemblyai_key_configured: assemblyAiKeyConfigured,
+      transcript_api_key_configured: false,
     },
   ]);
 }
@@ -151,10 +157,14 @@ describe("GET /api/workspace", () => {
       ttsConfigured: true,
       assemblyAiKeyConfigured: true,
       assemblyAiVoiceIds: ["cloned-voice-id"],
+      transcriptApiKeyConfigured: false,
+      youtubeTranscriptsEnabled: false,
       user: { id: "u1", name: "Alice" },
     });
     expect(body).not.toHaveProperty("assemblyaiApiKey");
     expect(body).not.toHaveProperty("assemblyai_api_key_encrypted");
+    expect(body).not.toHaveProperty("transcriptApiKey");
+    expect(body).not.toHaveProperty("transcript_api_key_encrypted");
     expect(responseText).not.toContain(plaintextKey);
     expect(sql.mock.calls[0].slice(1)).toEqual(["ws1"]);
   });
@@ -304,11 +314,15 @@ describe("PATCH /api/workspace", () => {
     expect(update.slice(9)).toEqual([
       false,
       "[]",
+      false,
+      null,
       "ws1",
       true,
       "assemblyai",
       true,
       encryptedKey,
+      false,
+      true,
     ]);
     expect(body).toMatchObject({
       id: "ws1",
@@ -318,6 +332,8 @@ describe("PATCH /api/workspace", () => {
     });
     expect(body).not.toHaveProperty("assemblyaiApiKey");
     expect(body).not.toHaveProperty("assemblyai_api_key_encrypted");
+    expect(body).not.toHaveProperty("transcriptApiKey");
+    expect(body).not.toHaveProperty("transcript_api_key_encrypted");
     expect(responseText).not.toContain("saved-assemblyai-key");
     expect(responseText).not.toContain(encryptedKey);
   });
@@ -339,10 +355,10 @@ describe("PATCH /api/workspace", () => {
     expect(update[5]).toBe(false);
     expect(update[9]).toBe(false);
     expect(update[10]).toBe("[]");
-    expect(update[12]).toBe(false);
-    expect(update[13]).toBe("azure");
-    expect(update[14]).toBe(true);
-    expect(update[15]).toBe(encryptedKey);
+    expect(update[14]).toBe(false);
+    expect(update[15]).toBe("azure");
+    expect(update[16]).toBe(true);
+    expect(update[17]).toBe(encryptedKey);
     expect(decryptAssemblyAiKey(encryptedKey)).toBe("saved-key");
   });
 
@@ -552,6 +568,94 @@ describe("PATCH /api/workspace", () => {
     expect(update[5]).toBe(false);
     expect(update[9]).toBe(false);
     expect(update[10]).toBe("[]");
+  });
+
+  it("allows only owners to manage the TranscriptAPI key", async () => {
+    requireWorkspaceMock.mockResolvedValue({
+      ...ownerAccess,
+      workspace: { ...ownerAccess.workspace, role: "editor" },
+    });
+
+    const response = await patch({ transcriptApiKey: "transcript-secret" });
+
+    expect(response.status).toBe(403);
+    expect(encryptTranscriptKeyMock).not.toHaveBeenCalled();
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  it("encrypts a trimmed TranscriptAPI key and returns only its configured flag", async () => {
+    sql.mockResolvedValue([
+      {
+        name: "Newsroom",
+        ai_model: null,
+        tts_provider: "azure",
+        assemblyai_voice_ids: [],
+        assemblyai_key_configured: false,
+        transcript_api_key_configured: true,
+      },
+    ]);
+
+    const response = await patch({ transcriptApiKey: "  transcript-secret  " });
+    const responseText = await response.text();
+    const body = JSON.parse(responseText);
+
+    expect(response.status).toBe(200);
+    expect(encryptTranscriptKeyMock).toHaveBeenCalledWith("transcript-secret");
+    const encrypted = encryptTranscriptKeyMock.mock.results[0].value as string;
+    expect(encrypted.startsWith("v1.")).toBe(true);
+    expect(decryptTranscriptApiKey(encrypted)).toBe("transcript-secret");
+    const update = workspaceUpdateCall();
+    expect(queryText(update)).toContain("transcript_api_key_encrypted = CASE");
+    expect(update[11]).toBe(true);
+    expect(update[12]).toBe(encrypted);
+    expect(update[18]).toBe(true);
+    expect(update[19]).toBe(false);
+    expect(body).toMatchObject({ transcriptApiKeyConfigured: true });
+    expect(body).not.toHaveProperty("transcriptApiKey");
+    expect(body).not.toHaveProperty("transcript_api_key_encrypted");
+    expect(responseText).not.toContain("transcript-secret");
+    expect(responseText).not.toContain(encrypted);
+  });
+
+  it("removes the TranscriptAPI key without returning key material", async () => {
+    sql.mockResolvedValue([
+      {
+        name: "Newsroom",
+        ai_model: null,
+        tts_provider: "azure",
+        assemblyai_voice_ids: [],
+        assemblyai_key_configured: false,
+        transcript_api_key_configured: false,
+      },
+    ]);
+
+    const response = await patch({ transcriptApiKey: null });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      transcriptApiKeyConfigured: false,
+    });
+    expect(encryptTranscriptKeyMock).not.toHaveBeenCalled();
+    expect(workspaceUpdateCall()[12]).toBeNull();
+  });
+
+  it.each([
+    { label: "empty", value: "" },
+    { label: "blank", value: "   " },
+    { label: "oversized", value: "x".repeat(4097) },
+    { label: "control characters", value: "bad\nkey" },
+    { label: "numeric", value: 123 },
+    { label: "object", value: {} },
+    { label: "array", value: [] },
+  ])("rejects the $label TranscriptAPI key", async ({ value }) => {
+    const response = await patch({ transcriptApiKey: value });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "Enter a valid TranscriptAPI key.",
+    });
+    expect(encryptTranscriptKeyMock).not.toHaveBeenCalled();
+    expect(sql).not.toHaveBeenCalled();
   });
 
   it.each([

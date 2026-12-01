@@ -56,6 +56,19 @@ describe('GET /api/source-items', () => {
     });
   });
 
+  it('keeps failed drafts from marking a story drafted', async () => {
+    vi.mocked(sql).mockResolvedValueOnce(queryResult([story(1)], 1));
+
+    await GET(new Request('https://example.test/api/source-items'));
+
+    const text = (
+      vi.mocked(sql).mock.lastCall?.[0] as unknown as string[]
+    ).join('?');
+    // The drafted-status EXISTS skips status='failed' rows so failed-only
+    // stories return to 'pending' and Sources offers the Draft button again.
+    expect(text).toContain("d.status <> 'failed'");
+  });
+
   it('defaults to Today using the Manila day boundary', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-24T16:30:00.000Z'));

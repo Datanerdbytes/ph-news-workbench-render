@@ -26,7 +26,10 @@ const nextConfig = {
   // lives on module-level statics (neonConfig), which local development
   // overrides via scripts/neon-local.mjs — bundling would create a second,
   // unreachable instance.
-  serverExternalPackages: ["@neondatabase/serverless"],
+  serverExternalPackages: [
+    "@neondatabase/serverless",
+    "microsoft-cognitiveservices-speech-sdk",
+  ],
   allowedDevOrigins,
   // Marks this upgrade as driven by a published security advisory
   // (next upgrade --agent=security).

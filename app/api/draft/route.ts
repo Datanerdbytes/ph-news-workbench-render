@@ -28,23 +28,27 @@ export async function POST(req: Request) {
   // A lede cannot carry a full post: asking for one only invites padding and
   // invented detail, so the brief shrinks with the source.
   const prompt = [
-    `You are writing a Facebook post for a Philippine news team. Rewrite the news story below as a short, self-contained post in ${lang}: most readers will not open the link, so the post itself has to tell the story.`,
+    `You are writing a Facebook post for a Philippine news team. Retell the news story below as a short, self-contained post in ${lang}: most readers will not open the link, so the post has to carry the whole story, not tease it.`,
     '',
     'How to write it:',
-    '- Open with the most important fact — what happened, to whom, where. Do not just restate the headline.',
+    '- Open with the most important fact — what happened, to whom, where — in one strong sentence. Do not just restate the headline.',
     ledeOnly
-      ? '- The source is a short summary (or none), so write 2-3 sentences and stay within what it states.'
-      : '- Follow with 2-3 short paragraphs. Keep the details that give the story its meaning — names, numbers, places, dates, what happens next — and drop the filler.',
+      ? '- The source is a short summary (or none), so write 2-3 sentences and stay within what it states — unfold it into the story it tells (who, what, where) rather than compressing it back into the headline.'
+      : '- Then tell the story in 2-3 short paragraphs: the names, numbers, places, dates, quotes, and sequence that carry its meaning. Dropping them turns the post into a restated headline.',
+    ...(ledeOnly
+      ? []
+      : [
+          '- Close with the context that makes the story land — what led up to it, why it matters, or what happens next, whatever the source gives. A reader new to the topic should finish the post understanding it, not just aware of it.',
+        ]),
     '- Plain, conversational words; short lines; no jargon. Rebuild every sentence in your own words; never copy a sentence from the source.',
-    // The Tagalog draft doubles as the voice-over script, and the Filipino TTS
-    // voice reads digits and Tagalog number words in Tagalog. Filipino
-    // newsreaders say numbers in English, so the words have to say so.
+    // The Tagalog draft doubles as the voice-over script. Keep number wording
+    // explicit; the TTS layer also normalizes any numeric tokens that remain.
     ...(lang === 'Tagalog'
-      ? ['- Write every number as English words (five, thirty percent, two thousand twenty-four), never in Tagalog: the post is read aloud, and the voice reads English numbers most naturally.']
+      ? ['- Write every number as English words, including dates, times, decimals, percentages, currency, and large numbers (May twelve, two thousand twenty-six; ten thirty; three point five; thirty percent; one thousand two hundred pesos). Keep the surrounding prose in natural Tagalog; never use digits or Tagalog number words.']
       : []),
-    '- Use only facts stated in the source. Never invent numbers, names, quotes, or outcomes. If the source does not say it, leave it out.',
+    '- Every fact must come from the source — its background and explanation paragraphs are yours to use. Never invent numbers, names, quotes, or outcomes; if the source does not say it, leave it out.',
     '- Tone: informative, neutral.',
-    ...(ledeOnly ? [] : ['- Keep the whole post under 120 words (about 700 characters).']),
+    ...(ledeOnly ? [] : ['- Keep the whole post under 150 words (about 900 characters).']),
     '',
     'Return the post text only — no preamble, no title, no surrounding quotes.',
     '',

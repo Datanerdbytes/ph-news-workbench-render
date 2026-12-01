@@ -9,8 +9,9 @@ import {
 const OPENROUTER_IDS = [
   "google/gemma-4-26b-a4b-it:free",
   "google/gemma-4-31b-it:free",
-  "inclusionai/ling-3.2-flash:free",
+  "nvidia/nemotron-3.5-lightning:free",
   "baidu/ernie-5.5-flash-preview:free",
+  "particle-ai/particle-1:free",
 ];
 
 describe("TEXT_MODELS registry", () => {
@@ -25,7 +26,7 @@ describe("TEXT_MODELS registry", () => {
     expect(DEFAULT_TEXT_MODEL).toBe("google/gemma-4-31b-it:free");
     expect(TEXT_MODELS.every((model) => model.id.endsWith(":free"))).toBe(true);
     expect(TEXT_MODELS.some((model) => model.id.startsWith("nvidia/"))).toBe(
-      false
+      true
     );
   });
 
@@ -37,6 +38,12 @@ describe("TEXT_MODELS registry", () => {
           : undefined
       );
     }
+  });
+
+  it("ends the fallback chain with a non-reasoning model", () => {
+    // The last entry answers the whole chain's retries — a reasoning-mandatory
+    // endpoint there could truncate on its hidden trace with nothing left.
+    expect(TEXT_MODELS.at(-1)?.reasoning).toBeUndefined();
   });
 
   it("labels every model", () => {

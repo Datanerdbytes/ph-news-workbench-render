@@ -72,6 +72,58 @@ export function wordCount(text: string): number {
   return trimmed ? trimmed.split(/\s+/).length : 0;
 }
 
+// Filipino function words that essentially never appear in English news
+// prose. Tagalog leans on them constantly, so a small share of tokens is a
+// reliable signal. The drafts table doesn't record which language a draft
+// was generated in, so the compose editor infers it from the text with this
+// to keep Regenerate on the draft's language.
+const TAGALOG_MARKERS = new Set([
+  "ang",
+  "ng",
+  "mga",
+  "sa",
+  "na",
+  "ay",
+  "ko",
+  "ako",
+  "si",
+  "ni",
+  "niya",
+  "hindi",
+  "naman",
+  "rin",
+  "din",
+  "daw",
+  "po",
+  "opo",
+  "ba",
+  "ito",
+  "iyon",
+  "kung",
+  "para",
+  "walang",
+  "bago",
+  "bagong",
+  "isang",
+  "pag",
+  "kapag",
+  "dahil",
+  "upang",
+  "namin",
+  "ninyo",
+  "tayo",
+  "kayo",
+  "sila",
+]);
+
+/** Infer whether a saved draft was written in Tagalog or English. */
+export function detectDraftLanguage(text: string): "en" | "tl" {
+  const tokens = text.toLowerCase().match(/[\w']+/g) ?? [];
+  if (!tokens.length) return "en";
+  const matches = tokens.filter((token) => TAGALOG_MARKERS.has(token)).length;
+  return matches >= 3 && matches / tokens.length >= 0.05 ? "tl" : "en";
+}
+
 // Facebook posts are plain text: Markdown markers would show up literally.
 export function stripMarkdown(input: string): string {
   let text = input.replace(/\r\n?/g, "\n");

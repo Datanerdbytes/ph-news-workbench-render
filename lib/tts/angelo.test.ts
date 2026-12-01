@@ -46,9 +46,10 @@ describe("buildAngeloNewsSSML", () => {
     expect(ssml).toContain('<break time="450ms"/>');
   });
 
-  it("does not pause inside times such as 10:30", () => {
+  it("verbalizes times without inserting a colon pause", () => {
     const ssml = buildAngeloNewsSSML("Ulat sa 10:30 ngayong gabi.");
-    expect(ssml).toContain("10:30");
+    expect(ssml).toContain("ten thirty");
+    expect(ssml).not.toContain("10:30");
     expect(ssml).not.toContain("10: <break");
   });
 
@@ -64,5 +65,25 @@ describe("buildAngeloNewsSSML", () => {
     });
     expect(ssml).toContain("M-M-D-A");
     expect(ssml).toContain("U-P Diliman");
+  });
+
+  it("reads Tagalog numerals in English while keeping news pauses", () => {
+    const ssml = buildAngeloNewsSSML(
+      "Noong Mayo 123, 2026, bandang 10:30 ng gabi, may 3.5 milyong pasahero at 25% dagdag.\n\nNagsalita ang MMDA:",
+    );
+    const spokenText = ssml.replace(/<[^>]+>/g, "");
+
+    expect(spokenText).toContain("one hundred twenty-three");
+    expect(spokenText).toContain("two thousand twenty-six");
+    expect(spokenText).toContain("ten thirty");
+    expect(spokenText).toContain("three point five");
+    expect(spokenText).toContain("twenty-five percent");
+    expect(spokenText).not.toMatch(/\d/);
+    expect(ssml).toContain('<break time="450ms"/>');
+    expect(ssml).toContain("M-M-D-A");
+    expect(ssml).not.toContain("MMDA");
+    expect(ssml).toContain('<break time="250ms"/>');
+    expect(ssml).not.toContain("<lang");
+    expect(ssml).not.toContain("<say-as");
   });
 });

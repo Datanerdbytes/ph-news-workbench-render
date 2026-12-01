@@ -5,6 +5,7 @@ const CORE_BASE = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
 export type BrowserTranscodeOptions = {
   preserveAspect?: boolean;
   aspectRatio?: "16:9" | "9:16";
+  muteAudio?: boolean;
 };
 
 /**
@@ -37,16 +38,20 @@ export function buildBrowserTranscodeArgs(
     "yuv420p",
     "-fps_mode",
     "cfr",
-    "-c:a",
-    "aac",
-    "-b:a",
-    "128k",
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
-    "-af",
-    "aresample=async=1:first_pts=0",
+    ...(options.muteAudio
+      ? ["-an"]
+      : [
+          "-c:a",
+          "aac",
+          "-b:a",
+          "128k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          "-af",
+          "aresample=async=1:first_pts=0",
+        ]),
     "-movflags",
     "+faststart",
     outputName,
@@ -94,11 +99,30 @@ export function buildBakeRemuxArgs(
   return ["-i", inputName, "-c", "copy", "-movflags", "+faststart", outputName];
 }
 
+export function buildAudioStripArgs(
+  inputName: string,
+  outputName: string
+): string[] {
+  return [
+    "-i",
+    inputName,
+    "-map",
+    "0:v:0",
+    "-c:v",
+    "copy",
+    "-an",
+    "-movflags",
+    "+faststart",
+    outputName,
+  ];
+}
+
 async function runFfmpegInBrowser(
   blob: Blob,
   name: string,
   buildArgs: (inputName: string, outputName: string) => string[],
-  onProgress?: (ratio: number) => void
+  onProgress?: (ratio: number) => void,
+  fallbackBuildArgs?: (inputName: string, outputName: string) => string[]
 ): Promise<File> {
   // The loader's dynamic imports can stall on a bad network just like the
   // CDN fetches below — bound them so the composer's fallback still runs.
@@ -131,11 +155,18 @@ async function runFfmpegInBrowser(
       "Loading the video converter"
     );
     await ffmpeg.writeFile(inputName, await fetchFile(blob));
-    const code = await withTimeout(
+    let code = await withTimeout(
       ffmpeg.exec(buildArgs(inputName, outputName)),
       180_000,
       "Converting the video"
     );
+    if (code !== 0 && fallbackBuildArgs) {
+      code = await withTimeout(
+        ffmpeg.exec(["-y", ...fallbackBuildArgs(inputName, outputName)]),
+        180_000,
+        "Converting the video"
+      );
+    }
     if (code !== 0) throw new Error("The browser video converter failed.");
     const data = await ffmpeg.readFile(outputName);
     if (!(data instanceof Uint8Array) || data.length === 0) {
@@ -174,6 +205,24 @@ export async function transcodeInBrowser(
     (inputName, outputName) =>
       buildBrowserTranscodeArgs(inputName, outputName, options),
     onProgress
+  );
+}
+
+export async function stripAudioInBrowser(
+  blob: Blob,
+  name: string,
+  onProgress?: (ratio: number) => void
+): Promise<File> {
+  return runFfmpegInBrowser(
+    blob,
+    name,
+    buildAudioStripArgs,
+    onProgress,
+    (inputName, outputName) =>
+      buildBrowserTranscodeArgs(inputName, outputName, {
+        aspectRatio: "9:16",
+        muteAudio: true,
+      })
   );
 }
 

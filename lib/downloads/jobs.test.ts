@@ -26,6 +26,7 @@ describe("publicDownloadRow", () => {
   it("projects the fields the client may see", () => {
     expect(publicDownloadRow(row())).toEqual({
       id: "job-1",
+      kind: "video",
       platform: "YouTube",
       quality: "1080",
       status: "downloading",

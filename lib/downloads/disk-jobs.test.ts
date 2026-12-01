@@ -133,6 +133,7 @@ describe("publicDiskDownload", () => {
     const projected = publicDiskDownload(file);
     expect(projected).toMatchObject({
       id: file.id,
+      kind: "video",
       platform: "Facebook",
       status: "done",
       progress: null,

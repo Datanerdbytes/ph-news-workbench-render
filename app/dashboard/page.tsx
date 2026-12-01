@@ -49,9 +49,9 @@ type Story = {
 
 type Activity = {
   id: string | number;
-  type: "schedule" | "draft";
+  type: "schedule" | "draft" | "attempt";
   event: string;
-  source: string;
+  source?: string;
   displayTitle: string;
   displayTime: string;
   kind?: string | null;
@@ -62,6 +62,7 @@ type Activity = {
   correlationId?: string;
   newsItemId?: number | null;
   scheduledPostId?: number | null;
+  link?: string | null;
   metadata?: Record<string, unknown> | null;
 };
 
@@ -611,6 +612,7 @@ export default function DashboardPage() {
                 {activities.map((activity) => {
                   const isSchedule = activity.type === "schedule";
                   const isDraft = activity.type === "draft";
+                  const isAttempt = activity.type === "attempt";
                   const kind = activity.kind ?? (isDraft ? "draft" : "post");
                   const scheduleSource = activity.scheduleSource ?? "local";
                   const status = activity.status ?? activity.event;
@@ -632,9 +634,13 @@ export default function DashboardPage() {
                   return (
                     <div key={`${activity.type}-${activity.id}`}>
                       <Link
-                        href={isSchedule
-                          ? `/calendar?post=${activity.scheduledPostId}`
-                          : `/drafts/${activity.id}`}
+                        href={
+                          isSchedule
+                            ? `/calendar?post=${activity.scheduledPostId}`
+                            : isAttempt
+                              ? (activity.link ?? "/dashboard")
+                              : `/drafts/${activity.id}`
+                        }
                         className="group flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                       >
                         <div className="min-w-0 flex-1">

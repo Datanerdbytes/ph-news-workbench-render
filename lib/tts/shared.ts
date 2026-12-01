@@ -1,4 +1,5 @@
 import { sql } from "@/lib/db";
+import type { TtsWordBoundary } from "./boundaries";
 
 export class TtsError extends Error {
   constructor(
@@ -15,6 +16,7 @@ export type TtsSynthesisResult = {
   audio: ArrayBuffer;
   voiceId: string;
   characters: number;
+  wordBoundaries?: TtsWordBoundary[];
 };
 
 function positiveInteger(name: string, fallback: number): number {

@@ -22,6 +22,21 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     WHERE id = ${id} AND workspace_id = ${access.workspace.id}
     RETURNING news_item_id`;
   if (!rows.length) return NextResponse.json({ error: 'not found' }, { status: 404 });
+  const newsItemId = rows[0].news_item_id;
 
-  return NextResponse.json({ deleted: true, newsItemId: rows[0].news_item_id });
+  // Mirror the bulk delete (app/api/drafts/route.ts): if this was the last
+  // draft for the story, the story goes back to the queue instead of staying
+  // stuck at 'drafted' with nothing to show for it.
+  const item = await sql`
+    UPDATE news_items
+    SET status = 'pending'
+    WHERE id = ${newsItemId}
+      AND status = 'drafted'
+      AND NOT EXISTS (
+        SELECT 1 FROM drafts
+        WHERE news_item_id = ${newsItemId} AND workspace_id = ${access.workspace.id}
+      )
+    RETURNING id`;
+
+  return NextResponse.json({ deleted: true, newsItemId, reset: item.length });
 }

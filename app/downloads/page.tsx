@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -10,9 +17,12 @@ import {
   Clapperboard,
   Clipboard,
   Clock3,
+  Copy,
   Download,
+  FileText,
   FolderOpen,
   HardDriveDownload,
+  Languages,
   Link2,
   Loader2,
   LockKeyhole,
@@ -30,7 +40,9 @@ import { Button } from "@/components/ui/button";
 import { ConfirmIconButton } from "@/components/ui/confirm-button";
 import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "cn";
+import { parseYouTubeVideoUrl } from "@/lib/transcripts/youtube-url";
 
+type SourceTab = "video" | "transcript";
 type PlatformId = "youtube" | "facebook" | "instagram" | "x" | "reddit" | "tiktok";
 
 type Platform = {
@@ -43,6 +55,7 @@ type Platform = {
 
 type DownloadRecord = {
   id: string;
+  kind: "video";
   platform: string;
   quality: string;
   status:
@@ -59,6 +72,37 @@ type DownloadRecord = {
   source?: "cloud" | "disk";
   error: string | null;
   createdAt: number;
+};
+
+type TranscriptSummary = {
+  id: string;
+  kind: "transcript";
+  videoId: string;
+  title: string | null;
+  language: string | null;
+  status: "fetching" | "done" | "failed";
+  durationSeconds: number | null;
+  segmentCount: number | null;
+  errorCode: string | null;
+  error: string | null;
+  mayHaveChargedCredit: boolean;
+  createdAt: number;
+};
+
+type HistoryRecord = DownloadRecord | TranscriptSummary;
+
+type TranscriptSegment = {
+  text: string;
+  start: number;
+  duration: number;
+};
+
+type TranscriptDetail = TranscriptSummary & {
+  sourceUrl: string;
+  lengthText: string | null;
+  segments: TranscriptSegment[];
+  plainText: string;
+  providerCacheStatus: string | null;
 };
 
 const PLATFORMS: Platform[] = [
@@ -129,6 +173,42 @@ function elapsedTime(createdAt: number) {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s elapsed`;
 }
 
+function timestamp(value: number) {
+  const total = Math.max(0, Math.floor(value));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return [hours, minutes, seconds]
+    .map((part) => part.toString().padStart(2, "0"))
+    .join(":");
+}
+
+function durationLabel(value: number | null) {
+  if (value === null || !Number.isFinite(value)) return "Duration unknown";
+  return `${timestamp(value)} duration`;
+}
+
+function transcriptTitle(record: Pick<TranscriptSummary, "title" | "videoId">) {
+  return record.title || `YouTube transcript · ${record.videoId}`;
+}
+
+function transcriptSummary(detail: TranscriptDetail): TranscriptSummary {
+  return {
+    id: detail.id,
+    kind: "transcript",
+    videoId: detail.videoId,
+    title: detail.title,
+    language: detail.language,
+    status: detail.status,
+    durationSeconds: detail.durationSeconds,
+    segmentCount: detail.segmentCount,
+    errorCode: detail.errorCode,
+    error: detail.error,
+    mayHaveChargedCredit: detail.mayHaveChargedCredit,
+    createdAt: detail.createdAt,
+  };
+}
+
 function PlatformMark({ platform }: { platform: Platform }) {
   return (
     <span
@@ -145,25 +225,87 @@ function PlatformMark({ platform }: { platform: Platform }) {
 }
 
 export default function DownloadsPage() {
+  const [sourceTab, setSourceTab] = useState<SourceTab>("video");
   const [url, setUrl] = useState("");
   const [quality, setQuality] = useState("best");
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [downloads, setDownloads] = useState<HistoryRecord[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewErrorId, setPreviewErrorId] = useState<string | null>(null);
+  const [transcriptUrl, setTranscriptUrl] = useState("");
+  const [transcriptBusy, setTranscriptBusy] = useState(false);
+  const [transcriptCopied, setTranscriptCopied] = useState(false);
+  const [transcriptPasted, setTranscriptPasted] = useState(false);
+  const [activeTranscriptId, setActiveTranscriptId] = useState<string | null>(null);
+  const [transcriptDetail, setTranscriptDetail] = useState<TranscriptDetail | null>(null);
+  const [transcriptPreviewError, setTranscriptPreviewError] = useState<string | null>(null);
+  const [transcriptPreviewRetry, setTranscriptPreviewRetry] = useState(0);
+  const [transcriptRequestError, setTranscriptRequestError] = useState<{
+    message: string;
+    mayHaveChargedCredit: boolean;
+  } | null>(null);
+  const [workspace, setWorkspace] = useState<{
+    youtubeTranscriptsEnabled: boolean;
+    transcriptApiKeyConfigured: boolean;
+  } | null>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
+  const transcriptUrlInputRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const detectedPlatform = useMemo(() => platformFromUrl(url), [url]);
+  const detectedTranscript = useMemo(
+    () => parseYouTubeVideoUrl(transcriptUrl),
+    [transcriptUrl],
+  );
+  const selectedRecord = useMemo(
+    () => downloads.find((record) => record.id === previewId) ?? null,
+    [downloads, previewId],
+  );
   const previewJob = useMemo(
     () =>
-      downloads.find(
-        (job) => job.id === previewId && job.status === "done" && job.fileName
-      ) ?? null,
-    [downloads, previewId]
+      selectedRecord?.kind === "video" &&
+      selectedRecord.status === "done" &&
+      selectedRecord.fileName
+        ? selectedRecord
+        : null,
+    [selectedRecord],
   );
+  const activeDownload = useMemo(
+    () =>
+      downloads.find(
+        (record): record is DownloadRecord =>
+          record.kind === "video" && record.id === activeJobId,
+      ) ?? null,
+    [downloads, activeJobId],
+  );
+  const selectedTranscriptId =
+    selectedRecord?.kind === "transcript" ? selectedRecord.id : null;
+  const transcriptPreview =
+    selectedRecord?.kind === "transcript" &&
+    transcriptDetail?.id === selectedRecord.id
+      ? transcriptDetail
+      : null;
+  const transcriptPreviewLoading = Boolean(
+    selectedTranscriptId &&
+      (!transcriptPreview || transcriptPreview.id !== selectedTranscriptId) &&
+      !transcriptPreviewError,
+  );
+
+  function upsertHistory(record: HistoryRecord) {
+    setDownloads((current) =>
+      [record, ...current.filter((item) => item.id !== record.id)]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 20),
+    );
+  }
+
+  function selectHistory(id: string | null) {
+    setTranscriptPreviewError(null);
+    setPreviewId(id);
+  }
 
   useEffect(() => {
     let active = true;
@@ -174,21 +316,28 @@ export default function DownloadsPage() {
           throw new Error(data?.error ?? "Could not load recent downloads.");
         }
         if (active) {
-          const jobs = (data.jobs ?? []) as DownloadRecord[];
+          const jobs = (data.jobs ?? []) as HistoryRecord[];
           setDownloads(jobs);
           setLoadError(false);
           const running = jobs.find(
             (job) =>
-              job.status === "queued" ||
-              job.status === "fetching" ||
-              job.status === "downloading" ||
-              job.status === "finalizing"
+              job.kind === "video" &&
+              (job.status === "queued" ||
+                job.status === "fetching" ||
+                job.status === "downloading" ||
+                job.status === "finalizing")
           );
           if (running) setActiveJobId(running.id);
-          const latestDone = jobs.find(
-            (job) => job.status === "done" && job.fileName
+          const runningTranscript = jobs.find(
+            (job) => job.kind === "transcript" && job.status === "fetching"
           );
-          if (latestDone) setPreviewId(latestDone.id);
+          if (runningTranscript) setActiveTranscriptId(runningTranscript.id);
+          const latestDone = jobs.find(
+            (job) =>
+              job.status === "done" &&
+              (job.kind === "video" ? Boolean(job.fileName) : true)
+          );
+          if (latestDone) selectHistory(latestDone.id);
         }
       })
       .catch((error) => {
@@ -203,6 +352,28 @@ export default function DownloadsPage() {
       active = false;
     };
   }, [reloadKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/workspace", { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json().catch(() => null)) as {
+          youtubeTranscriptsEnabled?: boolean;
+          transcriptApiKeyConfigured?: boolean;
+        } | null;
+      })
+      .then((data) => {
+        if (data) {
+          setWorkspace({
+            youtubeTranscriptsEnabled: Boolean(data.youtubeTranscriptsEnabled),
+            transcriptApiKeyConfigured: Boolean(data.transcriptApiKeyConfigured),
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     if (!activeJobId) return;
@@ -248,7 +419,7 @@ export default function DownloadsPage() {
             });
             notified = true;
           }
-          setPreviewId(job.id);
+          selectHistory(job.id);
           setActiveJobId(null);
           return;
         }
@@ -284,8 +455,112 @@ export default function DownloadsPage() {
     };
   }, [activeJobId]);
 
-  async function pasteLink() {
-    urlInputRef.current?.focus();
+  useEffect(() => {
+    if (!selectedTranscriptId) return;
+    const controller = new AbortController();
+    fetch(`/api/youtube-transcripts/${selectedTranscriptId}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(data?.error ?? "Could not load this transcript.");
+        }
+        return data.transcript as TranscriptDetail;
+      })
+      .then((detail) => {
+        setTranscriptDetail(detail);
+        upsertHistory(transcriptSummary(detail));
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setTranscriptPreviewError(
+          error instanceof Error ? error.message : "Could not load this transcript.",
+        );
+      });
+    return () => controller.abort();
+  }, [selectedTranscriptId, transcriptPreviewRetry]);
+
+  useEffect(() => {
+    if (!activeTranscriptId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
+    const POLL_MS = 2000;
+    const GIVE_UP_AFTER = 4;
+
+    async function poll() {
+      try {
+        const response = await fetch(`/api/youtube-transcripts/${activeTranscriptId}`, {
+          cache: "no-store",
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          if (response.status === 404) {
+            if (!cancelled) {
+              toast.error("This transcript is no longer available.", {
+                description: data?.error ?? undefined,
+              });
+              setActiveTranscriptId(null);
+            }
+            return;
+          }
+          throw new Error(data?.error ?? "Could not check the transcript status.");
+        }
+        if (cancelled) return;
+        const detail = data.transcript as TranscriptDetail;
+        failures = 0;
+        upsertHistory(transcriptSummary(detail));
+        if (detail.status === "done") {
+          setTranscriptDetail((current) =>
+            current && current.id !== detail.id ? current : detail,
+          );
+          toast.success("Transcript ready", {
+            description: detail.title ?? detail.videoId,
+          });
+          setActiveTranscriptId(null);
+          return;
+        }
+        if (detail.status === "failed") {
+          setTranscriptDetail((current) =>
+            current && current.id !== detail.id ? current : detail,
+          );
+          toast.error("Transcript extraction failed", {
+            description: detail.error ?? "The provider could not extract this transcript.",
+          });
+          setActiveTranscriptId(null);
+          return;
+        }
+        timer = setTimeout(poll, POLL_MS);
+      } catch (error) {
+        if (cancelled) return;
+        failures += 1;
+        if (failures < GIVE_UP_AFTER) {
+          timer = setTimeout(
+            poll,
+            Math.min(POLL_MS * 2 ** (failures - 1), 16000),
+          );
+          return;
+        }
+        toast.error("Could not check transcript progress", {
+          description: error instanceof Error ? error.message : undefined,
+        });
+        setActiveTranscriptId(null);
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeTranscriptId]);
+
+  async function pasteLink(target: "video" | "transcript" = "video") {
+    const input =
+      target === "video" ? urlInputRef.current : transcriptUrlInputRef.current;
+    input?.focus();
     try {
       if (!navigator.clipboard?.readText) {
         throw new Error("Clipboard reading is not available in this browser.");
@@ -295,9 +570,15 @@ export default function DownloadsPage() {
         toast.info("Your clipboard is empty.");
         return;
       }
-      setUrl(value.trim());
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (target === "video") {
+        setUrl(value.trim());
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
+      } else {
+        setTranscriptUrl(value.trim());
+        setTranscriptPasted(true);
+        window.setTimeout(() => setTranscriptPasted(false), 1600);
+      }
     } catch {
       toast.info("Paste from your keyboard", {
         description: "The link field is focused. Press ⌘V on Mac or Ctrl+V on Windows.",
@@ -347,30 +628,155 @@ export default function DownloadsPage() {
     }
   }
 
-  async function removeDownload(id: string) {
+  async function requestTranscript(input = transcriptUrl) {
+    const video = parseYouTubeVideoUrl(input);
+    if (!video) {
+      toast.error("Enter a valid YouTube video URL.");
+      transcriptUrlInputRef.current?.focus();
+      return;
+    }
+    setSourceTab("transcript");
+    setTranscriptUrl(input.trim());
+    setTranscriptBusy(true);
+    setTranscriptRequestError(null);
     try {
-      const response = await fetch(`/api/downloads/${id}`, { method: "DELETE" });
+      const response = await fetch("/api/youtube-transcripts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: video.canonicalUrl }),
+      });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        throw new Error(data?.error ?? "Could not remove this download record.");
-      }
-      const remaining = downloads.filter((job) => job.id !== id);
-      setDownloads(remaining);
-      if (previewId === id) {
-        const next = remaining.find(
-          (job) => job.status === "done" && job.fileName
+        throw Object.assign(
+          new Error(data?.error ?? "Could not extract this transcript."),
+          { mayHaveChargedCredit: Boolean(data?.mayHaveChargedCredit) },
         );
-        setPreviewId(next?.id ?? null);
       }
-      toast.success("Removed from recent downloads");
+      if (data?.transcript) {
+        const detail = data.transcript as TranscriptDetail;
+        upsertHistory(transcriptSummary(detail));
+        setTranscriptDetail(detail);
+        selectHistory(detail.id);
+        setActiveTranscriptId(null);
+        toast.success(data.cached ? "Cached transcript ready" : "Transcript ready", {
+          description: detail.title ?? detail.videoId,
+        });
+      } else if (typeof data?.id === "string") {
+        const summary: TranscriptSummary = {
+          id: data.id,
+          kind: "transcript",
+          videoId: video.videoId,
+          title: null,
+          language: null,
+          status: "fetching",
+          durationSeconds: null,
+          segmentCount: null,
+          errorCode: null,
+          error: null,
+          mayHaveChargedCredit: false,
+          createdAt: Date.now(),
+        };
+        upsertHistory(summary);
+        setTranscriptDetail(null);
+        selectHistory(summary.id);
+        setActiveTranscriptId(summary.id);
+        toast.info("Transcript extraction already in progress", {
+          description: "We’ll show the timestamped result here when it is ready.",
+        });
+      } else {
+        throw new Error("The transcript service returned an unexpected response.");
+      }
     } catch (error) {
-      toast.error("Could not remove download history", {
-        description: error instanceof Error ? error.message : undefined,
+      const mayHaveChargedCredit =
+        typeof error === "object" &&
+        error !== null &&
+        "mayHaveChargedCredit" in error &&
+        Boolean(error.mayHaveChargedCredit);
+      const message =
+        error instanceof Error ? error.message : "Could not extract this transcript.";
+      setTranscriptRequestError({ message, mayHaveChargedCredit });
+      toast.error("Could not get the transcript", { description: message });
+      setReloadKey((key) => key + 1);
+    } finally {
+      setTranscriptBusy(false);
+    }
+  }
+
+  async function copyTranscript() {
+    if (!transcriptPreview?.plainText) return;
+    try {
+      await navigator.clipboard.writeText(transcriptPreview.plainText);
+      setTranscriptCopied(true);
+      toast.success("Transcript copied");
+      window.setTimeout(() => setTranscriptCopied(false), 1600);
+    } catch {
+      toast.info("Copy from your keyboard", {
+        description: "Select the transcript text and press ⌘C or Ctrl+C.",
       });
     }
   }
 
-  const activeDownload = downloads.find((job) => job.id === activeJobId);
+  async function removeDownload(id: string) {
+    const record = downloads.find((item) => item.id === id);
+    if (!record) return;
+    try {
+      const endpoint =
+        record.kind === "video"
+          ? `/api/downloads/${id}`
+          : `/api/youtube-transcripts/${id}`;
+      const response = await fetch(endpoint, { method: "DELETE" });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          data?.error ??
+            (record.kind === "video"
+              ? "Could not remove this download record."
+              : "Could not delete this transcript."),
+        );
+      }
+      const remaining = downloads.filter((item) => item.id !== id);
+      setDownloads(remaining);
+      if (previewId === id) {
+        const next = remaining.find(
+          (item) =>
+            item.status === "done" &&
+            (item.kind === "video" ? Boolean(item.fileName) : true),
+        );
+        selectHistory(next?.id ?? null);
+      }
+      toast.success(
+        record.kind === "video"
+          ? "Removed from recent downloads"
+          : "Transcript deleted",
+      );
+    } catch (error) {
+      toast.error(
+        record.kind === "video"
+          ? "Could not remove download history"
+          : "Could not delete transcript",
+        { description: error instanceof Error ? error.message : undefined },
+      );
+    }
+  }
+
+  function selectSourceTab(tab: SourceTab, focus = false) {
+    setSourceTab(tab);
+    if (focus) {
+      const index = tab === "video" ? 0 : 1;
+      tabRefs.current[index]?.focus();
+    }
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % 2;
+    else if (event.key === "ArrowLeft") next = (index + 1) % 2;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = 1;
+    else return;
+    event.preventDefault();
+    selectSourceTab(next === 0 ? "video" : "transcript", true);
+  }
 
   return (
     <AppFrame>
@@ -383,11 +789,50 @@ export default function DownloadsPage() {
             Creator tools
           </div>
           <h1 className="page-title text-[2rem] sm:text-[2.25rem]">
-            Video downloads
+            Downloads
           </h1>
         </header>
 
-        <section className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.42fr)_minmax(330px,0.78fr)]">
+        <div className="mb-5 flex w-full gap-1 overflow-x-auto rounded-xl border border-border bg-surface-2 p-1 sm:w-fit">
+          {(
+            [
+              ["video", "Video downloads", Video],
+              ["transcript", "YouTube Transcript", FileText],
+            ] as const
+          ).map(([tab, label, Icon], index) => (
+            <button
+              key={tab}
+              ref={(node) => {
+                tabRefs.current[index] = node;
+              }}
+              id={`source-tab-${tab}`}
+              type="button"
+              role="tab"
+              aria-selected={sourceTab === tab}
+              aria-controls={`source-panel-${tab}`}
+              tabIndex={sourceTab === tab ? 0 : -1}
+              onClick={() => selectSourceTab(tab)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              className={cn(
+                "inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg px-4 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:flex-none",
+                sourceTab === tab
+                  ? "bg-card text-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-surface-3 hover:text-foreground"
+              )}
+            >
+              <Icon className="size-3.5" aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {sourceTab === "video" && (
+        <section
+          id="source-panel-video"
+          role="tabpanel"
+          aria-labelledby="source-tab-video"
+          className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.42fr)_minmax(330px,0.78fr)]"
+        >
           <div className="panel overflow-hidden">
             <div className="relative isolate overflow-hidden border-b border-border bg-[linear-gradient(115deg,#fafbfc_0%,#fff_55%,#f6f7fb_100%)] px-5 py-5 sm:px-7 sm:py-6">
               <div
@@ -707,7 +1152,340 @@ export default function DownloadsPage() {
             )}
           </aside>
         </section>
+        )}
 
+        {sourceTab === "transcript" && (
+          <section
+            id="source-panel-transcript"
+            role="tabpanel"
+            aria-labelledby="source-tab-transcript"
+            className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.42fr)_minmax(330px,0.78fr)]"
+          >
+            <div className="panel overflow-hidden">
+              <div className="border-b border-border bg-[linear-gradient(115deg,#fafbfc_0%,#fff_55%,#f6f7fb_100%)] px-5 py-5 sm:px-7 sm:py-6">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-brand">
+                      <FileText className="size-3" aria-hidden="true" />
+                      TranscriptAPI v2
+                    </span>
+                    <h2 className="mt-3 text-[17px] font-bold tracking-[-0.02em]">
+                      Turn a YouTube video into text
+                    </h2>
+                    <p className="mt-1 max-w-lg text-[11px] leading-relaxed text-muted-foreground">
+                      Extract timestamped captions, preview them here, and download
+                      clean text or subtitle files.
+                    </p>
+                  </div>
+                  <span className="hidden size-[76px] rotate-[-8deg] place-items-center rounded-[22px] border border-white bg-white/75 text-brand shadow-[0_12px_30px_-18px_rgba(27,30,39,.32)] sm:grid">
+                    <FileText className="size-8 stroke-[1.5]" aria-hidden="true" />
+                  </span>
+                </div>
+              </div>
+
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void requestTranscript();
+                }}
+                className="space-y-5 px-5 py-5 sm:px-7 sm:py-6"
+              >
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="transcript-url"
+                      className="text-[11px] font-bold uppercase tracking-[0.12em] text-secondary-foreground"
+                    >
+                      YouTube video link
+                    </label>
+                    {detectedTranscript ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-success-soft px-2 py-1 text-[10px] font-semibold text-success">
+                        <Check className="size-3" aria-hidden="true" />
+                        Valid YouTube URL
+                      </span>
+                    ) : transcriptUrl.trim() ? (
+                      <span className="text-[10px] font-medium text-warning">
+                        Enter a video URL, not a playlist or channel
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="group flex min-h-[58px] items-center gap-2 rounded-xl border border-input bg-card p-1.5 transition-all focus-within:border-brand/60 focus-within:ring-4 focus-within:ring-brand/10">
+                    <Link2
+                      className="ml-2 size-4 shrink-0 text-faint/75 transition-colors group-focus-within:text-brand"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="transcript-url"
+                      ref={transcriptUrlInputRef}
+                      type="url"
+                      value={transcriptUrl}
+                      onChange={(event) => {
+                        setTranscriptUrl(event.target.value);
+                        setTranscriptRequestError(null);
+                      }}
+                      placeholder="https://www.youtube.com/watch?v=…"
+                      autoComplete="url"
+                      className="h-10 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void pasteLink("transcript")}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[10.5px] font-semibold text-secondary-foreground transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      {transcriptPasted ? (
+                        <Check className="size-3.5 text-success" aria-hidden="true" />
+                      ) : (
+                        <Clipboard className="size-3.5" aria-hidden="true" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {transcriptPasted ? "Pasted" : "Paste"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
+                    <div className="flex items-center gap-2 text-[10px] font-semibold text-secondary-foreground">
+                      <Languages className="size-3.5 text-brand" aria-hidden="true" />
+                      Language
+                    </div>
+                    <p className="mt-1 text-[11px] font-medium text-foreground">
+                      Auto-detected
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
+                    <div className="flex items-center gap-2 text-[10px] font-semibold text-secondary-foreground">
+                      <Download className="size-3.5 text-brand" aria-hidden="true" />
+                      Download formats
+                    </div>
+                    <p className="mt-1 font-mono text-[10px] font-semibold text-foreground">
+                      TXT · SRT · WebVTT
+                    </p>
+                  </div>
+                </div>
+
+                {workspace?.youtubeTranscriptsEnabled === false && (
+                  <div className="rounded-lg border border-warning/20 bg-warning-soft px-3 py-2.5 text-[10.5px] leading-relaxed text-warning">
+                    YouTube transcript extraction is disabled for this deployment.
+                  </div>
+                )}
+                {workspace?.youtubeTranscriptsEnabled &&
+                  !workspace.transcriptApiKeyConfigured && (
+                    <div className="rounded-lg border border-warning/20 bg-warning-soft px-3 py-2.5 text-[10.5px] leading-relaxed text-warning">
+                      Add the workspace TranscriptAPI key in{" "}
+                      <a href="/settings" className="font-semibold underline">
+                        Settings
+                      </a>{" "}
+                      before extracting a transcript.
+                    </div>
+                  )}
+                {transcriptRequestError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-danger/20 bg-danger-soft px-3 py-2.5 text-[10.5px] leading-relaxed text-destructive"
+                  >
+                    <p className="font-semibold">{transcriptRequestError.message}</p>
+                    {transcriptRequestError.mayHaveChargedCredit && (
+                      <p className="mt-1">
+                        The provider may have charged one credit before this failure.
+                        The reservation is kept so the daily limit stays accurate.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="brand"
+                  disabled={
+                    transcriptBusy ||
+                    Boolean(activeTranscriptId) ||
+                    workspace?.youtubeTranscriptsEnabled === false ||
+                    (workspace?.youtubeTranscriptsEnabled === true &&
+                      !workspace.transcriptApiKeyConfigured)
+                  }
+                  aria-busy={transcriptBusy || Boolean(activeTranscriptId)}
+                  className="h-11 w-full rounded-lg text-[12px] font-semibold"
+                >
+                  {transcriptBusy || activeTranscriptId ? (
+                    <RefreshCw className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileText className="size-4" aria-hidden="true" />
+                  )}
+                  {transcriptBusy
+                    ? "Extracting transcript…"
+                    : activeTranscriptId
+                      ? "Extracting transcript…"
+                      : "Get transcript"}
+                  <ArrowRight className="ml-auto size-4 opacity-75" aria-hidden="true" />
+                </Button>
+                <p className="flex items-start gap-1.5 text-[10px] leading-relaxed text-muted-foreground">
+                  <LockKeyhole className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                  A new extraction uses 1 credit. Repeating the same video uses this
+                  workspace’s saved transcript without another credit.
+                </p>
+              </form>
+            </div>
+
+            <aside className="relative isolate flex min-h-[520px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
+              />
+              <div className="flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                  <FileText className="size-3" aria-hidden="true" />
+                  Transcript preview
+                </span>
+                {transcriptPreview?.status === "done" && (
+                  <button
+                    type="button"
+                    onClick={() => void copyTranscript()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9.5px] font-semibold text-white/75 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+                  >
+                    {transcriptCopied ? (
+                      <Check className="size-3 text-success-bright" aria-hidden="true" />
+                    ) : (
+                      <Copy className="size-3" aria-hidden="true" />
+                    )}
+                    {transcriptCopied ? "Copied" : "Copy text"}
+                  </button>
+                )}
+              </div>
+
+              {transcriptPreviewLoading && !transcriptPreview ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+                  <Loader2 className="size-6 animate-spin text-white/70" aria-hidden="true" />
+                  <p className="text-[11px] text-white/65">Loading transcript…</p>
+                </div>
+              ) : transcriptPreviewError ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-3 text-center">
+                  <TriangleAlert className="size-6 text-warning" aria-hidden="true" />
+                  <p className="text-[12px] font-semibold text-white/85">
+                    Preview unavailable
+                  </p>
+                  <p className="text-[10.5px] leading-relaxed text-white/60">
+                    {transcriptPreviewError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTranscriptPreviewError(null);
+                      setTranscriptDetail(null);
+                      setTranscriptPreviewRetry((key) => key + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-[10px] font-semibold text-white/80 hover:bg-white/[0.08]"
+                  >
+                    <RefreshCw className="size-3" aria-hidden="true" />
+                    Try again
+                  </button>
+                </div>
+              ) : transcriptPreview?.status === "fetching" ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+                  <Loader2 className="size-6 animate-spin text-white/70" aria-hidden="true" />
+                  <p className="text-[12px] font-semibold text-white/85">
+                    Extracting timestamped transcript…
+                  </p>
+                  <p className="max-w-xs text-[10.5px] leading-relaxed text-white/60">
+                    This usually takes a few seconds. The preview updates
+                    automatically when TranscriptAPI responds.
+                  </p>
+                </div>
+              ) : transcriptPreview?.status === "failed" ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-3 text-center">
+                  <TriangleAlert className="size-6 text-warning" aria-hidden="true" />
+                  <p className="text-[12px] font-semibold text-white/85">
+                    Transcript extraction failed
+                  </p>
+                  <p className="text-[10.5px] leading-relaxed text-white/60">
+                    {transcriptPreview.error ?? "The provider could not extract this transcript."}
+                  </p>
+                  {transcriptPreview.mayHaveChargedCredit && (
+                    <p className="rounded-lg border border-warning/20 bg-warning/10 px-3 py-2 text-[9.5px] leading-relaxed text-warning">
+                      This attempt may have used 1 provider credit. The reservation
+                      remains counted toward today’s limit.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void requestTranscript(transcriptPreview.sourceUrl)}
+                    disabled={transcriptBusy || Boolean(activeTranscriptId)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-[10px] font-semibold text-white/80 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <RefreshCw className="size-3" aria-hidden="true" />
+                    Retry extraction
+                  </button>
+                </div>
+              ) : transcriptPreview?.status === "done" ? (
+                <>
+                  <div className="mt-5 min-w-0">
+                    <h2 className="text-[14px] font-bold leading-snug text-white/90">
+                      {transcriptTitle(transcriptPreview)}
+                    </h2>
+                    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9px] text-white/55">
+                      <span>{transcriptPreview.language ?? "Unknown language"}</span>
+                      <span>·</span>
+                      <span>{durationLabel(transcriptPreview.durationSeconds)}</span>
+                      <span>·</span>
+                      <span>{transcriptPreview.segmentCount} segments</span>
+                    </p>
+                    <p className="mt-1 truncate font-mono text-[9px] text-white/45">
+                      {transcriptPreview.videoId}
+                    </p>
+                  </div>
+                  <div className="mt-4 min-h-0 flex-1 overflow-y-auto rounded-lg border border-white/10 bg-black/15 p-3">
+                    {transcriptPreview.segments.length ? (
+                      <ol className="space-y-3">
+                        {transcriptPreview.segments.map((segment, index) => (
+                          <li key={`${segment.start}-${index}`} className="grid grid-cols-[48px_minmax(0,1fr)] gap-2.5">
+                            <span className="pt-0.5 font-mono text-[9px] text-white/40">
+                              {timestamp(segment.start)}
+                            </span>
+                            <p className="whitespace-pre-wrap text-[10.5px] leading-relaxed text-white/80">
+                              {segment.text}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="py-8 text-center text-[10.5px] text-white/55">
+                        No transcript segments were returned.
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-4 grid grid-cols-3 gap-2">
+                    {(["txt", "srt", "vtt"] as const).map((format) => (
+                      <a
+                        key={format}
+                        href={`/api/youtube-transcripts/${transcriptPreview.id}/file?format=${format}`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.06] px-2 py-2.5 font-mono text-[9px] font-semibold uppercase text-white/75 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+                      >
+                        <Download className="size-3" aria-hidden="true" />
+                        {format.toUpperCase()}
+                      </a>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
+                  <span className="grid size-14 place-items-center rounded-2xl border border-white/10 bg-white/[0.05] text-white/60">
+                    <FileText className="size-6" aria-hidden="true" />
+                  </span>
+                  <p className="text-[12px] font-semibold text-white/85">
+                    Your transcript will appear here
+                  </p>
+                  <p className="max-w-xs text-[10.5px] leading-relaxed text-white/55">
+                    Choose a saved transcript from recent activity or paste a
+                    YouTube link to extract a new one.
+                  </p>
+                </div>
+              )}
+            </aside>
+          </section>
+        )}
+
+        {sourceTab === "video" && (
         <section className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]">
           <div className="panel p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -763,6 +1541,7 @@ export default function DownloadsPage() {
             <FolderOpen className="ml-auto size-4 shrink-0 text-faint" aria-hidden="true" />
           </div>
         </section>
+        )}
 
         <section className="panel mt-4 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
@@ -771,15 +1550,15 @@ export default function DownloadsPage() {
                 <Clock3 className="size-3.5" aria-hidden="true" />
               </span>
               <div>
-                <h2 className="text-[12px] font-bold">Recent downloads</h2>
+                <h2 className="text-[12px] font-bold">Recent activity</h2>
                 <p className="mt-0.5 text-[9.5px] text-muted-foreground">
-                  Your download activity across devices
+                  Video downloads and saved transcripts across devices
                 </p>
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 text-[9px] font-medium text-muted-foreground">
               <HardDriveDownload className="size-3.5" aria-hidden="true" />
-            {downloads.length} {downloads.length === 1 ? "job" : "jobs"}
+            {downloads.length} {downloads.length === 1 ? "item" : "items"}
             </span>
           </div>
           {loadError ? (
@@ -790,108 +1569,202 @@ export default function DownloadsPage() {
             />
           ) : downloads.length ? (
             <ul className="divide-y divide-border">
-            {downloads.map((job) => (
-              <li
-                key={job.id}
-                aria-current={previewJob?.id === job.id ? "true" : undefined}
-                className={cn(
-                  "flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5",
-                  previewJob?.id === job.id && "bg-brand-soft/40"
-                )}
-              >
-                <PlatformMark
-                  platform={
-                    PLATFORMS.find((platform) => platform.name === job.platform) ??
-                    PLATFORMS[0]
-                  }
-                />
-                {job.status === "done" && job.fileName ? (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewId(job.id)}
-                    aria-label={`Preview ${job.fileName} in the side panel`}
-                    className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              {downloads.map((record) =>
+                record.kind === "transcript" ? (
+                  <li
+                    key={record.id}
+                    aria-current={previewId === record.id ? "true" : undefined}
+                    className={cn(
+                      "flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5",
+                      previewId === record.id && "bg-brand-soft/40"
+                    )}
                   >
-                    <p className="truncate text-[11px] font-semibold text-foreground">
-                      {job.fileName}
-                    </p>
-                    <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
-                      {job.saveLocation}
-                    </p>
-                  </button>
+                    <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-info-soft text-info">
+                      <FileText className="size-4" aria-hidden="true" />
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceTab("transcript");
+                        selectHistory(record.id);
+                      }}
+                      aria-label={`Preview transcript ${transcriptTitle(record)}`}
+                      className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <p className="truncate text-[11px] font-semibold text-foreground">
+                        {transcriptTitle(record)}
+                      </p>
+                      <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
+                        {record.language ?? "Auto-detected language"}
+                        {" · "}
+                        {record.segmentCount === null
+                          ? "Transcript"
+                          : `${record.segmentCount} segments`}
+                        {" · "}
+                        {new Date(record.createdAt).toLocaleString()}
+                      </p>
+                    </button>
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold",
+                        record.status === "done" && "bg-success-soft text-success",
+                        record.status === "failed" && "bg-danger-soft text-destructive",
+                        record.status === "fetching" && "bg-info-soft text-info"
+                      )}
+                    >
+                      {record.status === "done" ? (
+                        <Check className="size-3" aria-hidden="true" />
+                      ) : record.status === "failed" ? (
+                        <TriangleAlert className="size-3" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                      )}
+                      {record.status === "done"
+                        ? "Ready"
+                        : record.status === "failed"
+                          ? "Failed"
+                          : "Extracting"}
+                    </span>
+                    {record.status === "failed" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceTab("transcript");
+                          setTranscriptUrl(
+                            `https://www.youtube.com/watch?v=${record.videoId}`
+                          );
+                          void requestTranscript(
+                            `https://www.youtube.com/watch?v=${record.videoId}`
+                          );
+                        }}
+                        className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40"
+                        aria-label={`Retry transcript ${record.videoId}`}
+                        title="Retry extraction"
+                        disabled={transcriptBusy || Boolean(activeTranscriptId)}
+                      >
+                        <RefreshCw className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                    {(record.status === "done" || record.status === "failed") && (
+                      <ConfirmIconButton
+                        onConfirm={() => removeDownload(record.id)}
+                        idleLabel={`Delete transcript ${record.videoId}`}
+                        armedLabel="Click again to delete this transcript"
+                        title="Delete saved transcript"
+                        busyIcon={
+                          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        }
+                        className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                        icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+                      />
+                    )}
+                  </li>
                 ) : (
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[11px] font-semibold text-foreground">
-                      {job.fileName ?? `${job.platform} video`}
-                    </p>
-                    <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
-                      {job.status === "done"
-                        ? job.saveLocation
-                        : job.status === "failed"
-                          ? job.error
-                          : job.statusMessage || "Waiting for the local downloader…"}
-                    </p>
-                  </div>
-                )}
-                <span
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold",
-                    job.status === "done" && "bg-success-soft text-success",
-                    job.status === "failed" && "bg-danger-soft text-destructive",
-                    (job.status === "queued" ||
-                      job.status === "fetching" ||
-                      job.status === "downloading" ||
-                      job.status === "finalizing") &&
-                      "bg-info-soft text-info"
-                  )}
-                >
-                  {job.status === "done" ? (
-                    <Check className="size-3" aria-hidden="true" />
-                  ) : job.status === "failed" ? (
-                    <TriangleAlert className="size-3" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
-                  )}
-                  {job.status === "done"
-                    ? "Saved"
-                    : job.status === "failed"
-                      ? "Failed"
-                      : job.progress === null
-                        ? "Working"
-                        : `${job.progress}%`}
-                </span>
-                {job.status === "done" && (
-                  <span className="hidden items-center gap-1 text-[9px] font-medium text-muted-foreground sm:inline-flex">
-                    <Download className="size-3" aria-hidden="true" />
-                    {job.source === "disk" ? "Local file" : "Cloud file"}
-                  </span>
-                )}
-                {job.status === "done" && (
-                  <a
-                    href={`/reels?video=${job.id}`}
-                    aria-label={`Use ${job.fileName ?? job.platform} as a reel`}
-                    title="Use as reel"
-                    className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  <li
+                    key={record.id}
+                    aria-current={previewId === record.id ? "true" : undefined}
+                    className={cn(
+                      "flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5",
+                      previewId === record.id && "bg-brand-soft/40"
+                    )}
                   >
-                    <Clapperboard className="size-3.5" aria-hidden="true" />
-                  </a>
-                )}
-                {(job.status === "done" || job.status === "failed") &&
-                  job.source !== "disk" && (
-                  <ConfirmIconButton
-                    onConfirm={() => removeDownload(job.id)}
-                    idleLabel={`Remove ${job.fileName ?? job.platform} from recent downloads`}
-                    armedLabel="Click again to remove this download"
-                    title="Remove from recent downloads"
-                    busyIcon={
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    }
-                    className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
-                    icon={<Trash2 className="size-3.5" aria-hidden="true" />}
-                  />
-                )}
-              </li>
-            ))}
+                    <PlatformMark
+                      platform={
+                        PLATFORMS.find((platform) => platform.name === record.platform) ??
+                        PLATFORMS[0]
+                      }
+                    />
+                    {record.status === "done" && record.fileName ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceTab("video");
+                          selectHistory(record.id);
+                        }}
+                        aria-label={`Preview ${record.fileName} in the side panel`}
+                        className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <p className="truncate text-[11px] font-semibold text-foreground">
+                          {record.fileName}
+                        </p>
+                        <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
+                          {record.saveLocation}
+                        </p>
+                      </button>
+                    ) : (
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-semibold text-foreground">
+                          {record.fileName ?? `${record.platform} video`}
+                        </p>
+                        <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
+                          {record.status === "done"
+                            ? record.saveLocation
+                            : record.status === "failed"
+                              ? record.error
+                              : record.statusMessage || "Waiting for the local downloader…"}
+                        </p>
+                      </div>
+                    )}
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold",
+                        record.status === "done" && "bg-success-soft text-success",
+                        record.status === "failed" && "bg-danger-soft text-destructive",
+                        (record.status === "queued" ||
+                          record.status === "fetching" ||
+                          record.status === "downloading" ||
+                          record.status === "finalizing") &&
+                          "bg-info-soft text-info"
+                      )}
+                    >
+                      {record.status === "done" ? (
+                        <Check className="size-3" aria-hidden="true" />
+                      ) : record.status === "failed" ? (
+                        <TriangleAlert className="size-3" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                      )}
+                      {record.status === "done"
+                        ? "Saved"
+                        : record.status === "failed"
+                          ? "Failed"
+                          : record.progress === null
+                            ? "Working"
+                            : `${record.progress}%`}
+                    </span>
+                    {record.status === "done" && (
+                      <span className="hidden items-center gap-1 text-[9px] font-medium text-muted-foreground sm:inline-flex">
+                        <Download className="size-3" aria-hidden="true" />
+                        {record.source === "disk" ? "Local file" : "Cloud file"}
+                      </span>
+                    )}
+                    {record.status === "done" && (
+                      <a
+                        href={`/reels?video=${record.id}`}
+                        aria-label={`Use ${record.fileName ?? record.platform} as a reel`}
+                        title="Use as reel"
+                        className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <Clapperboard className="size-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                    {(record.status === "done" || record.status === "failed") &&
+                      record.source !== "disk" && (
+                        <ConfirmIconButton
+                          onConfirm={() => removeDownload(record.id)}
+                          idleLabel={`Remove ${record.fileName ?? record.platform} from recent downloads`}
+                          armedLabel="Click again to remove this download"
+                          title="Remove from recent downloads"
+                          busyIcon={
+                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                          }
+                          className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                          icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+                        />
+                      )}
+                  </li>
+                )
+              )}
             </ul>
           ) : (
             <div className="flex flex-col items-center px-5 py-7 text-center">
@@ -899,10 +1772,11 @@ export default function DownloadsPage() {
               <ArrowDownToLine className="size-5" aria-hidden="true" />
             </span>
             <p className="mt-3 text-[11.5px] font-semibold text-secondary-foreground">
-              Your saved videos will show up here
+              Your downloads and transcripts will show up here
             </p>
             <p className="mt-1 max-w-sm text-[10px] leading-relaxed text-muted-foreground">
-              Start a download and it will appear here with its save location.
+              Start a video download or extract a YouTube transcript to build your
+              recent activity.
             </p>
             </div>
           )}

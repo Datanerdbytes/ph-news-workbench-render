@@ -8,6 +8,7 @@ const ffmpegState = vi.hoisted(() => ({
     terminated?: boolean;
   }>,
   execCode: 0,
+  execCodes: [] as number[],
   output: new Uint8Array([1, 2, 3]),
   loadCalls: [] as Array<{ coreURL?: string; wasmURL?: string }>,
   loaderHangs: false,
@@ -35,7 +36,11 @@ vi.mock("./ffmpeg-loader", () => ({
         }
         exec(args: string[]) {
           this.lastArgs = args;
-          return Promise.resolve(ffmpegState.execCode);
+          return Promise.resolve(
+            ffmpegState.execCodes.length
+              ? ffmpegState.execCodes.shift()!
+              : ffmpegState.execCode
+          );
         }
         writeFile() {
           return Promise.resolve(true);
@@ -53,11 +58,13 @@ vi.mock("./ffmpeg-loader", () => ({
 }));
 
 import {
+  buildAudioStripArgs,
   buildBakeRemuxArgs,
   buildBrowserTranscodeArgs,
   canBrowserPlay,
   finalizeBakedVideo,
   normalizeVideo,
+  stripAudioInBrowser,
 } from "./browser-normalize";
 
 function stubVideo(playable: boolean) {
@@ -93,6 +100,7 @@ beforeEach(() => {
   ffmpegState.instances.length = 0;
   ffmpegState.loadCalls.length = 0;
   ffmpegState.execCode = 0;
+  ffmpegState.execCodes.length = 0;
   ffmpegState.output = new Uint8Array([1, 2, 3]);
   URL.createObjectURL = vi.fn(() => "blob:mock");
   URL.revokeObjectURL = vi.fn();
@@ -148,6 +156,16 @@ describe("buildBrowserTranscodeArgs", () => {
     expect(args[args.indexOf("-ac") + 1]).toBe("2");
     expect(args[args.indexOf("-af") + 1]).toBe("aresample=async=1:first_pts=0");
   });
+
+  it("can omit audio entirely for muted transcodes", () => {
+    const args = buildBrowserTranscodeArgs("input.mov", "output.mp4", {
+      muteAudio: true,
+    });
+    expect(args).toContain("-an");
+    expect(args).not.toContain("aac");
+    expect(args).not.toContain("-af");
+    expect(args).not.toContain("-ar");
+  });
 });
 
 describe("buildBakeRemuxArgs", () => {
@@ -155,6 +173,66 @@ describe("buildBakeRemuxArgs", () => {
     const args = buildBakeRemuxArgs("input.mp4", "output.mp4");
     expect(args).toEqual(["-i", "input.mp4", "-c", "copy", "-movflags", "+faststart", "output.mp4"]);
     expect(args).not.toContain("libx264");
+  });
+});
+
+describe("buildAudioStripArgs", () => {
+  it("copies only the video stream into a faststart MP4", () => {
+    const args = buildAudioStripArgs("input.mov", "output.mp4");
+    expect(args).toEqual([
+      "-i",
+      "input.mov",
+      "-map",
+      "0:v:0",
+      "-c:v",
+      "copy",
+      "-an",
+      "-movflags",
+      "+faststart",
+      "output.mp4",
+    ]);
+    expect(args).not.toContain("libx264");
+  });
+});
+
+describe("stripAudioInBrowser", () => {
+  it("returns a muted MP4 without re-encoding the video", async () => {
+    const out = await stripAudioInBrowser(
+      new Blob(["video"], { type: "video/mp4" }),
+      "clip.mp4",
+    );
+    expect(out.name).toBe("clip.mp4");
+    expect(out.type).toBe("video/mp4");
+    expect(ffmpegState.instances[0].lastArgs).toContain("-an");
+    expect(ffmpegState.instances[0].lastArgs).toContain("copy");
+    expect(ffmpegState.instances[0].lastArgs).not.toContain("libx264");
+    expect(ffmpegState.instances[0].terminated).toBe(true);
+  });
+
+  it("falls back to a muted H.264 transcode when stream copy fails", async () => {
+    ffmpegState.execCodes = [1, 0];
+    const out = await stripAudioInBrowser(
+      new Blob(["video"], { type: "video/quicktime" }),
+      "clip.mov",
+    );
+
+    expect(out.type).toBe("video/mp4");
+    expect(ffmpegState.instances).toHaveLength(1);
+    const instance = ffmpegState.instances[0];
+    expect(instance.lastArgs).toContain("libx264");
+    expect(instance.lastArgs).toContain("-an");
+    expect(instance.lastArgs).not.toContain("aac");
+    expect(instance.lastArgs).toContain(
+      "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+    );
+    expect(instance.terminated).toBe(true);
+  });
+
+  it("propagates stripping failures", async () => {
+    ffmpegState.execCode = 1;
+    await expect(
+      stripAudioInBrowser(new Blob(["video"]), "clip.mp4"),
+    ).rejects.toThrow("The browser video converter failed.");
   });
 });
 

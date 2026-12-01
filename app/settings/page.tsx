@@ -38,6 +38,8 @@ type WorkspaceInfo = {
   ttsConfigured: boolean;
   assemblyAiKeyConfigured: boolean;
   assemblyAiVoiceIds: string[];
+  transcriptApiKeyConfigured: boolean;
+  youtubeTranscriptsEnabled: boolean;
 };
 
 /**
@@ -118,6 +120,9 @@ export default function SettingsPage() {
   const [assemblyAiVoiceIdsText, setAssemblyAiVoiceIdsText] = useState("");
   const [savingTts, setSavingTts] = useState(false);
   const [ttsError, setTtsError] = useState("");
+  const [transcriptApiKey, setTranscriptApiKey] = useState("");
+  const [savingTranscript, setSavingTranscript] = useState(false);
+  const [transcriptError, setTranscriptError] = useState("");
   const [theme, setTheme] = useState<ThemeId>("ink-white");
   // The <html> data-theme attribute derives from the saved preference state —
   // one writer, covering initial load, optimistic switches, and reverts.
@@ -385,6 +390,74 @@ export default function SettingsPage() {
       );
     } finally {
       setSavingTts(false);
+    }
+  }
+
+  async function saveTranscriptApiKey(event: React.FormEvent) {
+    event.preventDefault();
+    const key = transcriptApiKey.trim();
+    if (!workspace || workspace.role !== "owner" || !key || savingTranscript) return;
+    setSavingTranscript(true);
+    setTranscriptError("");
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcriptApiKey: key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not save the API key.");
+      setTranscriptApiKey("");
+      setWorkspace((current) =>
+        current
+          ? {
+              ...current,
+              transcriptApiKeyConfigured: Boolean(data.transcriptApiKeyConfigured),
+              youtubeTranscriptsEnabled: Boolean(data.youtubeTranscriptsEnabled),
+            }
+          : current,
+      );
+      toast.success("TranscriptAPI key saved", {
+        description: "The key is encrypted and is never shown again.",
+      });
+    } catch (error) {
+      setTranscriptError(
+        error instanceof Error ? error.message : "Could not save the API key.",
+      );
+    } finally {
+      setSavingTranscript(false);
+    }
+  }
+
+  async function removeTranscriptApiKey() {
+    if (!workspace || workspace.role !== "owner" || savingTranscript) return;
+    setSavingTranscript(true);
+    setTranscriptError("");
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcriptApiKey: null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not remove the API key.");
+      setTranscriptApiKey("");
+      setWorkspace((current) =>
+        current
+          ? {
+              ...current,
+              transcriptApiKeyConfigured: false,
+              youtubeTranscriptsEnabled: Boolean(data.youtubeTranscriptsEnabled),
+            }
+          : current,
+      );
+      toast.success("TranscriptAPI key removed");
+    } catch (error) {
+      setTranscriptError(
+        error instanceof Error ? error.message : "Could not remove the API key.",
+      );
+    } finally {
+      setSavingTranscript(false);
     }
   }
 
@@ -878,6 +951,61 @@ export default function SettingsPage() {
             )}
           >
             {ttsError}
+          </p>
+        </section>
+
+        <section id="youtube-transcripts" className="mt-3 scroll-mt-6 rounded-xl border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[13px] font-semibold">YouTube transcripts</h2>
+            {savingTranscript && (
+              <span className="text-[10.5px] text-muted-foreground">Saving…</span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+            {workspace?.youtubeTranscriptsEnabled
+              ? "Extract timestamped YouTube transcripts from Downloads. New extractions use one TranscriptAPI credit; saved transcripts are reused."
+              : "YouTube transcript extraction is currently disabled on this server."}
+          </p>
+          <form onSubmit={saveTranscriptApiKey} className="mt-4 space-y-2 border-t border-border/60 pt-4">
+            <label htmlFor="transcript-api-key" className="block text-[11px] font-semibold">
+              TranscriptAPI key
+            </label>
+            <p id="transcript-key-help" className="text-[10.5px] leading-relaxed text-muted-foreground">
+              The key is workspace-scoped, encrypted at rest, and never returned to the browser. All members can extract transcripts; only owners can change the key.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id="transcript-api-key"
+                type="password"
+                autoComplete="off"
+                value={transcriptApiKey}
+                onChange={(event) => setTranscriptApiKey(event.target.value)}
+                disabled={!isOwner || savingTranscript}
+                aria-describedby="transcript-key-help transcript-settings-error"
+                maxLength={4096}
+                placeholder={workspace?.transcriptApiKeyConfigured ? "Enter a new key to replace the saved key" : "Paste your TranscriptAPI key"}
+                className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+              />
+              <Button type="submit" disabled={!isOwner || savingTranscript || !transcriptApiKey.trim()} className="h-11">
+                {savingTranscript ? "Saving…" : "Save key"}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] text-muted-foreground">
+                {workspace?.transcriptApiKeyConfigured ? "API key saved." : "No TranscriptAPI key saved."}
+              </span>
+              {workspace?.transcriptApiKeyConfigured ? (
+                <ConfirmButton variant="ghost" className="h-11" onConfirm={removeTranscriptApiKey} disabled={!isOwner || savingTranscript} confirmLabel="Confirm removal" busyLabel="Removing…">
+                  Remove key
+                </ConfirmButton>
+              ) : null}
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Removing the key prevents new extractions but keeps existing transcripts.
+            </p>
+          </form>
+          <p id="transcript-settings-error" role="alert" className={cn("mt-2 text-[11px] text-destructive", !transcriptError && "hidden")}>
+            {transcriptError}
           </p>
         </section>
 

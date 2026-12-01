@@ -97,9 +97,13 @@ describe("POST /api/draft", () => {
 
     expect(promptSent()).toContain(article);
     expect(promptSent()).toContain("in English");
-    expect(promptSent()).toContain("under 120 words");
+    expect(promptSent()).toContain("under 150 words");
     expect(promptSent()).toContain("Return the post text only");
     expect(promptSent()).not.toContain("short summary only");
+    // The full-source prompt asks for a story told with its context, not a
+    // condensed lede — and licenses the source's background paragraphs.
+    expect(promptSent()).toContain("why it matters");
+    expect(promptSent()).toContain("background and explanation paragraphs");
   });
 
   it("tops up a lede-only feed from the article page", async () => {
@@ -112,6 +116,8 @@ describe("POST /api/draft", () => {
     expect(promptSent()).toContain(article);
     expect(promptSent()).toContain("in Tagalog");
     expect(promptSent()).toContain("Write every number as English words");
+    expect(promptSent()).toContain("dates, times, decimals, percentages, currency");
+    expect(promptSent()).toContain("never use digits or Tagalog number words");
     expect(promptSent()).not.toContain("short summary only");
   });
 
@@ -134,7 +140,9 @@ describe("POST /api/draft", () => {
     expect(promptSent()).toContain(LEDE);
     expect(promptSent()).toContain("short summary only");
     expect(promptSent()).toContain("write 2-3 sentences");
-    expect(promptSent()).not.toContain("under 120 words");
+    expect(promptSent()).not.toContain("under 150 words");
+    // A lede cannot close a brief — the context instruction stays out.
+    expect(promptSent()).not.toContain("why it matters");
   });
 
   it("keeps the lede when the page adds too little to be a source", async () => {

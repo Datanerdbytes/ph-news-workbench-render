@@ -1,16 +1,15 @@
 name: Keep-alive ping
 
 # Render's free tier spins the service down after 15 idle minutes, and the
-# in-process publish scheduler only runs while the service is up. A ping every
-# 30 minutes keeps scheduler lag bounded to ~30 min while letting the service
-# sleep ~half the month (~370 of 750 free instance hours) — a 10-minute ping
-# would ride at ~744h, one restart away from the workspace-wide monthly cap.
+# in-process publish scheduler only runs while the service is up. An hourly ping
+# keeps scheduler lag bounded to ~60 min while letting the service sleep most of
+# the hour (~15 of 60 min per ping) — a 30-minute ping rides at ~50% uptime and
+# keeps waking Neon's compute, which is what burned the Free-plan CU-hours.
 # GHA schedule crons auto-disable after 60 days without a commit to the repo —
 # re-enable from the Actions tab if that happens.
 on:
   schedule:
-    - cron: "*/30 * * * *"
-    - cron: "0 * * * *" # feed ingest — same executor contract as the main repo's cron.yml
+    - cron: "0 * * * *" # hourly: keep-alive ping + feed ingest
   workflow_dispatch: {}
 
 permissions: {}
