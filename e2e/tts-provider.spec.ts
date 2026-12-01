@@ -5,6 +5,11 @@ import { requireEnv } from "./helpers/env";
 
 const assemblyAiRadio = (page: Page) =>
   page.getByRole("radio", { name: /AssemblyAI/ });
+// The ElevenLabs card reuses the same button labels, so scope to the AssemblyAI forms.
+const assemblyAiKeyForm = (page: Page) =>
+  page.locator("#text-to-speech form:has(#assemblyai-api-key)");
+const assemblyAiVoicesForm = (page: Page) =>
+  page.locator("#text-to-speech form:has(#assemblyai-voice-ids)");
 const storyMarker = "e2e-tts-provider";
 let storyId: number;
 
@@ -85,10 +90,12 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await expect(assemblyAiRadio(page)).toHaveAttribute("aria-checked", "false");
 
   await page.getByLabel("AssemblyAI API key").fill("e2e-not-a-real-assemblyai-key");
-  await page.locator("#text-to-speech").getByRole("button", { name: "Save key" }).click();
-  await expect(page.getByText("API key saved.", { exact: true })).toBeVisible();
+  await assemblyAiKeyForm(page).getByRole("button", { name: "Save key" }).click();
+  await expect(
+    assemblyAiKeyForm(page).getByText("API key saved.", { exact: true }),
+  ).toBeVisible();
   await page.getByLabel("AssemblyAI cloned voice IDs").fill("e2e-cloned-voice");
-  await page.getByRole("button", { name: "Save voice IDs" }).click();
+  await assemblyAiVoicesForm(page).getByRole("button", { name: "Save voice IDs" }).click();
   await expect(page.getByText("1 cloned voice saved.", { exact: true })).toBeVisible();
   await assemblyAiRadio(page).click();
   await expect(assemblyAiRadio(page)).toHaveAttribute("aria-checked", "true");
@@ -140,8 +147,8 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await expect(page.getByLabel("Voice").locator('option[value="aai-peter"]')).toHaveCount(0);
 
   await page.goto("/settings#text-to-speech");
-  await page.locator("#text-to-speech").getByRole("button", { name: "Remove key" }).click();
-  await page.locator("#text-to-speech").getByRole("button", { name: "Confirm removal" }).click();
+  await assemblyAiKeyForm(page).getByRole("button", { name: "Remove key" }).click();
+  await assemblyAiKeyForm(page).getByRole("button", { name: "Confirm removal" }).click();
   await expect(page.getByText("No AssemblyAI API key saved.", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: /Azure Speech/ })).toHaveAttribute(
     "aria-checked",
@@ -164,8 +171,10 @@ test("TTS settings remain usable on a small screen", async ({ page }) => {
   await expect(assemblyAiRadio(page)).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI API key")).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI cloned voice IDs")).toBeEnabled();
-  await expect(section.getByRole("button", { name: "Save key" })).toBeVisible();
-  await expect(section.getByRole("button", { name: "Save voice IDs" })).toBeVisible();
+  await expect(assemblyAiKeyForm(page).getByRole("button", { name: "Save key" })).toBeVisible();
+  await expect(
+    assemblyAiVoicesForm(page).getByRole("button", { name: "Save voice IDs" }),
+  ).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
