@@ -80,6 +80,11 @@ type VoiceOverPanelProps = {
   unsupportedLanguageMessage?: string;
   staleMessage?: string;
   idleMessage?: string;
+  /** Rough spoken length of the current script, from estimateSpeechSeconds(). */
+  estimatedSpeechSeconds?: number;
+  /** Known footage length; when the estimate overshoots it, warn before the
+   * generation request spends the daily allowance. */
+  footageSeconds?: number;
 };
 
 export function VoiceOverPanel({
@@ -121,6 +126,8 @@ export function VoiceOverPanel({
   unsupportedLanguageMessage = "AssemblyAI supports English voice-over only. Switch the draft to English or choose Azure Speech in Settings for Filipino or Tagalog.",
   staleMessage = "The draft, provider, or voice settings changed. Regenerate the voice-over before publishing.",
   idleMessage = "Generate a voice-over from the current draft.",
+  estimatedSpeechSeconds = 0,
+  footageSeconds = 0,
 }: VoiceOverPanelProps) {
   const voices = voicesForProvider(provider, clonedVoiceIds, elevenLabsVoiceIds);
   const languageSupported = providerSupportsLanguage(provider, language);
@@ -301,6 +308,26 @@ export function VoiceOverPanel({
                 aria-hidden="true"
               />
               {missingMediaMessage}
+            </p>
+          ) : null}
+
+          {footageSeconds > 0 && estimatedSpeechSeconds > footageSeconds + 0.5 ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning/10 p-2.5 text-xs leading-5 text-foreground"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                aria-hidden="true"
+              />
+              <span>
+                At a normal speaking pace this script runs about{" "}
+                {estimatedSpeechSeconds}s — longer than the{" "}
+                {Math.floor(footageSeconds)}s footage. Shorten the script or the
+                voice-over will run past the end. Generating still spends a
+                daily allowance request.
+              </span>
             </p>
           ) : null}
 

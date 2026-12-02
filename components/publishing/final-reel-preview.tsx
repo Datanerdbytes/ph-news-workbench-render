@@ -77,6 +77,7 @@ export function FinalReelPreview({
   photoWaveform = true,
   narrationPeaks = null,
   effectId = null,
+  onVideoDurationChange,
 }: {
   videoUrl: string | null;
   caption: string;
@@ -99,6 +100,9 @@ export function FinalReelPreview({
   photoWaveform?: boolean;
   narrationPeaks?: number[] | null;
   effectId?: string | null;
+  /** Reports the loaded footage length so composers can warn before a
+   * narration would overshoot it. */
+  onVideoDurationChange?: (seconds: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -162,6 +166,7 @@ export function FinalReelPreview({
     const duration = video.duration;
     if (Number.isFinite(duration) && duration > 0) {
       setVideoMetadata({ source: videoUrl, duration });
+      onVideoDurationChange?.(duration);
     }
   };
   const playbackKey = `${photoSourceKey}\u0000${slideshowDuration}\u0000${narrationUrl ?? ''}`;
