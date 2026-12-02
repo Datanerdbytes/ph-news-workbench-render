@@ -3,7 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { VoiceOverPanel } from "@/components/compose/voice-over-panel";
 import type { TtsNarrationController } from "@/components/tts/use-tts-narration";
-import { MAX_TTS_CHARACTERS } from "@/lib/tts/text";
+import { estimateSpeechSeconds, MAX_TTS_CHARACTERS } from "@/lib/tts/text";
 import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import { cn } from "@/lib/utils";
 
@@ -11,6 +11,7 @@ export function ReelNarrationPanel({
   caption,
   narration,
   mediaKind = "video",
+  footageDuration = 0,
   originalAudioMuted = false,
   subtitlesEnabled = true,
   onSubtitlesEnabledChange = () => {},
@@ -21,6 +22,8 @@ export function ReelNarrationPanel({
   caption: string;
   narration: TtsNarrationController;
   mediaKind?: "video" | "photos";
+  /** Known footage length; 0 (unknown) disables the over-run warning. */
+  footageDuration?: number;
   originalAudioMuted?: boolean;
   subtitlesEnabled?: boolean;
   onSubtitlesEnabledChange?: (enabled: boolean) => void;
@@ -62,6 +65,11 @@ export function ReelNarrationPanel({
         !narration.textTooLong &&
         narration.browserSupported
       }
+      estimatedSpeechSeconds={estimateSpeechSeconds(
+        narration.normalizedText,
+        narration.effectiveSpeed,
+      )}
+      footageSeconds={footageDuration}
       disabled={disabled}
       onGenerate={() => void narration.generate()}
       onRemove={narration.remove}

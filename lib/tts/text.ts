@@ -15,3 +15,15 @@ export function normalizeSpeechText(input: string): string {
       .trim()
   );
 }
+
+/**
+ * Rough spoken duration for a normalized script, used to warn before a
+ * generation request spends the daily allowance on narration that will
+ * overshoot the footage. ~2.5 words per second at 1x speed.
+ */
+export function estimateSpeechSeconds(text: string, speed = 1): number {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (!words) return 0;
+  const effectiveSpeed = speed > 0 ? speed : 1;
+  return Math.ceil(words / (2.5 * effectiveSpeed));
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 export type ManagedPage = {
   id: string;
@@ -21,7 +21,8 @@ export function PageAvatar({
   className?: string;
 }) {
   const size = className ?? 'size-5 text-[9px]';
-  if (page.picture) {
+  const [failed, setFailed] = useState(false);
+  if (page.picture && !failed) {
     return (
       // eslint-disable-next-line @next/next/no-img-element -- remote CDN image with dynamic expiry, next/image offers nothing here
       <img
@@ -29,6 +30,7 @@ export function PageAvatar({
         alt=""
         width={20}
         height={20}
+        onError={() => setFailed(true)}
         className={`shrink-0 rounded-full border border-border/70 bg-surface-2 object-cover ${className ?? 'size-5'}`}
       />
     );

@@ -438,6 +438,10 @@ export default function ReelsPage() {
     };
   }, [cancelRetry, handlePick, clearPhotos]);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
+  // Loaded footage length from the preview <video>; feeds the pre-generation
+  // narration over-run warning (photos stretch to the narration, so only the
+  // video mode has a fixed length).
+  const [videoDuration, setVideoDuration] = useState(0);
 
   useEffect(() => {
     if (!file) {
@@ -1026,6 +1030,7 @@ export default function ReelsPage() {
           caption={caption}
           narration={narration}
           mediaKind={sourceMode}
+          footageDuration={sourceMode === 'video' ? videoDuration : 0}
           originalAudioMuted={muteOriginalAudio}
           subtitlesEnabled={subtitlesEnabled}
           onSubtitlesEnabledChange={setSubtitlesEnabled}
@@ -1165,6 +1170,7 @@ export default function ReelsPage() {
             photoWaveform={showWaveform}
             narrationPeaks={narrationPeaks}
             effectId={effectId}
+            onVideoDurationChange={setVideoDuration}
           />
         </div>
       </div>

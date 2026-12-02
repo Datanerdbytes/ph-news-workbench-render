@@ -11,14 +11,9 @@ type ConnectionRow = {
   scopes: string | null;
 };
 
-/** Pages whose picture self-heal already ran in this server process. */
-const pictureSelfHealTried = new Set<string>();
-
 type ManagedPageRow = {
   page_id: string;
   page_name: string;
-  access_token: string;
-  page_picture_url: string | null;
   is_primary: boolean;
 };
 
@@ -136,39 +131,19 @@ export async function listManagedPages(
   workspaceId: string
 ): Promise<ManagedPage[]> {
   const rows = (await sql`
-    SELECT page_id, page_name, access_token, page_picture_url, is_primary
+    SELECT page_id, page_name, is_primary
     FROM facebook_pages
     WHERE workspace_id = ${workspaceId}
     ORDER BY is_primary DESC, page_name ASC
   `) as unknown as ManagedPageRow[];
 
   if (rows.length) {
-    // Self-heal rows stored before page pictures existed: fetch the Graph
-    // picture once per page per server process and persist it, so later
-    // requests serve it from the DB (silhouette pages never converge, hence
-    // the one-attempt guard).
-    await Promise.all(
-      rows
-        .filter((row) => !row.page_picture_url)
-        .map(async (row) => {
-          const key = `${workspaceId}:${row.page_id}`;
-          if (pictureSelfHealTried.has(key)) return;
-          pictureSelfHealTried.add(key);
-          try {
-            const picture = await fetchPagePictureUrl(row.page_id, decryptToken(row.access_token));
-            if (!picture) return;
-            row.page_picture_url = picture;
-            await sql`UPDATE facebook_pages SET page_picture_url = ${picture} WHERE workspace_id = ${workspaceId} AND page_id = ${row.page_id}`;
-          } catch {
-            // Best effort — the UI falls back to initials when absent.
-          }
-        })
-    );
-
+    // Stored look-aside URLs expire, so the UI loads pictures through the
+    // redirect route, which resolves a fresh Graph URL per request.
     return rows.map((row) => ({
       id: row.page_id,
       name: row.page_name,
-      picture: row.page_picture_url,
+      picture: `/api/facebook/pages/picture?page=${encodeURIComponent(row.page_id)}`,
       primary: row.is_primary,
     }));
   }
@@ -188,7 +163,7 @@ export async function listManagedPages(
 }
 
 /** Profile picture URL for one page via the Graph API (no extra permission needed). */
-async function fetchPagePictureUrl(
+export async function fetchPagePictureUrl(
   pageId: string,
   pageToken: string
 ): Promise<string | null> {
@@ -208,7 +183,7 @@ export async function resolvePageTargets(
     FROM facebook_pages
     WHERE workspace_id = ${workspaceId}
     ORDER BY is_primary DESC, page_name ASC
-  `) as unknown as ManagedPageRow[];
+  `) as unknown as (ManagedPageRow & { access_token: string })[];
 
   let pages = rows;
 
@@ -217,7 +192,7 @@ export async function resolvePageTargets(
       SELECT page_id, page_name, access_token
       FROM facebook_connections
       WHERE workspace_id = ${workspaceId}
-    `) as unknown as Omit<ManagedPageRow, 'is_primary'>[];
+    `) as unknown as { page_id: string; page_name: string; access_token: string }[];
 
     pages = fallback.map((row) => ({ ...row, is_primary: true }));
   }
