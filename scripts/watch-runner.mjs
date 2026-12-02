@@ -21,6 +21,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { neon } from '@neondatabase/serverless';
@@ -110,6 +111,23 @@ async function runRunnerScript(args) {
   // mismatch between the watcher's environment and .env.runner would silently
   // repoint the runner's database.
   const { DATABASE_URL: _dropped, ...childEnv } = process.env;
+  // launchd agents run with a minimal PATH (/usr/bin:/bin…) that lacks node,
+  // rg, and the homebrew tools start-runner.sh and the sandbox probe shell
+  // out to. Prepend this process's node directory plus the standard
+  // toolchain directories — whichever node install launchd picked must not
+  // decide which tools the runner can find.
+  const pathParts = [
+    dirname(process.execPath),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ];
+  childEnv.PATH = [...new Set([pathParts[0], ...(childEnv.PATH ?? '').split(':'), ...pathParts.slice(1)])]
+    .filter(Boolean)
+    .join(':');
   await execFileAsync('sh', [START_SCRIPT, ...args], {
     cwd: REPO_ROOT,
     env: childEnv,
