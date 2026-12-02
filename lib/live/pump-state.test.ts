@@ -84,6 +84,12 @@ describe('mapPumpStatus', () => {
     expect(mapPumpStatus({ pumpStatus: 'stopped' }, undefined)).toBe('stopped');
   });
 
+  it('DB starting + no process → starting (passes through)', () => {
+    expect(mapPumpStatus({ pumpStatus: 'starting' }, undefined)).toBe(
+      'starting'
+    );
+  });
+
   it('DB idle + no process → idle (passes through)', () => {
     expect(mapPumpStatus({ pumpStatus: 'idle' }, undefined)).toBe('idle');
   });

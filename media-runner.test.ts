@@ -1161,7 +1161,7 @@ describe('shutdown cleanup', () => {
 
 describe('reconcileOrphanedPumps', () => {
   it('marks every running row failed with the restart message', async () => {
-    const { fn, queries } = fakeSql(() => [{ id: 3 }, { id: 9 }]);
+    const { fn, queries } = fakeSql(() => [{ id: 3, pump_status: 'running' }, { id: 9, pump_status: 'running' }]);
     const count = await reconcileOrphanedPumps(fn);
     expect(count).toBe(2);
     const updates = queries.filter((query) =>
@@ -1170,6 +1170,25 @@ describe('reconcileOrphanedPumps', () => {
     expect(updates.length).toBe(2);
     expect(updates[0].values).toContain(
       'The media runner restarted while this pump was running. Start it again.'
+    );
+  });
+
+  it('marks a starting wake-intent row failed with its own message', async () => {
+    const { fn, queries } = fakeSql(() => [
+      { id: 5, pump_status: 'starting' },
+      { id: 6, pump_status: 'running' },
+    ]);
+    const count = await reconcileOrphanedPumps(fn);
+    expect(count).toBe(2);
+    const updates = queries.filter((query) =>
+      query.text.includes("SET pump_status = 'failed'")
+    );
+    expect(updates.length).toBe(2);
+    expect(updates[0].values).toContain(
+      'The media runner restarted while this pump was running. Start it again.'
+    );
+    expect(updates[1].values).toContain(
+      'The media runner was not reachable when this start was attempted. Try again.'
     );
   });
 });

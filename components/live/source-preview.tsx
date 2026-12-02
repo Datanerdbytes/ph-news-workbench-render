@@ -18,7 +18,13 @@ export type ResolvedSource = {
 };
 
 /** The pump chip states GET /api/live reports for a stream row. */
-export type PumpStatus = 'idle' | 'running' | 'stopped' | 'failed' | 'interrupted';
+export type PumpStatus =
+  | 'idle'
+  | 'starting'
+  | 'running'
+  | 'stopped'
+  | 'failed'
+  | 'interrupted';
 
 // Direct media files play through <video src> in every browser; only
 // manifests (m3u8 and friends) need the native-HLS check or hls.js.
@@ -249,6 +255,11 @@ const PUMP_CHIP: Record<
     label: 'Idle',
     dot: 'bg-muted-foreground/50',
     chip: 'bg-surface-3 text-muted-foreground',
+  },
+  starting: {
+    label: 'Starting',
+    dot: 'bg-[#f0b429]',
+    chip: 'bg-[#f0b429]/15 text-foreground',
   },
   running: {
     label: 'Running',

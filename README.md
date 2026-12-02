@@ -199,6 +199,17 @@ Operational notes:
 
 - The Mac must be awake and online for the whole broadcast. The script wraps
   the runner in `caffeinate -i -s`; closing the lid still suspends it.
+- **Autostart around livestreams:** a launchd agent keeps
+  `scripts/watch-runner.mjs` running, which polls the production
+  `live_streams` table and starts the runner when a broadcast is live or
+  imminent (a running pump, a non-archived stream touched in the last 15
+  minutes, or a `planned_start_time` within the next 10 minutes) and stops it
+  again after 5 quiet minutes. Install once with
+  `./scripts/install-runner-watcher.sh` (remove with
+  `./scripts/install-runner-watcher.sh remove`); logs land in
+  `~/.local/share/tailscale-local/watcher.log`. A failed DB poll never stops
+  the runner, and the watcher exiting never does either — a mid-broadcast
+  crash must not tear down the pump.
 
 <!-- /coderabbit-ai-generated:v1 -->
 - `tailscaled` runs in userspace mode (no root, no TUN device). It must be

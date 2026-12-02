@@ -177,6 +177,8 @@ const SHUTDOWN_ERROR =
   'The media runner is shutting down. Start the pump again.';
 const ORPHAN_ERROR =
   'The media runner restarted while this pump was running. Start it again.';
+const START_NEVER_REACHED_ERROR =
+  'The media runner was not reachable when this start was attempted. Try again.';
 
 /**
  * Marks rows the DB claims are running but this process has no record of —
@@ -210,18 +212,30 @@ async function markPumpsFailed(
 
 /**
  * Boot reconciliation: every row the DB says is running was orphaned by a
- * restart (the registry starts empty). Writes the `failed` state the UI maps
- * to a one-click restart instead of a phantom "running" card.
+ * restart (the registry starts empty). A `starting` row is the web app's
+ * wake intent (app/api/live/[id]/pump/route.ts) — at boot it can only mean a
+ * start attempted while this runner was down, so it is terminal too. Both
+ * write the `failed` state the UI maps to a one-click restart instead of a
+ * phantom "running" card.
  */
 export async function reconcileOrphanedPumps(sql: RunnerSql): Promise<number> {
   const rows = (await sql`
-    SELECT id FROM live_streams WHERE pump_status = 'running'
-  `) as unknown as { id: number }[];
+    SELECT id, pump_status FROM live_streams
+    WHERE pump_status IN ('running', 'starting')
+  `) as unknown as { id: number; pump_status: string }[];
+  const orphaned = rows.filter((row) => row.pump_status === 'running');
+  const neverReached = rows.filter((row) => row.pump_status === 'starting');
   await markPumpsFailed(
     sql,
-    rows.map((row) => row.id),
-    rows.map(() => null),
+    orphaned.map((row) => row.id),
+    orphaned.map(() => null),
     ORPHAN_ERROR
+  );
+  await markPumpsFailed(
+    sql,
+    neverReached.map((row) => row.id),
+    neverReached.map(() => null),
+    START_NEVER_REACHED_ERROR
   );
   if (rows.length > 0) log({ event: 'boot_reconciled', count: rows.length });
   return rows.length;
