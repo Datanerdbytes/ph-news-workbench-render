@@ -18,6 +18,15 @@ export type ResolvedVideo = {
   title: string;
   isLive: boolean;
   playableUrl: string | null;
+  /**
+   * Audio-only manifest for live sources that only expose video-only HLS
+   * variants (YouTube lives: every muxed-by-height itag is acodec=none and
+   * the audio ships as separate itag 233/234 manifests). The pump opens it
+   * as a second ffmpeg input so the broadcast carries audio — Facebook
+   * ingest drops audio-less connections. Null unless both a video-only
+   * manifest was picked and a separate audio manifest exists.
+   */
+  audioUrl: string | null;
   mode: 'direct' | 'staged';
   extractor: string;
 };
@@ -74,6 +83,8 @@ type ManifestFormat = {
   height: number;
   width: number;
   tbr: number;
+  acodec: string | null;
+  vcodec: string | null;
 };
 
 /** Parses a yt-dlp format field as a number; missing or unparseable is 0. */
@@ -197,7 +208,12 @@ function isManifestFormat(format: { url?: unknown; protocol?: unknown }): boolea
   return isHttpUrl(format.url) && /m3u8|hls/i.test(protocol);
 }
 
-function pickPlayableUrl(info: YtdlpInfo): string | null {
+type PickedManifests = {
+  playableUrl: string | null;
+  audioUrl: string | null;
+};
+
+function pickPlayableUrl(info: YtdlpInfo): PickedManifests {
   const formats = Array.isArray(info.formats) ? info.formats : [];
   if (info.is_live === true) {
     // Live sources only make sense through their manifest. yt-dlp often lists
@@ -211,28 +227,54 @@ function pickPlayableUrl(info: YtdlpInfo): string | null {
         height: formatNumber(format.height),
         width: formatNumber(format.width),
         tbr: formatNumber(format.tbr),
+        acodec: typeof format.acodec === 'string' ? format.acodec : null,
+        vcodec: typeof format.vcodec === 'string' ? format.vcodec : null,
       }))
       .sort(
         (a, b) =>
           b.height - a.height || b.width - a.width || b.tbr - a.tbr
       );
-    if (manifests.length) return manifests[0].format.url;
-    if (isHttpUrl(info.manifest_url)) return info.manifest_url;
+    // Audio-only manifests (vcodec 'none') never carry video: sort them out
+    // before the video pick. They rank last by height anyway, but an explicit
+    // split keeps a video-less source from ever being chosen as the broadcast.
+    const videoManifests = manifests.filter((m) => m.vcodec !== 'none');
+    const audioManifests = manifests
+      .filter((m) => m.vcodec === 'none')
+      .sort((a, b) => b.tbr - a.tbr);
+    if (videoManifests.length) {
+      const video = videoManifests[0];
+      // A video-only manifest (acodec 'none') needs the audio shipped
+      // separately — pair it with the highest-bitrate audio manifest so the
+      // pump can open both as ffmpeg inputs.
+      const audioUrl =
+        video.acodec === 'none' && audioManifests.length
+          ? audioManifests[0].format.url
+          : null;
+      return { playableUrl: video.format.url, audioUrl };
+    }
+    if (audioManifests.length) {
+      return { playableUrl: audioManifests[0].format.url, audioUrl: null };
+    }
+    if (isHttpUrl(info.manifest_url))
+      return { playableUrl: info.manifest_url, audioUrl: null };
   } else {
     // VOD: prefer a progressive mp4, then any progressive file, then a
     // manifest the player/ffmpeg can adapt from.
     const mp4 = formats.find(
       (format) => isProgressiveFormat(format) && format.ext === 'mp4'
     );
-    if (mp4 && isHttpUrl(mp4.url)) return mp4.url;
+    if (mp4 && isHttpUrl(mp4.url)) return { playableUrl: mp4.url, audioUrl: null };
     const progressive = formats.find(isProgressiveFormat);
-    if (progressive && isHttpUrl(progressive.url)) return progressive.url;
+    if (progressive && isHttpUrl(progressive.url))
+      return { playableUrl: progressive.url, audioUrl: null };
     const manifest = formats.find(isManifestFormat);
-    if (manifest && isHttpUrl(manifest.url)) return manifest.url;
-    if (isHttpUrl(info.manifest_url)) return info.manifest_url;
+    if (manifest && isHttpUrl(manifest.url))
+      return { playableUrl: manifest.url, audioUrl: null };
+    if (isHttpUrl(info.manifest_url))
+      return { playableUrl: info.manifest_url, audioUrl: null };
   }
-  if (isHttpUrl(info.url)) return info.url;
-  return null;
+  if (isHttpUrl(info.url)) return { playableUrl: info.url, audioUrl: null };
+  return { playableUrl: null, audioUrl: null };
 }
 
 /**
@@ -355,20 +397,28 @@ export async function resolveVideoUrl(url: string): Promise<ResolvedVideo> {
         ? info.extractor
         : 'unknown';
 
-  const playableUrl = pickPlayableUrl(info);
-  if (!playableUrl) {
+  const picked = pickPlayableUrl(info);
+  if (!picked.playableUrl) {
     // No progressive/HLS format, no manifest_url, no top-level url — the
     // DASH-only shape Facebook replay VODs return. Not an error: the pump
     // can pipe these through two yt-dlp feeder processes (staged mode), so
     // we hand back a successful classification instead of failing. The
     // preview is unavailable for such sources; going live still works.
-    return { title, isLive: info.is_live === true, playableUrl: null, mode: 'staged', extractor };
+    return {
+      title,
+      isLive: info.is_live === true,
+      playableUrl: null,
+      audioUrl: null,
+      mode: 'staged',
+      extractor,
+    };
   }
 
   return {
     title,
     isLive: info.is_live === true,
-    playableUrl,
+    playableUrl: picked.playableUrl,
+    audioUrl: picked.audioUrl,
     mode: 'direct',
     extractor,
   };

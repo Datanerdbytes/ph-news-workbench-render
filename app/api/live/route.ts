@@ -245,6 +245,31 @@ export async function POST(request: Request) {
     }
   }
 
+  // The audio-only manifest resolve returned for a video-only live source.
+  // Same policy as the video source: it is a server-side fetch target for
+  // the pump's second ffmpeg input, so the full public-host check applies.
+  const rawAudioUrl = body?.audioUrl;
+  if (
+    rawAudioUrl !== undefined &&
+    rawAudioUrl !== null &&
+    (typeof rawAudioUrl !== 'string' ||
+      rawAudioUrl.trim().length > MAX_SOURCE_URL_LENGTH)
+  ) {
+    return NextResponse.json(
+      { error: 'The audio source link is too long to be used as a source.' },
+      { status: 400 }
+    );
+  }
+  const audioUrl = readText(rawAudioUrl, MAX_SOURCE_URL_LENGTH);
+  if (audioUrl) {
+    try {
+      await assertPublicSourceUrl(audioUrl);
+    } catch (error) {
+      if (!(error instanceof NetworkPolicyError)) throw error;
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+  }
+
   // How the pump consumes the source, straight from the resolve response:
   // 'direct' = ffmpeg opens the playable URL; 'staged' = no playable URL
   // exists (DASH-only sources such as Facebook replay VODs) and the pump
@@ -289,11 +314,11 @@ export async function POST(request: Request) {
       INSERT INTO live_streams
         (workspace_id, facebook_video_id, title, description, status,
          stream_key, secure_stream_url, permalink_url, planned_start_time,
-         source_url, source_mode, created_by)
+         source_url, source_audio_url, source_mode, created_by)
       VALUES
         (${access.workspace.id}, ${live.id}, ${live.title}, ${live.description},
          ${live.status}, ${storedKey}, ${secure.base}, ${live.permalink},
-         ${planned}, ${sourceUrl || null}, ${sourceMode}, ${access.user.id})
+         ${planned}, ${sourceUrl || null}, ${audioUrl || null}, ${sourceMode}, ${access.user.id})
       ON CONFLICT (workspace_id, facebook_video_id) DO UPDATE SET
         title = EXCLUDED.title,
         description = EXCLUDED.description,
@@ -303,6 +328,7 @@ export async function POST(request: Request) {
         permalink_url = EXCLUDED.permalink_url,
         planned_start_time = EXCLUDED.planned_start_time,
         source_url = EXCLUDED.source_url,
+        source_audio_url = EXCLUDED.source_audio_url,
         source_mode = EXCLUDED.source_mode,
         updated_at = now()
       RETURNING id, facebook_video_id, title, description, status, stream_key,

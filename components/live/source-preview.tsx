@@ -8,9 +8,12 @@ import { cn } from 'cn';
 
 /** The 200-shape of POST /api/live/resolve. `staged` means the pump can pipe
  * the source even though nothing here is playable in a browser: playableUrl
- * is null and Go live hands the original link to yt-dlp. */
+ * is null and Go live hands the original link to yt-dlp. `audioUrl` is the
+ * audio-only manifest for video-only live sources — create forwards it so
+ * the pump can open it as a second ffmpeg input. */
 export type ResolvedSource = {
   playableUrl: string | null;
+  audioUrl: string | null;
   mode: 'direct' | 'staged';
   title: string;
   isLive: boolean;

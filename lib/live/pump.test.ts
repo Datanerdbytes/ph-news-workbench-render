@@ -365,6 +365,43 @@ describe('buildPumpArgs', () => {
     // The RTMPS destination moved to the unsandboxed publisher.
     expect(args).not.toContain(DEST);
   });
+
+  it('audio source opens as a second mapped input and always encodes AAC, even on the copy path', () => {
+    const args = buildPumpArgs({
+      source: LIVE_HLS,
+      needsTranscode: false,
+      audioSource: 'https://manifest.example/live-audio.m3u8',
+    });
+    expect(args.filter((arg) => arg === '-i')).toEqual(['-i', '-i']);
+    expect(args).toEqual([
+      // Video input: reconnect flags are per-input.
+      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_on_network_error', '1',
+      '-re', '-i', LIVE_HLS,
+      // Audio input: an m3u8 too, so its own reconnect block precedes it.
+      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_on_network_error', '1',
+      '-re', '-i', 'https://manifest.example/live-audio.m3u8',
+      '-map', '0:v', '-map', '1:a',
+      '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', '128k',
+      '-y', '-f', 'flv', 'pipe:1',
+    ]);
+    // The RTMPS destination moved to the unsandboxed publisher.
+    expect(args).not.toContain(DEST);
+  });
+
+  it('audio source with the transcode path keeps the video codecs and maps the audio input', () => {
+    const args = buildPumpArgs({
+      source: LIVE_HLS,
+      needsTranscode: true,
+      audioSource: 'https://manifest.example/live-audio.m3u8',
+    });
+    expect(args).toContain('libx264');
+    expect(args).toContain('yuv420p');
+    expect(args).toContain('-map');
+    expect(args.indexOf('1:a')).toBeGreaterThan(-1);
+    expect(args[args.length - 1]).toBe('pipe:1');
+    expect(args).not.toContain(DEST);
+  });
 });
 
 describe('FIFO output writing', () => {

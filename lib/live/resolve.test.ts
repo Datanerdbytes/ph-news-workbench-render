@@ -233,6 +233,7 @@ describe('resolveVideoUrl', () => {
       title: 'City Council — Live',
       isLive: true,
       playableUrl: 'https://manifest.example/live.m3u8',
+      audioUrl: null,
       mode: 'direct',
       extractor: 'Youtube',
     });
@@ -293,6 +294,111 @@ describe('resolveVideoUrl', () => {
     });
   });
 
+  it('pairs a video-only live manifest (acodec none) with the highest-bitrate audio-only manifest', async () => {
+    // The real YouTube live shape: every muxed-by-height HLS itag is
+    // video-only and the audio ships as separate vcodec=none manifests.
+    const child = makeChild();
+    spawnMock.mockReturnValue(child);
+    const pending = resolveVideoUrl(LIVE_URL);
+    await childWired();
+    succeedWith(
+      child,
+      JSON.stringify({
+        id: 'live2',
+        title: 'Trial stream — Live',
+        is_live: true,
+        extractor: 'youtube',
+        extractor_key: 'Youtube',
+        formats: [
+          {
+            format_id: '270',
+            url: 'https://manifest.example/live-1080-video.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'avc1.64002a',
+            acodec: 'none',
+            height: 1080,
+            width: 1920,
+            tbr: 4800,
+          },
+          {
+            format_id: '137',
+            url: 'https://manifest.example/live-720-video.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'avc1.640028',
+            acodec: 'none',
+            height: 720,
+            width: 1280,
+            tbr: 2500,
+          },
+          {
+            format_id: '234',
+            url: 'https://manifest.example/live-audio-128.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'none',
+            acodec: 'mp4a.40.2',
+            tbr: 130,
+          },
+          {
+            format_id: '233',
+            url: 'https://manifest.example/live-audio-64.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'none',
+            acodec: 'mp4a.40.2',
+            tbr: 65,
+          },
+        ],
+      })
+    );
+
+    await expect(pending).resolves.toMatchObject({
+      mode: 'direct',
+      playableUrl: 'https://manifest.example/live-1080-video.m3u8',
+      audioUrl: 'https://manifest.example/live-audio-128.m3u8',
+    });
+  });
+
+  it('does not set audioUrl when the picked live manifest already carries audio', async () => {
+    const child = makeChild();
+    spawnMock.mockReturnValue(child);
+    const pending = resolveVideoUrl(LIVE_URL);
+    await childWired();
+    succeedWith(
+      child,
+      JSON.stringify({
+        id: 'live3',
+        title: 'Muxed live',
+        is_live: true,
+        extractor: 'youtube',
+        extractor_key: 'Youtube',
+        formats: [
+          {
+            format_id: 'hls',
+            url: 'https://manifest.example/live-muxed.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'h264',
+            acodec: 'aac',
+            height: 720,
+            width: 1280,
+            tbr: 2000,
+          },
+          {
+            format_id: '233',
+            url: 'https://manifest.example/live-audio.m3u8',
+            protocol: 'm3u8_native',
+            vcodec: 'none',
+            acodec: 'mp4a.40.2',
+            tbr: 65,
+          },
+        ],
+      })
+    );
+
+    await expect(pending).resolves.toMatchObject({
+      playableUrl: 'https://manifest.example/live-muxed.m3u8',
+      audioUrl: null,
+    });
+  });
+
   it('parses a VOD yt-dlp JSON payload into { isLive: false, playableUrl: progressive mp4 URL }', async () => {
     const child = makeChild();
     spawnMock.mockReturnValue(child);
@@ -306,6 +412,7 @@ describe('resolveVideoUrl', () => {
       title: 'Me at the zoo',
       isLive: false,
       playableUrl: 'https://cdn.example/videoplayback.mp4',
+      audioUrl: null,
       mode: 'direct',
       extractor: 'youtube',
     });
@@ -322,6 +429,7 @@ describe('resolveVideoUrl', () => {
       title: 'Press briefing — replay',
       isLive: false,
       playableUrl: null,
+      audioUrl: null,
       mode: 'staged',
       extractor: 'Facebook',
     });
@@ -414,6 +522,7 @@ describe('resolveVideoUrl', () => {
       title: 'Empty',
       isLive: false,
       playableUrl: null,
+      audioUrl: null,
       mode: 'staged',
       extractor: 'unknown',
     });

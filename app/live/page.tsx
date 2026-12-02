@@ -277,6 +277,11 @@ export default function LivePage() {
           ? pastedUrl
           : resolvedSource?.playableUrl ??
             (DIRECT_SOURCE_PATTERN.test(pastedUrl) ? pastedUrl : undefined);
+      // Video-only live sources resolve with a separate audio-only manifest —
+      // forward it so the pump can open both (Facebook ingest drops
+      // audio-less connections).
+      const audioUrlForCreate =
+        resolvedSource?.mode === 'direct' ? resolvedSource?.audioUrl : null;
       const res = await fetch('/api/live', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -285,6 +290,7 @@ export default function LivePage() {
           description,
           scheduledFor: scheduledForIso,
           sourceUrl: sourceUrlForCreate,
+          audioUrl: audioUrlForCreate,
           mode: resolvedSource?.mode ?? 'direct',
         }),
       });

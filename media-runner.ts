@@ -71,6 +71,7 @@ function log(fields: Record<string, unknown>): void {
 type StreamRow = {
   id: number;
   source_url: string | null;
+  source_audio_url: string | null;
   source_mode: string | null;
   secure_stream_url: string | null;
   stream_key: string | null;
@@ -83,8 +84,8 @@ async function findStream(
   id: string
 ): Promise<StreamRow | null> {
   const rows = (await sql`
-    SELECT id, source_url, source_mode, secure_stream_url, stream_key,
-           pump_started_at
+    SELECT id, source_url, source_audio_url, source_mode, secure_stream_url,
+           stream_key, pump_started_at
     FROM live_streams
     WHERE workspace_id = ${workspaceId}
       AND (facebook_video_id = ${id} OR id::text = ${id})
@@ -411,6 +412,9 @@ export function createRunnerServer(deps: RunnerDeps) {
       outcome = await manager.start({
         id: stream.id,
         source: stream.source_url,
+        // Audio-only manifest paired with a video-only live source — the
+        // direct pump opens it as a second ffmpeg input (null otherwise).
+        audioSource: stream.source_audio_url,
         // 'staged' rows (DASH-only sources, no playable URL) are piped through
         // yt-dlp feeders; everything else takes the ffprobe path.
         mode: parseSourceMode(stream.source_mode) ?? 'direct',
