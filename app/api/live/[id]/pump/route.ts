@@ -52,14 +52,30 @@ async function startPump(workspaceId: string, stream: PumpRow) {
 
   // Media runner mode: the sandboxed pipeline lives in the worker. It owns
   // the stream-key decryption, the ingest allowlist, the duplicate guard and
-  // every pump_status write — this route keeps only the auth/tenant checks
-  // (already done by the caller) and relays the start.
+  // every pump_status write after this point — this route keeps only the
+  // auth/tenant checks (already done by the caller) and relays the start.
   if (runnerMode()) {
+    // Wake intent, written before the relay: if the runner host is down, its
+    // autostart watcher (scripts/watch-runner.mjs) sees this write and boots
+    // the runner, so a retry moments later succeeds. It is also the honest
+    // chip while the start round-trip is in flight. On an unreachable worker
+    // the intent is retired into the failure the user actually saw — the
+    // watcher still wakes, because updated_at moved either way.
+    await sql`
+      UPDATE live_streams
+      SET pump_status = 'starting', updated_at = now()
+      WHERE id = ${stream.id} AND workspace_id = ${workspaceId}
+    `;
     const outcome = await runnerRequest('/pump/start', {
       workspaceId,
       streamId: String(stream.id),
     });
     if (outcome.kind === 'unreachable') {
+      await sql`
+        UPDATE live_streams
+        SET pump_status = 'failed', pump_error = ${RUNNER_UNREACHABLE_ERROR}, updated_at = now()
+        WHERE id = ${stream.id} AND workspace_id = ${workspaceId}
+      `;
       return NextResponse.json(
         { error: RUNNER_UNREACHABLE_ERROR },
         { status: 502 }

@@ -8,6 +8,7 @@ import { assembleRtmpsUrl } from '@/lib/live/pump';
 
 export type PumpStatusValue =
   | 'idle'
+  | 'starting'
   | 'running'
   | 'stopped'
   | 'failed'
@@ -78,7 +79,9 @@ export type PumpProcessState = {
  *   restart) → `interrupted`
  * - DB `running` + process recorded as exited → the manager's terminal state
  *   (`stopped` when it exited without an error, `failed` with one)
- * - anything else passes through unchanged
+ * - anything else passes through unchanged (`starting` is the intent the
+ *   runner-mode pump route records while its start relay is in flight, and
+ *   the signal the runner host's autostart watcher boots on)
  *
  * Known caveat inherited from the manager's status API: during a retry
  * backoff window the process reports `running: false`, so a DB row marked
@@ -89,7 +92,7 @@ export function mapPumpStatus(
   process: PumpProcessState | undefined
 ): PumpStatusValue {
   if (row.pumpStatus !== 'running') {
-    // idle / stopped / failed / anything else passes through.
+    // idle / starting / stopped / failed / anything else passes through.
     return row.pumpStatus as PumpStatusValue;
   }
   if (!process) return 'interrupted';

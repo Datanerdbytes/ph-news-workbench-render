@@ -157,7 +157,13 @@ describe('pump route in runner mode', () => {
       workspaceId: 'workspace-1',
       streamId: '21',
     });
-    // Nothing spawned or written locally — the worker owns the lifecycle.
+    // The wake intent is written before the relay; the worker owns every
+    // later lifecycle write and nothing is spawned locally.
+    expect(
+      sqlMock.mock.calls.some((call) =>
+        queryText(call).includes("SET pump_status = 'starting'")
+      )
+    ).toBe(true);
     expect(managerMock.start).not.toHaveBeenCalled();
     expect(managerMock.status).not.toHaveBeenCalled();
   });
@@ -174,6 +180,15 @@ describe('pump route in runner mode', () => {
     const payload = await response.json();
     expect(payload.error).toMatch(/media runner is unreachable/);
     expect(managerMock.start).not.toHaveBeenCalled();
+    // The intent is retired into the failure the user saw, with the same
+    // message — the watcher still wakes because updated_at moved either way.
+    expect(
+      sqlMock.mock.calls.some(
+        (call) =>
+          queryText(call).includes("SET pump_status = 'failed'") &&
+          queryText(call).includes('pump_error')
+      )
+    ).toBe(true);
   });
 
   it('start 404s an unknown stream before proxying', async () => {
