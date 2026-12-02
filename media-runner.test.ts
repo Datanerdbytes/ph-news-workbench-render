@@ -73,6 +73,7 @@ const RESOLVED: ResolvedVideo = {
   title: 'DZMM TeleRadyo',
   isLive: true,
   playableUrl: 'https://manifest.example/live.m3u8',
+  audioUrl: null,
   mode: 'direct',
   extractor: 'generic',
 };

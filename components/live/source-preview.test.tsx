@@ -75,6 +75,7 @@ function renderPreview(props: Partial<Parameters<typeof SourcePreview>[0]> = {})
   return render(
     <SourcePreview
       playableUrl={MANIFEST_URL}
+      audioUrl={null}
       mode="direct"
       title="Midday briefing"
       isLive={false}

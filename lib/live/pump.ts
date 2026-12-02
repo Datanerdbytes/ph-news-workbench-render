@@ -50,6 +50,15 @@ export function decideTranscode(probe: VideoStreams): boolean {
 export type PumpArgsOptions = {
   source: string;
   needsTranscode: boolean;
+  /**
+   * Optional audio-only manifest for video-only live sources (e.g. YouTube
+   * lives, where every muxed-by-height HLS itag is acodec=none). When set,
+   * ffmpeg opens it as a second input and maps `0:v` + `1:a`; audio is
+   * always transcoded to AAC because the second input's codec is never
+   * probed and FLV cannot carry opus. Facebook ingest drops audio-less
+   * connections, so a video-only source without this input cannot go live.
+   */
+  audioSource?: string | null;
 };
 
 /**
@@ -67,22 +76,49 @@ export type PumpArgsOptions = {
 export function buildPumpArgs({
   source,
   needsTranscode,
+  audioSource,
 }: PumpArgsOptions): string[] {
   const args: string[] = [];
-  if (source.includes('m3u8')) {
-    // Live manifests are the only sources worth reconnecting: when a VOD
-    // drops, the retry loop restarts the whole broadcast instead.
-    args.push(
-      '-reconnect',
-      '1',
-      '-reconnect_streamed',
-      '1',
-      '-reconnect_on_network_error',
-      '1'
-    );
-  }
-  args.push('-re', '-i', source);
-  if (needsTranscode) {
+  // Input options must precede their own `-i`: reconnect flags and `-re` are
+  // per-input, so each input gets its own block.
+  const pushInput = (input: string) => {
+    if (input.includes('m3u8')) {
+      // Live manifests are the only sources worth reconnecting: when a VOD
+      // drops, the retry loop restarts the whole broadcast instead.
+      args.push(
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_on_network_error',
+        '1'
+      );
+    }
+    args.push('-re', '-i', input);
+  };
+  pushInput(source);
+  if (audioSource) {
+    pushInput(audioSource);
+    // Explicit mapping: ffmpeg's default stream selection would also pick
+    // the best video (input 0) and best audio (input 1), but the maps make
+    // the video-only + audio-only pairing robust against source changes.
+    args.push('-map', '0:v', '-map', '1:a');
+    if (needsTranscode) {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '23',
+        '-pix_fmt',
+        'yuv420p'
+      );
+    } else {
+      args.push('-c:v', 'copy');
+    }
+    args.push('-c:a', 'aac', '-b:a', '128k');
+  } else if (needsTranscode) {
     args.push(
       '-c:v',
       'libx264',
@@ -435,6 +471,11 @@ export type PumpStartRequest = {
    * 'direct'.
    */
   mode?: 'direct' | 'staged';
+  /**
+   * Optional audio-only manifest paired with a video-only live source
+   * (direct mode only — staged feeders select their own audio).
+   */
+  audioSource?: string | null;
 };
 
 export type PumpStartFailureReason =
@@ -467,6 +508,8 @@ type PumpParams = {
   dest: string;
   needsTranscode: boolean;
   mode: 'direct' | 'staged';
+  /** Audio-only manifest for video-only live sources (direct mode). */
+  audioSource: string | null;
 };
 
 type PumpProc = {
@@ -555,6 +598,7 @@ export class PumpManager {
     source,
     dest,
     mode = 'direct',
+    audioSource,
   }: PumpStartRequest): Promise<PumpStartResult> {
     const key = String(id);
     if (!localRuntimeEnabled()) {
@@ -597,6 +641,9 @@ export class PumpManager {
         dest,
         needsTranscode: true,
         mode: mode === 'staged' ? 'staged' : 'direct',
+        // Staged feeders select their own audio; the pair only matters to
+        // the direct ffmpeg path.
+        audioSource: mode === 'staged' ? null : audioSource ?? null,
       },
       child: null,
       feeders: [],
@@ -827,6 +874,7 @@ export class PumpManager {
         buildPumpArgs({
           source: proc.params.source,
           needsTranscode: proc.params.needsTranscode,
+          audioSource: proc.params.audioSource,
         }),
         { stdio: ['ignore', flvWriteEnd.fd, 'pipe'] }
       );
