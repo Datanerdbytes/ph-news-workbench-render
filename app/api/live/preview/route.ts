@@ -4,6 +4,7 @@ import {
   assertPublicSourceUrl,
   NetworkPolicyError,
 } from '@/lib/live/public-network';
+import { recordRunnerWake } from '@/lib/live/runner-wake';
 import {
   runnerMode,
   runnerStreamRequest,
@@ -46,6 +47,11 @@ export async function GET(request: Request): Promise<Response> {
     // HERE, on the relayed bytes, so exactly one place decides what may be
     // served to a browser.
     if (runnerMode()) {
+      // Wake the runner host before the first relayed request — a preview
+      // from the create form happens before any stream row exists, so this
+      // event (not live_streams) is what its watcher boots on. Throttled
+      // upstream: a playing preview keeps refreshing it once a minute.
+      await recordRunnerWake('preview');
       const viaRunner = await previewViaRunner(target, request.signal);
       if (viaRunner) {
         return await classifyAndStream(viaRunner.upstream, viaRunner.finalUrl);

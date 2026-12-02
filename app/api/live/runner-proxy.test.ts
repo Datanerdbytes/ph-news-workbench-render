@@ -282,6 +282,13 @@ describe('resolve route in runner mode', () => {
     expect(runnerRequestMock).toHaveBeenCalledWith('/resolve', {
       url: 'https://facebook.com/video',
     });
+    // The resolve may run before any stream row exists — the wake event is
+    // what boots the runner host for it.
+    expect(
+      sqlMock.mock.calls.some((call) =>
+        queryText(call).includes('live_wake_events')
+      )
+    ).toBe(true);
   });
 
   it('passes the worker error contract through with its status', async () => {

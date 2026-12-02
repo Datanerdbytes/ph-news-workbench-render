@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ResolveError, resolveVideoUrl } from '@/lib/live/resolve';
+import { recordRunnerWake } from '@/lib/live/runner-wake';
 import { readText } from '@/lib/publishing/request';
 import {
   NetworkPolicyError,
@@ -33,6 +34,9 @@ export async function POST(request: Request) {
   // worker reproduces this route's JSON contract ({error, code} on failure)
   // exactly, so the pass-through keeps the client untouched.
   if (runnerMode()) {
+    // Wake the runner host for this resolve — it may run before any stream
+    // row exists (source exploration from the create form).
+    await recordRunnerWake('resolve');
     const outcome = await runnerRequest('/resolve', { url });
     if (outcome.kind === 'unreachable') {
       return NextResponse.json(
