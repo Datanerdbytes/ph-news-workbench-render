@@ -5,11 +5,13 @@ const {
   fetchPublicSourceMock,
   runnerModeMock,
   runnerStreamRequestMock,
+  sqlMock,
 } = vi.hoisted(() => ({
   requireWorkspaceMock: vi.fn(),
   fetchPublicSourceMock: vi.fn(),
   runnerModeMock: vi.fn(),
   runnerStreamRequestMock: vi.fn(),
+  sqlMock: vi.fn(),
 }));
 
 vi.mock('@/lib/session', () => ({
@@ -32,6 +34,8 @@ vi.mock('@/lib/live/runner-config', () => ({
   runnerStreamRequest: runnerStreamRequestMock,
   RUNNER_UNREACHABLE_ERROR: 'The media runner is unreachable right now.',
 }));
+// recordRunnerWake is best-effort against this mock — no network in tests.
+vi.mock('@/lib/db', () => ({ sql: sqlMock }));
 // The REAL public-network policy runs here (DNS mocked) — redirect hops
 // and initial URLs get the production validation, including port and
 // private-address rules.
@@ -266,6 +270,24 @@ describe('GET /api/live/preview in runner mode', () => {
 
   beforeEach(() => {
     runnerModeMock.mockReturnValue(true);
+    sqlMock.mockReset();
+    sqlMock.mockResolvedValue([]);
+  });
+
+  it('records a wake event before relaying, so the runner host boots on previews', async () => {
+    runnerStreamRequestMock.mockResolvedValueOnce(
+      runnerResponse('#EXTM3U\nhttps://final.example/seg0.ts\n', {
+        'content-type': 'application/vnd.apple.mpegurl',
+      })
+    );
+
+    const res = await GET(previewRequest(MANIFEST_URL));
+
+    expect(res.status).toBe(200);
+    expect(sqlMock.mock.calls.length).toBeGreaterThan(0);
+    const [wakeStrings, ...wakeValues] = sqlMock.mock.calls[0];
+    expect(wakeStrings.join('')).toContain('live_wake_events');
+    expect(wakeValues).toContain('preview');
   });
 
   it('relays the playlist through the runner and rewrites URIs against the final URL', async () => {

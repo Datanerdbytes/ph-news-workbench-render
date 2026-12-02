@@ -36,6 +36,10 @@ const GRACE_MS = Number(process.env.RUNNER_WATCH_GRACE_MS ?? 5 * 60_000);
 const LOOKBACK_MS = Number(process.env.RUNNER_WATCH_LOOKBACK_MS ?? 15 * 60_000);
 // How far ahead of a planned_start_time the runner wakes up.
 const LEAD_MS = Number(process.env.RUNNER_WATCH_LEAD_MS ?? 10 * 60_000);
+// How recent a live_wake_events row (recordRunnerWake from the web app)
+// counts as "the runner is being dialed right now". Must exceed the 60s
+// insert throttle so an ongoing preview keeps the runner up continuously.
+const WAKE_EVENT_WINDOW_MS = Number(process.env.RUNNER_WATCH_EVENT_MS ?? 2 * 60_000);
 const RUNNER_PORT = Number(process.env.RUNNER_PORT ?? 8080);
 const START_SCRIPT = `${REPO_ROOT}scripts/start-runner.sh`;
 // A broadcast gone quiet can leave at most this many interesting rows; a
@@ -134,6 +138,7 @@ async function main() {
   while (true) {
     if (!busy) {
       let rows = null;
+      let recentWakeEvent = false;
       try {
         rows = await sql`
           SELECT status, pump_status, planned_start_time, updated_at
@@ -154,8 +159,30 @@ async function main() {
       }
 
       if (rows !== null) {
+        // The web app records a throttled wake event before proxying work
+        // that touches no live_streams row — previewing a source URL from
+        // the create form, or a resolve, happens before any stream exists.
+        // Kept independent of the live_streams poll: a missing table (deploy
+        // stagger) must not disable stream detection. Old rows are pruned
+        // here; the watcher is the only writer's janitor.
+        try {
+          const windowSeconds = Math.round(WAKE_EVENT_WINDOW_MS / 1000);
+          const event = await sql`
+            SELECT EXISTS (
+              SELECT 1 FROM live_wake_events
+              WHERE created_at > now() - (${windowSeconds} * interval '1 second')
+            ) AS recent
+          `;
+          recentWakeEvent = event[0]?.recent === true;
+          await sql`
+            DELETE FROM live_wake_events
+            WHERE created_at < now() - interval '1 hour'
+          `;
+        } catch {
+          // No wake-event table yet — stream-based detection still applies.
+        }
         const now = Date.now();
-        const wake = decideRunnerWake(rows, now);
+        const wake = recentWakeEvent || decideRunnerWake(rows, now);
         const healthy = await runnerHealthy();
         const stateKey = `${wake ? 'wake' : 'quiet'}/${healthy ? 'up' : 'down'}`;
         if (stateKey !== lastStateKey) {
