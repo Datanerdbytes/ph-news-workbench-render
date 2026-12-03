@@ -225,3 +225,35 @@ export async function liveStreamsColumns(): Promise<string[]> {
   `) as unknown as { column_name: string }[];
   return rows.map((row) => row.column_name);
 }
+
+const DOWNLOAD_JOB_MARKER = "e2e-download-";
+
+/**
+ * Seed a finished cloud download job the "Use as reel" handoff can target.
+ * `blobUrl` is the URL /api/downloads/[id]/file redirects to — point it at a
+ * fixture served by the app itself (or a missing path for the gone-blob case).
+ * Returns the job id.
+ */
+export async function seedDownloadJob(
+  fileName: string,
+  blobUrl: string
+): Promise<string> {
+  const sql = db();
+  const owner = await ownerContext();
+  const id = `${DOWNLOAD_JOB_MARKER}${randomUUID()}`;
+  await sql`
+    INSERT INTO download_jobs
+      (id, workspace_id, user_id, platform, url, quality, status, progress,
+       status_message, file_name, blob_url, attempts)
+    VALUES
+      (${id}, ${owner.workspace_id}, ${owner.user_id}, 'youtube',
+       'https://youtu.be/e2e', 'best', 'done', 100,
+       'Seeded by the regression suite.', ${fileName}, ${blobUrl}, 1)
+  `;
+  return id;
+}
+
+/** Remove exactly what seedDownloadJob wrote. */
+export async function clearSeededDownloadJobs(): Promise<void> {
+  await db()`DELETE FROM download_jobs WHERE id LIKE ${`${DOWNLOAD_JOB_MARKER}%`}`;
+}
