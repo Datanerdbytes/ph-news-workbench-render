@@ -2251,7 +2251,9 @@ function ComposeWorkspace() {
                             // armed delete can never carry over to another draft.
                             key={selected.id}
                             onConfirm={() => {
-                              if (selected) void deleteDraftFor(selected);
+                              // Return the promise so the button stays pending
+                              // (spinner + disabled) until the delete settles.
+                              if (selected) return deleteDraftFor(selected);
                             }}
                             idleLabel="Delete draft"
                             armedLabel="Click again to delete this draft"
