@@ -27,7 +27,16 @@ export async function fetchDownloadedVideo(jobId: string): Promise<DownloadedVid
 
   const res = await fetch(`/api/downloads/${jobId}/file`, { cache: "no-store" });
   if (!res.ok) {
-    throw new Error("The downloaded video file is not ready yet.");
+    // The file route streams disk jobs itself (410 when the local file was
+    // deleted) and redirects cloud jobs to the Blob CDN (404 when the stored
+    // blob is gone). Both mean the stored video is unrecoverable from where
+    // it lives and only a re-download helps; any other failure means the job
+    // is still on its way.
+    throw new Error(
+      res.status === 404 || res.status === 410
+        ? "The stored video is no longer available. Re-download it from the Downloads page."
+        : "The downloaded video file is not ready yet.",
+    );
   }
   const blob = await res.blob();
   const fileName = metaData?.job?.fileName?.trim() || `${jobId}.mp4`;
