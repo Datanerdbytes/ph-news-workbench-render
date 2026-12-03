@@ -43,6 +43,12 @@ describe("parseFfmpegOutTimeSeconds", () => {
     ).toBe(1);
   });
 
+  it("uses the newest tick when one flush carries several", () => {
+    expect(
+      parseFfmpegOutTimeSeconds("out_time=00:00:01\nout_time=00:00:02\nout_time=00:00:03\n")
+    ).toBe(3);
+  });
+
   it("ignores lines without out_time", () => {
     expect(parseFfmpegOutTimeSeconds("progress=continue\n")).toBeNull();
     expect(parseFfmpegOutTimeSeconds("")).toBeNull();

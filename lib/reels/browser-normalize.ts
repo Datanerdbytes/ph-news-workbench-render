@@ -1,5 +1,5 @@
 import { loadFfmpegLibs } from "./ffmpeg-loader";
-import { NORMALIZE_JOB_HEADER } from "./normalize-progress";
+import { NORMALIZE_JOB_HEADER, type NormalizePhase } from "./normalize-progress";
 
 const CORE_BASE = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
 
@@ -265,12 +265,15 @@ export async function finalizeBakedVideo(
  * ffmpeg.wasm transcode.
  */
 export type NormalizeProgress = {
-  phase: 'uploading' | 'probing' | 'transcoding';
+  phase: NormalizePhase | 'uploading';
   /** 0–1, or null while the phase has no measurable progress. */
   pct: number | null;
 };
 
 const PROGRESS_POLL_MS = 400;
+// Bound a hung server so the bar (and poller) can't run forever; generous
+// enough for a 1 GB upload on a slow link plus the 180 s transcode budget.
+const NORMALIZE_TIMEOUT_MS = 15 * 60_000;
 
 function newNormalizeJobId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -325,6 +328,7 @@ function postVideoWithProgress(
     };
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/reels/prepare');
+    xhr.timeout = NORMALIZE_TIMEOUT_MS;
     xhr.setRequestHeader(NORMALIZE_JOB_HEADER, jobId);
     xhr.responseType = 'blob';
     xhr.upload.onprogress = (event) => {
@@ -348,6 +352,7 @@ function postVideoWithProgress(
     };
     xhr.onerror = fail;
     xhr.onabort = fail;
+    xhr.ontimeout = fail;
     xhr.send(form);
   });
 }

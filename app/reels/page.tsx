@@ -39,6 +39,7 @@ import {
   finalizeBakedVideo,
   normalizeVideo,
   stripAudioInBrowser,
+  type NormalizeProgress,
 } from '@/lib/reels/browser-normalize';
 import { parseVideoParam } from '@/lib/reels/import-download';
 import { openDownloadedVideoForReel } from '@/lib/reels/download-handoff';
@@ -177,7 +178,7 @@ export default function ReelsPage() {
   } | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
   const [normalizePhase, setNormalizePhase] = useState<
-    'uploading' | 'probing' | 'transcoding' | null
+    NormalizeProgress['phase'] | null
   >(null);
 
   const commitPhotos = useCallback((next: ReelPhoto[]) => {

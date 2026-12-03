@@ -134,14 +134,20 @@ export function buildReelTranscodeArgs(
 /**
  * Parse ffmpeg's `-progress` output (`out_time=HH:MM:SS.microseconds`), which
  * is stable across ffmpeg versions — unlike out_time_ms, whose unit changed
- * between major releases.
+ * between major releases. When a flush carries several ticks, the last one is
+ * the current progress.
  */
 export function parseFfmpegOutTimeSeconds(line: string): number | null {
-  const match = /(?:^|\n)out_time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(line);
-  if (!match) return null;
-  const seconds =
-    Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  const matches = line.matchAll(
+    /(?:^|\n)out_time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/g
+  );
+  let last: number | null = null;
+  for (const match of matches) {
+    const seconds =
+      Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+    if (Number.isFinite(seconds) && seconds >= 0) last = seconds;
+  }
+  return last;
 }
 
 export async function transcodeToReelFootage(
