@@ -9,12 +9,14 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Loader2,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppFrame } from '@/components/app-frame';
 import { StatusPill } from '@/components/status-pill';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { ConfirmIconButton } from '@/components/ui/confirm-button';
 import { formatDateTime, wordCount } from '@/lib/format';
 
 type Draft = {
@@ -57,8 +59,6 @@ export default function DraftPage({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -90,7 +90,6 @@ export default function DraftPage({
 
   async function remove() {
     if (!draft) return;
-    setDeleting(true);
     try {
       const res = await fetch(`/api/drafts/${draft.id}`, { method: 'DELETE' });
       const data = await res.json().catch(() => null);
@@ -100,7 +99,6 @@ export default function DraftPage({
       toast.success('Draft deleted');
       router.push('/status');
     } catch (e) {
-      setDeleting(false);
       toast.error('Could not delete the draft', {
         description: e instanceof Error ? e.message : 'Please try again.',
       });
@@ -183,36 +181,15 @@ export default function DraftPage({
                   )}
                   {copied ? 'Copied' : 'Copy text'}
                 </Button>
-                {confirmDelete ? (
-                  <>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={remove}
-                      disabled={deleting}
-                    >
-                      <Trash2 className="size-3.5" aria-hidden />
-                      {deleting ? 'Deleting…' : 'Confirm delete'}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setConfirmDelete(false)}
-                      disabled={deleting}
-                    >
-                      Cancel
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    <Trash2 className="size-3.5" aria-hidden />
-                    Delete draft
-                  </Button>
-                )}
+                <ConfirmIconButton
+                  onConfirm={remove}
+                  idleLabel="Delete draft"
+                  armedLabel="Click again to delete this draft"
+                  title="Delete draft"
+                  busyIcon={<Loader2 className="size-3.5 animate-spin" aria-hidden />}
+                  className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                  icon={<Trash2 className="size-3.5" aria-hidden />}
+                />
               </div>
             </div>
 

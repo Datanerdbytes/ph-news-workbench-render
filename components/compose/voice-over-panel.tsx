@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { ConfirmIconButton } from "@/components/ui/confirm-button";
 import {
   providerSupportsLanguage,
   providerSupportsSpeed,
@@ -199,17 +200,16 @@ export function VoiceOverPanel({
           </p>
         </div>
         {audio && enabled ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onRemove}
+          <ConfirmIconButton
+            onConfirm={onRemove}
+            idleLabel="Remove voice-over"
+            armedLabel="Click again to remove this voice-over"
+            title="Remove voice-over"
+            busyIcon={<Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             disabled={disabled || generating}
-            aria-label="Remove voice-over"
-            className="h-11 w-11 shrink-0 text-muted-foreground"
-          >
-            <Trash2 className="h-4 w-4" aria-hidden="true" />
-          </Button>
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40"
+            icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+          />
         ) : null}
       </div>
 

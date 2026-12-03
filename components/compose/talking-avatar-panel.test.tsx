@@ -219,7 +219,11 @@ describe("TalkingAvatarPanel", () => {
     expect(screen.getByText("12.4 sec")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("Avatar video ready.");
     fireEvent.click(screen.getByRole("button", { name: "Regenerate avatar" }));
+    // Remove is a two-step confirm: arm, then confirm.
     fireEvent.click(screen.getByRole("button", { name: "Remove avatar video" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Click again to remove this avatar video" }),
+    );
     expect(panelProps.onGenerate).toHaveBeenCalledTimes(1);
     expect(panelProps.onRemove).toHaveBeenCalledTimes(1);
   });

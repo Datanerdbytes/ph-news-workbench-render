@@ -21,6 +21,7 @@ import { GATE_HINTS } from '@/components/publishing/gate-hints';
 import { InstagramPreview } from '@/components/instagram-preview';
 import { useInstagramConnection } from '@/components/instagram-connection';
 import { Button } from '@/components/ui/button';
+import { ConfirmIconButton } from '@/components/ui/confirm-button';
 
 const CAPTION_MAX = 2200;
 
@@ -229,17 +230,18 @@ export default function InstagramPage() {
                   }}
                 />
                 {imageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
+                  <ConfirmIconButton
+                    onConfirm={() => {
                       deleteStagedBlob(imageUrl);
                       setImageUrl(null);
                     }}
-                    className="rounded px-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:text-foreground"
-                    aria-label="Remove selected image"
-                  >
-                    <Trash2 className="size-3.5" aria-hidden />
-                  </button>
+                    idleLabel="Remove selected image"
+                    armedLabel="Click again to remove this image"
+                    title="Remove selected image"
+                    busyIcon={<Loader2 className="size-3.5 animate-spin" aria-hidden />}
+                    className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                    icon={<Trash2 className="size-3.5" aria-hidden />}
+                  />
                 )}
               </div>
             </div>

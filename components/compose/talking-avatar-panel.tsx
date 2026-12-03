@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmIconButton } from "@/components/ui/confirm-button";
 import {
   AVATARS,
   supportsAvatarTransparency,
@@ -121,17 +122,16 @@ export function TalkingAvatarPanel({
           </p>
         </div>
         {terminal && reusable && !busy ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onRemove}
+          <ConfirmIconButton
+            onConfirm={onRemove}
+            idleLabel="Remove avatar video"
+            armedLabel="Click again to remove this avatar video"
+            title="Remove avatar video"
+            busyIcon={<Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             disabled={disabled}
-            aria-label="Remove avatar video"
-            className="h-11 w-11 shrink-0 text-muted-foreground"
-          >
-            <Trash2 className="h-4 w-4" aria-hidden="true" />
-          </Button>
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40"
+            icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+          />
         ) : null}
       </div>
 
