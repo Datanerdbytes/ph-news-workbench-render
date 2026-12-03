@@ -1,9 +1,29 @@
 name: Trusted E2E
-run-name: E2E PR ${{ github.event.number }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.base.sha }}
+run-name: E2E PR ${{ github.event.number || inputs.pr }} ${{ github.event.pull_request.head.sha || inputs.head_sha }} ${{ github.event.pull_request.base.sha || inputs.base_sha }}
 
 on:
   pull_request_target:
     branches: [main]
+  # A `startup_failure` run cannot be retried — GitHub rejects both the UI
+  # button and the rerun API, and a check suite that produced no jobs cannot
+  # be re-requested. When that happens, dispatch this workflow manually with
+  # the pull request context to produce a fresh, verifiable run for the same
+  # head commit:
+  #   gh workflow run trusted-e2e.yml -f pr=<number> -f head_sha=<sha> -f base_sha=<sha>
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      head_sha:
+        description: Pull request head commit SHA
+        required: true
+        type: string
+      base_sha:
+        description: Base (merge target) commit SHA
+        required: true
+        type: string
 
 permissions: {}
 
@@ -20,7 +40,9 @@ env:
 jobs:
   image:
     name: Find the PR merge image
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # A fork pull request has no merge image to test; a manual dispatch from
+    # this repository is always trusted.
+    if: (github.event.pull_request.head.repo.full_name || github.repository) == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -39,9 +61,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.number || inputs.pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
         run: |
           image="ghcr.io/${REPO,,}/app"
           for attempt in $(seq 1 185); do

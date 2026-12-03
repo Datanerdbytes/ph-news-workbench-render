@@ -28,6 +28,22 @@ on:
     # waiting on the approval gate.
     types: [opened, synchronize, reopened]
     branches: [main]
+  # Same reason as `trusted-e2e.yml`: a `startup_failure` run cannot be
+  # retried, so a supersede that died at startup leaves obsolete Trusted E2E
+  # runs holding the database lock. Dispatch it manually with the pull request
+  # number (and, when cancelling on behalf of a specific push, that push's
+  # head SHA):
+  #   gh workflow run trusted-e2e-supersede.yml -f pr=<number> [-f head_sha=<sha>]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      head_sha:
+        description: Pull request head commit SHA (defaults to the live head)
+        required: false
+        type: string
 
 permissions:
   # Cancelling a workflow run needs write access to Actions; rechecking the
@@ -45,8 +61,9 @@ concurrency:
 jobs:
   supersede:
     # A fork pull request has no trusted run: `trusted-e2e.yml` skips it, so
-    # there is nothing to cancel.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # there is nothing to cancel. A manual dispatch from this repository is
+    # always trusted.
+    if: (github.event.pull_request.head.repo.full_name || github.repository) == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,8 +71,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.number || inputs.pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
         run: |
           # `pull_request_target` runs carry an empty `pull_requests` array, so
           # the run title is the only thing that says which pull request a run
@@ -74,6 +91,12 @@ jobs:
           if [[ -z "$current_head" ]]; then
             echo "::warning::could not read the current PR head — leaving runs alone"
             exit 0
+          fi
+          # A manual dispatch may omit the head SHA. Defaulting it to the live
+          # head makes the staleness check below pass and protects the run for
+          # the current head from cancellation.
+          if [[ -z "$HEAD_SHA" ]]; then
+            HEAD_SHA="$current_head"
           fi
           if [[ "$current_head" != "$HEAD_SHA" ]]; then
             echo "PR head moved to $current_head; the newer supersede run owns this push"
