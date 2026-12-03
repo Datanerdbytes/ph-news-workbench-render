@@ -97,7 +97,21 @@ describe("fetchDownloadedVideo", () => {
     );
 
     await expect(fetchDownloadedVideo("job-5")).rejects.toThrow(
-      "no longer in the cloud library"
+      "no longer available"
+    );
+  });
+
+  it("says the stored video is gone when a disk file was deleted (410)", async () => {
+    // Disk jobs stream through the route itself, which answers 410 when the
+    // saved file left the disk — the same gone-forever outcome as a wiped
+    // cloud blob, so it gets the same message.
+    stubFetch(
+      { status: 200, body: { job: { fileName: "clip.mp4", platform: "Facebook" } } },
+      { status: 410, body: new Blob([]) }
+    );
+
+    await expect(fetchDownloadedVideo("job-6")).rejects.toThrow(
+      "no longer available"
     );
   });
 });

@@ -1297,6 +1297,14 @@ describe("ReelsPage composer", () => {
 });
 
 describe("ReelsPage download handoff", () => {
+  // These overrides must not leak into a later describe block: vi.clearAllMocks
+  // in the global beforeEach clears call history but keeps implementations.
+  afterEach(() => {
+    parseVideoParamMock.mockReturnValue(null);
+    mediaFileErrorMock.mockReturnValue(null);
+    fetchDownloadedVideoMock.mockReset();
+  });
+
   // The Downloads page hands a job over as /reels?video=<jobId>; a plain anchor
   // makes this a fresh page load, so jsdom just needs the query string set.
   function handOffJob(id = "job-1", file = new File(["bytes"], "clip.mp4", { type: "video/mp4" })) {

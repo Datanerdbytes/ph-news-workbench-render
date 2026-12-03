@@ -58,7 +58,7 @@ test.describe("Downloads → Reels handoff", () => {
 
     await expect(page).toHaveURL(/\/reels\?video=e2e-download-/);
     await expect(
-      page.getByText("no longer in the cloud library", { exact: false })
+      page.getByText("no longer available", { exact: false })
     ).toBeVisible({ timeout: 15_000 });
     await expect(
       page.getByRole("button", { name: /Publish reel/ })

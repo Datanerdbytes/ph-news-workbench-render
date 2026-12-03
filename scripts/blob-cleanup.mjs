@@ -65,14 +65,14 @@ if (blobs.length === 0) {
 
 // A bare --delete run must not wipe the download library the DB still points
 // at; only an explicit --prefix downloads/ run may touch that folder.
-const protectedBlobs = prefix ? [] : blobs.filter((b) => b.pathname.startsWith(PROTECTED_PREFIX));
-const targets = blobs.filter((b) => !protectedBlobs.includes(b));
+const targets = prefix
+  ? blobs
+  : blobs.filter((b) => !b.pathname.startsWith(PROTECTED_PREFIX));
+const skippedCount = blobs.length - targets.length;
 
-if (protectedBlobs.length > 0) {
+if (skippedCount > 0) {
   console.log(
-    `Skipping ${protectedBlobs.length} blob(s), ${formatBytes(
-      protectedBlobs.reduce((sum, blob) => sum + blob.size, 0)
-    )} total, under "${PROTECTED_PREFIX}" — download jobs still reference them. ` +
+    `Skipping ${skippedCount} blob(s) under "${PROTECTED_PREFIX}" — download jobs still reference them. ` +
       `Pass --prefix ${PROTECTED_PREFIX} to review or delete them explicitly.`
   );
 }
