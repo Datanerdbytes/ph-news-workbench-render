@@ -924,11 +924,36 @@ export default function ReelsPage() {
               icon={<Video className="size-3.5" />}
             />
             {normalizing && (
-              <p className="text-[10.5px] text-muted-foreground">
-                {normalizePct != null
-                  ? `Converting to H.264 in your browser… ${Math.round(normalizePct * 100)}%`
-                  : 'Normalizing the video to H.264 1080×1920… (a few seconds)'}
-              </p>
+              <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                  <span className="text-muted-foreground">
+                    {normalizePct != null
+                      ? 'Converting to H.264 in your browser…'
+                      : 'Preparing video…'}
+                  </span>
+                  {normalizePct != null && (
+                    <span className="tabular-nums text-foreground">
+                      {Math.round(normalizePct * 100)}%
+                    </span>
+                  )}
+                </div>
+                <div
+                  role="progressbar"
+                  aria-valuenow={normalizePct != null ? Math.round(normalizePct * 100) : 0}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Video normalization progress"
+                  className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                >
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: normalizePct != null ? `${normalizePct * 100}%` : '0%' }}
+                  />
+                </div>
+                <p className="text-[10.5px] text-muted-foreground">
+                  Normalizing to H.264 1080×1920 for consistent playback across all browsers and clean uploads.
+                </p>
+              </div>
             )}
             {file ? (
               <div className="rounded-lg border border-border/80 bg-muted/20 p-3">
@@ -1079,7 +1104,9 @@ export default function ReelsPage() {
               : renderPct != null
                 ? `Rendering ${Math.round(renderPct * 100)}%…`
                 : normalizing
-                  ? 'Normalizing…'
+                  ? normalizePct != null
+                    ? `Normalizing ${Math.round(normalizePct * 100)}%…`
+                    : 'Normalizing…'
                   : busy
                     ? publishButtonLabel()
                     : scheduleOn
