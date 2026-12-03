@@ -412,7 +412,9 @@ export default function ReelsPage() {
   useEffect(() => {
     const jobId = parseVideoParam(window.location.search);
     if (!jobId) return;
+
     let cancelled = false;
+
     void (async () => {
       try {
         await openDownloadedVideoForReel(
@@ -433,9 +435,14 @@ export default function ReelsPage() {
         });
       }
     })();
+
     return () => {
       cancelled = true;
     };
+    // cancelRetry, handlePick and clearPhotos are all stable useCallbacks, so
+    // this runs once per mount. The deps must not read window.location.search
+    // inline: the array is evaluated during prerender too, where window does
+    // not exist, and the production build fails on /reels.
   }, [cancelRetry, handlePick, clearPhotos]);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   // Loaded footage length from the preview <video>; feeds the pre-generation
