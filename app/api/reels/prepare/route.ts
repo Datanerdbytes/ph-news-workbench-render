@@ -15,6 +15,12 @@ import {
 } from '@/lib/reels/limits';
 import { requireWorkspace, unauthorized } from '@/lib/session';
 import {
+  NORMALIZE_JOB_HEADER,
+  deleteNormalizeJob,
+  isValidNormalizeJobId,
+  setNormalizeJob,
+} from '@/lib/reels/normalize-progress';
+import {
   parseMultipartToDisk,
   uploadedFileType,
   MultipartTooLargeError,
@@ -76,11 +82,18 @@ export async function POST(request: Request) {
     );
   }
 
+  // Reader-supplied job id for progress polling (see
+  // app/api/reels/prepare/progress). Absent or malformed means no tracking.
+  const jobIdHeader = request.headers.get(NORMALIZE_JOB_HEADER);
+  const jobId =
+    jobIdHeader && isValidNormalizeJobId(jobIdHeader) ? jobIdHeader : null;
+
   // The reader for the response body, once it exists: a body that is never
   // consumed would otherwise hold the fd open past the workDir's removal.
   let outputStream: ReadStream | null = null;
   const cleanup = async () => {
     outputStream?.destroy();
+    if (jobId) deleteNormalizeJob(jobId);
     await rm(parsed.workDir, { recursive: true, force: true });
   };
 
@@ -114,6 +127,7 @@ export async function POST(request: Request) {
 
     const inputPath = video.path;
     const outputPath = path.join(parsed.workDir, 'output.mp4');
+    if (jobId) setNormalizeJob(jobId, { phase: 'probing', pct: null });
 
     let duration = await probeVideoDurationSeconds(inputPath);
     let transcoded = false;
@@ -121,6 +135,7 @@ export async function POST(request: Request) {
       // MediaRecorder WebM (browser-baked animation reels) carries no Duration
       // header, so ffprobe cannot read it up front. Transcode first — the
       // H.264 MP4 output is well-formed — and probe that instead.
+      if (jobId) setNormalizeJob(jobId, { phase: 'transcoding', pct: null });
       await transcodeToReelFootage(inputPath, outputPath);
       transcoded = true;
       duration = await probeVideoDurationSeconds(outputPath);
@@ -141,7 +156,13 @@ export async function POST(request: Request) {
     }
 
     if (!transcoded) {
-      await transcodeToReelFootage(inputPath, outputPath);
+      if (jobId) setNormalizeJob(jobId, { phase: 'transcoding', pct: null });
+      await transcodeToReelFootage(inputPath, outputPath, {
+        durationSeconds: duration,
+        onProgress: jobId
+          ? (pct) => setNormalizeJob(jobId, { phase: 'transcoding', pct })
+          : undefined,
+      });
     }
     const { size } = await stat(outputPath);
 

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildReelTranscodeArgs, localRuntimeEnabled } from "./media";
+import {
+  buildReelTranscodeArgs,
+  localRuntimeEnabled,
+  parseFfmpegOutTimeSeconds,
+} from "./media";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -27,6 +31,27 @@ describe("buildReelTranscodeArgs", () => {
       "aresample=async=1:first_pts=0"
     );
     expect(args[args.indexOf("-preset") + 1]).toBe("veryfast");
+  });
+});
+
+describe("parseFfmpegOutTimeSeconds", () => {
+  it("reads out_time from -progress output", () => {
+    expect(parseFfmpegOutTimeSeconds("out_time=00:00:05.250000\n")).toBe(5.25);
+    expect(parseFfmpegOutTimeSeconds("out_time=01:02:03\n")).toBe(3723);
+    expect(
+      parseFfmpegOutTimeSeconds("frame=12\nout_time=00:00:01.000000\nprogress=continue\n")
+    ).toBe(1);
+  });
+
+  it("uses the newest tick when one flush carries several", () => {
+    expect(
+      parseFfmpegOutTimeSeconds("out_time=00:00:01\nout_time=00:00:02\nout_time=00:00:03\n")
+    ).toBe(3);
+  });
+
+  it("ignores lines without out_time", () => {
+    expect(parseFfmpegOutTimeSeconds("progress=continue\n")).toBeNull();
+    expect(parseFfmpegOutTimeSeconds("")).toBeNull();
   });
 });
 
