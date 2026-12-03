@@ -61,6 +61,7 @@ import { resolveScheduledFor } from '@/lib/publishing/schedule';
 import { useScheduleRetry } from '@/components/publishing/schedule-retry-dialog';
 import { StatusPill } from '@/components/status-pill';
 import { Button } from '@/components/ui/button';
+import { ConfirmIconButton } from '@/components/ui/confirm-button';
 import { ErrorState } from '@/components/ui/error-state';
 import {
   formatCost,
@@ -369,7 +370,6 @@ function ComposeWorkspace() {
   const [loadError, setLoadError] = useState(false);
   const [draftLoadFailed, setDraftLoadFailed] = useState(false);
   const [drafting, setDrafting] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   // Bumped when the composer switches stories or drops the draft, so an
   // assistant reply for the old draft cannot refill the new one.
   const [composerRevision, setComposerRevision] = useState(0);
@@ -1178,7 +1178,6 @@ function ComposeWorkspace() {
     applyVideoFile(null);
     clearVoiceOver();
     clearAvatar(true);
-    setConfirmDelete(false);
     setScheduleOpen(false);
     setEditorLocked(false);
     setDraftLoadFailed(false);
@@ -1188,7 +1187,6 @@ function ComposeWorkspace() {
   async function generateDraft() {
     if (!selected || drafting || publishing || scheduling || deleting) return;
     setDrafting(true);
-    setConfirmDelete(false);
     try {
       const res = await fetch('/api/draft', {
         method: 'POST',
@@ -1459,7 +1457,6 @@ function ComposeWorkspace() {
         applyVideoFile(null);
         clearVoiceOver();
         clearAvatar(true);
-        setConfirmDelete(false);
       }
       await load();
       toast.success('Draft deleted', {
@@ -2249,41 +2246,28 @@ function ComposeWorkspace() {
                           Schedule
                         </Button>
                         {selected?.draft_id ? (
-                          confirmDelete ? (
-                            <>
-                              <Button
-                                variant="destructive"
-                                size="sm"
-                                onClick={() => selected && deleteDraftFor(selected)}
-                                disabled={
-                                  deleting || scheduling || publishing || drafting
-                                }
-                              >
-                                <Trash2 className="size-3.5" aria-hidden />
-                                {deleting ? 'Deleting…' : 'Confirm delete'}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                              onClick={() => setConfirmDelete(false)}
-                              disabled={
-                                deleting || scheduling || publishing || drafting
-                              }
-                              >
-                                Cancel
-                              </Button>
-                            </>
-                          ) : (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setConfirmDelete(true)}
-                              disabled={scheduling || publishing || drafting}
-                            >
-                              <Trash2 className="size-3.5" aria-hidden />
-                              Delete draft
-                            </Button>
-                          )
+                          <ConfirmIconButton
+                            // Remounts (and disarms) when the story changes, so an
+                            // armed delete can never carry over to another draft.
+                            key={selected.id}
+                            onConfirm={() => {
+                              // Return the promise so the button stays pending
+                              // (spinner + disabled) until the delete settles.
+                              if (selected) return deleteDraftFor(selected);
+                            }}
+                            idleLabel="Delete draft"
+                            armedLabel="Click again to delete this draft"
+                            title="Delete draft"
+                            busyIcon={
+                              <Loader2
+                                className="size-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            }
+                            disabled={scheduling || publishing || drafting}
+                            className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                            icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+                          />
                         ) : null}
                       </div>
                       {scheduleOpen && (

@@ -305,7 +305,11 @@ describe("VoiceOverPanel", () => {
     );
     expect(screen.getByText("3.2 sec")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("Voice-over ready.");
+    // Remove is a two-step confirm: arm, then confirm.
     fireEvent.click(screen.getByRole("button", { name: "Remove voice-over" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Click again to remove this voice-over" }),
+    );
     expect(panelProps.onRemove).toHaveBeenCalledTimes(1);
   });
 
