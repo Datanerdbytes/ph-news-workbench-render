@@ -269,3 +269,5 @@ lost before cleanup, the next provisioner sweeps the orphan. The workflow
 queues runs so the sweep cannot delete an active run's branch.
 
 <!-- /coderabbit-ai-generated:v1 -->
+
+<!-- E2E trigger policy verification PR: safe to close without merging. -->
