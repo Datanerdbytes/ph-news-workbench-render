@@ -126,6 +126,16 @@ export default function ReelsPage() {
     disabled: busy || normalizing || photosBusy,
   });
   const cancelNarration = narration.cancel;
+  // Stable setter handles, so the draft-restore callback doesn't churn identity
+  // (the narration object itself is recreated every render).
+  const {
+    setEnabled: setNarrationEnabled,
+    setText: setNarrationText,
+    setLanguage: setNarrationLanguage,
+    setVoiceId: setNarrationVoiceId,
+    setSpeed: setNarrationSpeed,
+    setOriginalVolume: setNarrationOriginalVolume,
+  } = narration;
   const narrationPeaks = useNarrationPeaks(
     sourceMode === 'photos' && narration.ready ? narration.audio?.blob ?? null : null,
   );
@@ -166,7 +176,6 @@ export default function ReelsPage() {
     detail: string;
   } | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
-  const restorationInProgress = useRef(false);
 
   const commitPhotos = useCallback((next: ReelPhoto[]) => {
     photosRef.current = next;
@@ -174,16 +183,13 @@ export default function ReelsPage() {
   }, []);
 
   /**
-   * Handle draft restoration - populates state from saved localStorage data
+   * Handle draft restoration - populates state from the saved IndexedDB draft
    */
-  const handleDraftRestore = useCallback(async (draft: ReelsDraftData) => {
-    if (restorationInProgress.current) return;
-    restorationInProgress.current = true;
-    
-    try {
+  const handleDraftRestore = useCallback(
+    (draft: ReelsDraftData) => {
       // Restore source mode
       setSourceMode(draft.sourceMode);
-      
+
       // Restore video file if present
       if (draft.sourceMode === 'video' && draft.videoFile) {
         setFile(draft.videoFile);
@@ -191,7 +197,7 @@ export default function ReelsPage() {
           description: 'Your reel video and settings have been restored.',
         });
       }
-      
+
       // Restore photos if present
       if (draft.sourceMode === 'photos' && draft.photos.length > 0) {
         try {
@@ -211,30 +217,48 @@ export default function ReelsPage() {
           console.warn('Could not restore photos from draft:', error);
         }
       }
-      
+
       // Restore animation slots and presets
       setSlots(draft.slots);
       setLoops(draft.loops);
       setPresetValues(draft.presetValues);
       setEffectId(draft.effectId);
-      
+
       // Restore video options
       setMuteOriginalAudio(draft.muteOriginalAudio);
       setSubtitlesEnabled(draft.subtitlesEnabled);
       setShowWaveform(draft.showWaveform);
-      
+
       // Restore caption and slideshow
       setCaption(draft.caption);
       setSlideshowPresetId(draft.slideshowPresetId);
       setLoopPhotos(draft.loopPhotos);
-      
+
+      // Restore narration settings (the provider is app-managed and has no
+      // setter, so it keeps its loaded default)
+      if (draft.narration) {
+        setNarrationEnabled(draft.narration.enabled);
+        setNarrationText(draft.narration.text);
+        setNarrationLanguage(draft.narration.language);
+        setNarrationVoiceId(draft.narration.voiceId);
+        setNarrationSpeed(draft.narration.speed);
+        setNarrationOriginalVolume(draft.narration.originalVolume);
+      }
+
       // Restore schedule state
       setScheduleOn(draft.scheduleOn);
       setScheduledFor(draft.scheduledFor);
-    } finally {
-      restorationInProgress.current = false;
-    }
-  }, [commitPhotos]);
+    },
+    [
+      commitPhotos,
+      setNarrationEnabled,
+      setNarrationText,
+      setNarrationLanguage,
+      setNarrationVoiceId,
+      setNarrationSpeed,
+      setNarrationOriginalVolume,
+    ],
+  );
   
   /**
    * Check if restoration should be offered (not during download handoff)

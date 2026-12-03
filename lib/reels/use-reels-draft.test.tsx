@@ -148,7 +148,16 @@ describe("useReelsDraft", () => {
   it("auto-saves composer state and restores it on remount", async () => {
     const videoFile = new File(["abc"], "clip.mp4", { type: "video/mp4" });
     const first = renderHook(() =>
-      useReelsDraft(makeOptions({ caption: "hello reel", videoFile })),
+      useReelsDraft(
+        makeOptions({
+          caption: "hello reel",
+          videoFile,
+          narrationEnabled: true,
+          narrationText: "Balik na tayo",
+          narrationVoiceId: "voice-1",
+          narrationSpeed: 1.2,
+        }),
+      ),
     );
 
     await act(async () => {
@@ -167,6 +176,15 @@ describe("useReelsDraft", () => {
     expect(draft.caption).toBe("hello reel");
     expect(draft.videoFile).toBe(videoFile);
     expect(draft.sourceMode).toBe("video");
+    expect(draft.narration).toEqual({
+      enabled: true,
+      text: "Balik na tayo",
+      language: "en",
+      provider: "elevenlabs",
+      voiceId: "voice-1",
+      speed: 1.2,
+      originalVolume: 0.3,
+    });
   });
 
   it("does not persist or restore an empty composer", async () => {

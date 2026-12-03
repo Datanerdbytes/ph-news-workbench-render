@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SlotLoops, SlotSelection } from '@/components/reels/animation-picker';
 import type { PresetValues } from '@/lib/reels/presets';
 
@@ -128,7 +128,10 @@ function withStore<T>(
         const request = run(tx.objectStore(STORE_NAME));
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error ?? new Error('Draft database request failed'));
+        // An aborted transaction never fires oncomplete; close either way so
+        // failed writes don't leak the connection.
         tx.oncomplete = () => db.close();
+        tx.onabort = () => db.close();
       }),
   );
 }
@@ -179,6 +182,10 @@ export function useReelsDraft(options: ReelsDraftOptions) {
 
   // Track if we've already attempted restoration
   const restoredRef = useRef(false);
+  // Flips once the restoration attempt settles; auto-saves stay disabled until
+  // then so an armed empty-state save can't delete a draft that is still being
+  // restored.
+  const [restoreSettled, setRestoreSettled] = useState(false);
   // Set by an explicit clearDraft; auto-saves stay suppressed until the
   // composer state passes through empty again.
   const clearedRef = useRef(false);
@@ -360,17 +367,20 @@ export function useReelsDraft(options: ReelsDraftOptions) {
     if (restoredRef.current) return;
     restoredRef.current = true;
 
-    if (!canRestore()) return;
-
-    void restoreDraft().then((draft) => {
-      if (draft) onRestore(draft);
+    void (canRestore()
+      ? restoreDraft().then((draft) => {
+          if (draft) onRestore(draft);
+        })
+      : Promise.resolve()
+    ).finally(() => {
+      setRestoreSettled(true);
     });
   }, [canRestore, restoreDraft, onRestore]);
 
   // Debounced auto-save on state changes
   useEffect(() => {
-    // Don't save during initial restoration
-    if (!restoredRef.current) return;
+    // Don't save until the initial restoration attempt has settled
+    if (!restoreSettled) return;
 
     // Clear any pending save
     if (saveTimeoutRef.current) {
@@ -386,6 +396,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
       }
     };
   }, [
+    restoreSettled,
     sourceMode,
     videoFile,
     photos,
@@ -414,13 +425,15 @@ export function useReelsDraft(options: ReelsDraftOptions) {
   // The debounced save is cancelled on unmount; navigating away (in-app or by
   // closing the tab) must not lose the last 500ms of edits.
   useEffect(() => {
-    const flush = () => saveDraft();
+    const flush = () => {
+      if (restoreSettled) saveDraft();
+    };
     window.addEventListener('pagehide', flush);
     return () => {
       window.removeEventListener('pagehide', flush);
       flush();
     };
-  }, [saveDraft]);
+  }, [saveDraft, restoreSettled]);
 
   return {
     clearDraft,
