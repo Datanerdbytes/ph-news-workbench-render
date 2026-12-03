@@ -27,7 +27,14 @@ export async function fetchDownloadedVideo(jobId: string): Promise<DownloadedVid
 
   const res = await fetch(`/api/downloads/${jobId}/file`, { cache: "no-store" });
   if (!res.ok) {
-    throw new Error("The downloaded video file is not ready yet.");
+    // The file route redirects cloud jobs to the Blob CDN, so its status is
+    // the CDN's: 409 means the job hasn't finished, but 404 means the stored
+    // blob is gone (e.g. the store was wiped) and only a re-download helps.
+    throw new Error(
+      res.status === 404
+        ? "The stored video is no longer in the cloud library. Re-download it from the Downloads page."
+        : "The downloaded video file is not ready yet.",
+    );
   }
   const blob = await res.blob();
   const fileName = metaData?.job?.fileName?.trim() || `${jobId}.mp4`;

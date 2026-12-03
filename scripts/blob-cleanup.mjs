@@ -2,11 +2,16 @@
 /**
  * One-off Vercel Blob cleanup for the staging store (QUA-23).
  *
- * The blob driver in lib/storage.ts uses the store purely for transient
- * staging: browser uploads, download jobs and avatar renders. Files that were
- * staged before post-publish cleanup existed can still sit there and eat the
- * hobby-plan 1GB quota. This script lists them (with sizes) and, with
- * --delete, removes them.
+ * The blob driver in lib/storage.ts uses the store mostly for transient
+ * staging: browser uploads and avatar renders. Files that were staged before
+ * post-publish cleanup existed can still sit there and eat the hobby-plan
+ * 1GB quota. This script lists them (with sizes) and, with --delete, removes
+ * them.
+ *
+ * `downloads/` is NOT transient: each blob there backs a `download_jobs` row
+ * (the "Use as reel" handoff and the Download button 404 without it), so a
+ * bare --delete run skips that folder with a notice. Deleting it is a
+ * deliberate act — pass `--prefix downloads/`.
  *
  * Dry run is the default — it only reads. Pass --delete to actually delete:
  *
@@ -28,6 +33,10 @@ const args = process.argv.slice(2);
 const doDelete = args.includes('--delete');
 const prefixIndex = args.indexOf('--prefix');
 const prefix = prefixIndex >= 0 ? args[prefixIndex + 1] : undefined;
+
+// Download-job blobs are referenced by database rows, so they only go when
+// the run explicitly targets them.
+const PROTECTED_PREFIX = 'downloads/';
 
 if (!process.env.BLOB_READ_WRITE_TOKEN) {
   console.error('BLOB_READ_WRITE_TOKEN is not set. Pass it via --env-file or the environment.');
@@ -54,11 +63,30 @@ if (blobs.length === 0) {
   process.exit(0);
 }
 
-const totalBytes = blobs.reduce((sum, blob) => sum + blob.size, 0);
-for (const blob of blobs) {
+// A bare --delete run must not wipe the download library the DB still points
+// at; only an explicit --prefix downloads/ run may touch that folder.
+const protectedBlobs = prefix ? [] : blobs.filter((b) => b.pathname.startsWith(PROTECTED_PREFIX));
+const targets = blobs.filter((b) => !protectedBlobs.includes(b));
+
+if (protectedBlobs.length > 0) {
+  console.log(
+    `Skipping ${protectedBlobs.length} blob(s), ${formatBytes(
+      protectedBlobs.reduce((sum, blob) => sum + blob.size, 0)
+    )} total, under "${PROTECTED_PREFIX}" — download jobs still reference them. ` +
+      `Pass --prefix ${PROTECTED_PREFIX} to review or delete them explicitly.`
+  );
+}
+
+if (targets.length === 0) {
+  console.log('Nothing to clean outside the protected folder.');
+  process.exit(0);
+}
+
+const totalBytes = targets.reduce((sum, blob) => sum + blob.size, 0);
+for (const blob of targets) {
   console.log(`${formatBytes(blob.size).padStart(10)}  ${blob.pathname}`);
 }
-console.log(`\n${blobs.length} blob(s), ${formatBytes(totalBytes)} total${prefix ? ` under "${prefix}"` : ''}.`);
+console.log(`\n${targets.length} blob(s), ${formatBytes(totalBytes)} total${prefix ? ` under "${prefix}"` : ''}.`);
 
 if (!doDelete) {
   console.log('Dry run — nothing deleted. Re-run with --delete to remove them.');
@@ -66,7 +94,7 @@ if (!doDelete) {
 }
 
 // del() accepts at most 1000 urls per call.
-for (let i = 0; i < blobs.length; i += 1000) {
-  await del(blobs.slice(i, i + 1000).map((blob) => blob.url));
+for (let i = 0; i < targets.length; i += 1000) {
+  await del(targets.slice(i, i + 1000).map((blob) => blob.url));
 }
-console.log(`Deleted ${blobs.length} blob(s), ${formatBytes(totalBytes)} reclaimed.`);
+console.log(`Deleted ${targets.length} blob(s), ${formatBytes(totalBytes)} reclaimed.`);

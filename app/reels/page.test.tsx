@@ -32,7 +32,7 @@ vi.mock("@/components/compose/slideshow-style-picker", () => ({
 }));
 vi.mock("@/lib/reels/import-download", () => ({
   fetchDownloadedVideo: vi.fn(),
-  parseVideoParam: () => null,
+  parseVideoParam: vi.fn(() => null),
 }));
 vi.mock("@/components/reels/animation-picker", () => ({
   AnimationPicker: ({
@@ -147,7 +147,7 @@ vi.mock("@/components/publishing/publish-page", () => {
       max: localInput(new Date(now.getTime() + 75 * 24 * 60 * 60_000)),
     }),
     useScheduleClock: () => new Date(),
-    mediaFileError: () => null,
+    mediaFileError: vi.fn(() => null),
     inputClass: "",
     textareaClass: "",
     useManagedPages: () => ({
@@ -170,6 +170,11 @@ import {
   stripAudioInBrowser,
 } from "@/lib/reels/browser-normalize";
 import { toast } from "sonner";
+import {
+  fetchDownloadedVideo,
+  parseVideoParam,
+} from "@/lib/reels/import-download";
+import { mediaFileError } from "@/components/publishing/publish-page";
 import ReelsPage from "./page";
 
 const stageUploadMock = stageUpload as unknown as Mock;
@@ -181,6 +186,9 @@ const stripAudioMock = stripAudioInBrowser as unknown as Mock;
 const photoBakeMock = bakeReelPhotoSlideshow as unknown as Mock;
 const preparePhotoMock = prepareReelPhoto as unknown as Mock;
 const revokePhotoMock = revokeReelPhoto as unknown as Mock;
+const parseVideoParamMock = parseVideoParam as unknown as Mock;
+const fetchDownloadedVideoMock = fetchDownloadedVideo as unknown as Mock;
+const mediaFileErrorMock = mediaFileError as unknown as Mock;
 const fetchMock = vi.fn();
 
 async function flush() {
@@ -1285,5 +1293,81 @@ describe("ReelsPage composer", () => {
     expect(stageUploadMock).not.toHaveBeenCalled();
     expect(reelPost()).toBeUndefined();
     expect(screen.getByRole("button", { name: /Publish reel/ })).toBeEnabled();
+  });
+});
+
+describe("ReelsPage download handoff", () => {
+  // The Downloads page hands a job over as /reels?video=<jobId>; a plain anchor
+  // makes this a fresh page load, so jsdom just needs the query string set.
+  function handOffJob(id = "job-1", file = new File(["bytes"], "clip.mp4", { type: "video/mp4" })) {
+    window.history.replaceState({}, "", `/reels?video=${id}`);
+    parseVideoParamMock.mockReturnValue(id);
+    fetchDownloadedVideoMock.mockResolvedValue({
+      file,
+      fileName: file.name,
+      platform: "youtube",
+    });
+    return file;
+  }
+
+  it("loads the handed-off download into the composer", async () => {
+    const downloaded = handOffJob();
+    normalizeMock.mockResolvedValue({
+      file: downloaded,
+      normalized: false,
+      error: undefined,
+    });
+
+    render(<ReelsPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Publish reel/ })).toBeEnabled(),
+    );
+    expect(fetchDownloadedVideoMock).toHaveBeenCalledWith("job-1");
+    expect(normalizeMock).toHaveBeenCalledWith(
+      downloaded,
+      "clip.mp4",
+      expect.any(Function),
+    );
+  });
+
+  it("shows a toast when the download cannot be fetched", async () => {
+    handOffJob();
+    fetchDownloadedVideoMock.mockRejectedValue(
+      new Error("The downloaded video file is not ready yet."),
+    );
+
+    render(<ReelsPage />);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Could not open the download",
+        expect.objectContaining({
+          description: "The downloaded video file is not ready yet.",
+        }),
+      ),
+    );
+    expect(screen.getByRole("button", { name: /Publish reel/ })).toBeDisabled();
+  });
+
+  it("shows a toast when the download fails composer validation", async () => {
+    // mediaFileError is stubbed to accept everything elsewhere in this file;
+    // the handoff passes the downloaded file through the real validation first.
+    mediaFileErrorMock.mockReturnValue("Choose an MP4 or MOV file.");
+    handOffJob(
+      "job-1",
+      new File(["bytes"], "clip.webm", { type: "video/webm" }),
+    );
+
+    render(<ReelsPage />);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Could not open the download",
+        expect.objectContaining({
+          description: "Choose an MP4 or MOV file.",
+        }),
+      ),
+    );
+    expect(normalizeMock).not.toHaveBeenCalled();
   });
 });

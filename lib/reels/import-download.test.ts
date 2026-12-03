@@ -86,4 +86,18 @@ describe("fetchDownloadedVideo", () => {
       "not ready yet"
     );
   });
+
+  it("says the stored video is gone when the file response is a 404", async () => {
+    // The file route redirects cloud jobs to the Blob CDN, so its 404 comes
+    // back here: the store no longer holds the video and only a re-download
+    // helps — a different message than a job that is still processing.
+    stubFetch(
+      { status: 200, body: { job: { fileName: "clip.mp4", platform: "Facebook" } } },
+      { status: 404, body: new Blob([]) }
+    );
+
+    await expect(fetchDownloadedVideo("job-5")).rejects.toThrow(
+      "no longer in the cloud library"
+    );
+  });
 });
