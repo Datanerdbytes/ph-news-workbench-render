@@ -2247,6 +2247,9 @@ function ComposeWorkspace() {
                         </Button>
                         {selected?.draft_id ? (
                           <ConfirmIconButton
+                            // Remounts (and disarms) when the story changes, so an
+                            // armed delete can never carry over to another draft.
+                            key={selected.id}
                             onConfirm={() => {
                               if (selected) void deleteDraftFor(selected);
                             }}
