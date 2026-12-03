@@ -66,6 +66,7 @@ import {
   type PresetValues,
 } from '@/lib/reels/presets';
 import type { SlotLoops, SlotSelection } from '@/components/reels/animation-picker';
+import { useReelsDraft, type ReelsDraftData } from '@/lib/reels/use-reels-draft';
 
 const MAX_BYTES = MAX_REEL_BYTES;
 
@@ -125,6 +126,16 @@ export default function ReelsPage() {
     disabled: busy || normalizing || photosBusy,
   });
   const cancelNarration = narration.cancel;
+  // Stable setter handles, so the draft-restore callback doesn't churn identity
+  // (the narration object itself is recreated every render).
+  const {
+    setEnabled: setNarrationEnabled,
+    setText: setNarrationText,
+    setLanguage: setNarrationLanguage,
+    setVoiceId: setNarrationVoiceId,
+    setSpeed: setNarrationSpeed,
+    setOriginalVolume: setNarrationOriginalVolume,
+  } = narration;
   const narrationPeaks = useNarrationPeaks(
     sourceMode === 'photos' && narration.ready ? narration.audio?.blob ?? null : null,
   );
@@ -165,6 +176,127 @@ export default function ReelsPage() {
     detail: string;
   } | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
+
+  const commitPhotos = useCallback((next: ReelPhoto[]) => {
+    photosRef.current = next;
+    setPhotos(next);
+  }, []);
+
+  /**
+   * Handle draft restoration - populates state from the saved IndexedDB draft
+   */
+  const handleDraftRestore = useCallback(
+    (draft: ReelsDraftData) => {
+      // Restore source mode
+      setSourceMode(draft.sourceMode);
+
+      // Restore video file if present
+      if (draft.sourceMode === 'video' && draft.videoFile) {
+        setFile(draft.videoFile);
+        toast.success('Draft restored', {
+          description: 'Your reel video and settings have been restored.',
+        });
+      }
+
+      // Restore photos if present
+      if (draft.sourceMode === 'photos' && draft.photos.length > 0) {
+        try {
+          const restoredPhotos: ReelPhoto[] = draft.photos.map((photoData) => ({
+            id: crypto.randomUUID(),
+            file: photoData.file,
+            url: URL.createObjectURL(photoData.file),
+            name: photoData.name,
+            width: photoData.width,
+            height: photoData.height,
+          }));
+          commitPhotos(restoredPhotos);
+          toast.success('Draft restored', {
+            description: `${restoredPhotos.length} photo${restoredPhotos.length > 1 ? 's' : ''} and settings have been restored.`,
+          });
+        } catch (error) {
+          console.warn('Could not restore photos from draft:', error);
+        }
+      }
+
+      // Restore animation slots and presets
+      setSlots(draft.slots);
+      setLoops(draft.loops);
+      setPresetValues(draft.presetValues);
+      setEffectId(draft.effectId);
+
+      // Restore video options
+      setMuteOriginalAudio(draft.muteOriginalAudio);
+      setSubtitlesEnabled(draft.subtitlesEnabled);
+      setShowWaveform(draft.showWaveform);
+
+      // Restore caption and slideshow
+      setCaption(draft.caption);
+      setSlideshowPresetId(draft.slideshowPresetId);
+      setLoopPhotos(draft.loopPhotos);
+
+      // Restore narration settings (the provider is app-managed and has no
+      // setter, so it keeps its loaded default)
+      if (draft.narration) {
+        setNarrationEnabled(draft.narration.enabled);
+        setNarrationText(draft.narration.text);
+        setNarrationLanguage(draft.narration.language);
+        setNarrationVoiceId(draft.narration.voiceId);
+        setNarrationSpeed(draft.narration.speed);
+        setNarrationOriginalVolume(draft.narration.originalVolume);
+      }
+
+      // Restore schedule state
+      setScheduleOn(draft.scheduleOn);
+      setScheduledFor(draft.scheduledFor);
+    },
+    [
+      commitPhotos,
+      setNarrationEnabled,
+      setNarrationText,
+      setNarrationLanguage,
+      setNarrationVoiceId,
+      setNarrationSpeed,
+      setNarrationOriginalVolume,
+    ],
+  );
+  
+  /**
+   * Check if restoration should be offered (not during download handoff)
+   */
+  const canRestoreDraft = useCallback(() => {
+    // Don't restore if there's a video param in the URL (download handoff)
+    const jobId = parseVideoParam(window.location.search);
+    return !jobId;
+  }, []);
+  
+  // Auto-save hook
+  const reelsDraft = useReelsDraft({
+    sourceMode,
+    videoFile: file,
+    photos,
+    slots,
+    loops,
+    presetValues,
+    effectId,
+    muteOriginalAudio,
+    subtitlesEnabled,
+    showWaveform,
+    caption,
+    slideshowPresetId,
+    loopPhotos,
+    narrationEnabled: narration.enabled,
+    narrationText: narration.text,
+    narrationLanguage: narration.language,
+    narrationProvider: narration.provider,
+    narrationVoiceId: narration.voiceId,
+    narrationSpeed: narration.speed,
+    narrationOriginalVolume: narration.originalVolume,
+    scheduleOn,
+    scheduledFor,
+    onRestore: handleDraftRestore,
+    canRestore: canRestoreDraft,
+  });
+  
   function publishButtonLabel(): string {
     if (!busy) return scheduleOn ? 'Schedule reel' : 'Publish reel';
     if (publishPhase === 'download')
@@ -221,11 +353,6 @@ export default function ReelsPage() {
           : photos.length * DEFAULT_REEL_PHOTO_SECONDS,
       )
     : 0;
-
-  const commitPhotos = useCallback((next: ReelPhoto[]) => {
-    photosRef.current = next;
-    setPhotos(next);
-  }, []);
 
   const clearPhotos = useCallback(() => {
     photoBatch.current += 1;
@@ -824,6 +951,8 @@ export default function ReelsPage() {
         narration.reset();
         setScheduleOn(false);
         setComposerRevision((revision) => revision + 1);
+        // Clear the saved draft after successful publish
+        reelsDraft.clearDraft();
       }
     } catch (error) {
       if (generation !== pickGeneration.current) return;
