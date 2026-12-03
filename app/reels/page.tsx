@@ -176,6 +176,9 @@ export default function ReelsPage() {
     detail: string;
   } | null>(null);
   const [normalizePct, setNormalizePct] = useState<number | null>(null);
+  const [normalizePhase, setNormalizePhase] = useState<
+    'uploading' | 'probing' | 'transcoding' | null
+  >(null);
 
   const commitPhotos = useCallback((next: ReelPhoto[]) => {
     photosRef.current = next;
@@ -404,12 +407,16 @@ export default function ReelsPage() {
     if (!picked) return;
     setNormalizing(true);
     setNormalizePct(null);
+    setNormalizePhase(null);
     try {
       const {
         file: normalized,
         normalized: didNormalize,
         error,
-      } = await normalizeVideo(picked, picked.name, setNormalizePct);
+      } = await normalizeVideo(picked, picked.name, (progress) => {
+        setNormalizePhase(progress.phase);
+        setNormalizePct(progress.pct);
+      });
       if (generation !== pickGeneration.current) return;
       setFile(normalized);
       if (error) throw new Error(error);
@@ -428,6 +435,7 @@ export default function ReelsPage() {
       if (generation === pickGeneration.current) {
         setNormalizing(false);
         setNormalizePct(null);
+        setNormalizePhase(null);
       }
     }
   }, [cancelRetry, cancelNarration, clearPhotos]);
@@ -442,6 +450,7 @@ export default function ReelsPage() {
     setFile(null);
     setNormalizing(false);
     setNormalizePct(null);
+    setNormalizePhase(null);
   }
 
   function changeSource(next: 'video' | 'photos') {
@@ -454,6 +463,7 @@ export default function ReelsPage() {
     setFileUrl(null);
     setNormalizing(false);
     setNormalizePct(null);
+    setNormalizePhase(null);
     clearPhotos();
     setSourceMode(next);
   }
@@ -1063,9 +1073,11 @@ export default function ReelsPage() {
               <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-3">
                 <div className="flex items-center justify-between gap-2 text-xs font-medium">
                   <span className="text-muted-foreground">
-                    {normalizePct != null
-                      ? 'Converting to H.264 in your browser…'
-                      : 'Preparing video…'}
+                    {normalizePhase === 'uploading'
+                      ? 'Uploading the video…'
+                      : normalizePct != null
+                        ? 'Converting to H.264…'
+                        : 'Preparing video…'}
                   </span>
                   {normalizePct != null && (
                     <span className="tabular-nums text-foreground">
@@ -1075,15 +1087,23 @@ export default function ReelsPage() {
                 </div>
                 <div
                   role="progressbar"
-                  aria-valuenow={normalizePct != null ? Math.round(normalizePct * 100) : 0}
+                  aria-valuenow={normalizePct != null ? Math.round(normalizePct * 100) : undefined}
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-label="Video normalization progress"
                   className="h-2 w-full overflow-hidden rounded-full bg-muted"
                 >
                   <div
-                    className="h-full rounded-full bg-primary transition-all duration-300"
-                    style={{ width: normalizePct != null ? `${normalizePct * 100}%` : '0%' }}
+                    className={
+                      normalizePct != null
+                        ? 'h-full rounded-full bg-primary transition-all duration-300'
+                        : 'h-full w-full animate-pulse rounded-full bg-primary/40'
+                    }
+                    style={
+                      normalizePct != null
+                        ? { width: `${normalizePct * 100}%` }
+                        : undefined
+                    }
                   />
                 </div>
                 <p className="text-[10.5px] text-muted-foreground">
@@ -1240,9 +1260,11 @@ export default function ReelsPage() {
               : renderPct != null
                 ? `Rendering ${Math.round(renderPct * 100)}%…`
                 : normalizing
-                  ? normalizePct != null
-                    ? `Normalizing ${Math.round(normalizePct * 100)}%…`
-                    : 'Normalizing…'
+                  ? normalizePhase === 'uploading' && normalizePct != null
+                    ? `Uploading ${Math.round(normalizePct * 100)}%…`
+                    : normalizePct != null
+                      ? `Normalizing ${Math.round(normalizePct * 100)}%…`
+                      : 'Normalizing…'
                   : busy
                     ? publishButtonLabel()
                     : scheduleOn

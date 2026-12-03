@@ -67,6 +67,42 @@ import {
   stripAudioInBrowser,
 } from "./browser-normalize";
 
+/**
+ * Minimal XHR stand-in for normalizeVideo's upload: tests drive the upload
+ * progress callbacks and the terminal event by hand.
+ */
+class FakeXHR {
+  static instances: FakeXHR[] = [];
+  static reset() {
+    FakeXHR.instances = [];
+  }
+  status = 0;
+  response: Blob = new Blob([]);
+  responseType = "";
+  headers: Record<string, string> = {};
+  sent: FormData | null = null;
+  upload: {
+    onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null;
+    onload: (() => void) | null;
+  } = { onprogress: null, onload: null };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  open() {}
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+  send(form: FormData) {
+    this.sent = form;
+    FakeXHR.instances.push(this);
+  }
+  respond(status: number, body: Blob) {
+    this.status = status;
+    this.response = body;
+    this.onload?.();
+  }
+}
+
 function stubVideo(playable: boolean) {
   const fake = {
     muted: false,
@@ -87,15 +123,6 @@ function stubVideo(playable: boolean) {
   return fake;
 }
 
-function response(status: number, body?: { error?: string }) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    blob: () => Promise.resolve(new Blob(["normalized"], { type: "video/mp4" })),
-    json: () => Promise.resolve(body ?? {}),
-  };
-}
-
 beforeEach(() => {
   ffmpegState.instances.length = 0;
   ffmpegState.loadCalls.length = 0;
@@ -104,6 +131,8 @@ beforeEach(() => {
   ffmpegState.output = new Uint8Array([1, 2, 3]);
   URL.createObjectURL = vi.fn(() => "blob:mock");
   URL.revokeObjectURL = vi.fn();
+  FakeXHR.reset();
+  vi.stubGlobal("XMLHttpRequest", FakeXHR);
 });
 
 afterEach(() => {
@@ -332,47 +361,47 @@ describe("canBrowserPlay", () => {
 
 describe("normalizeVideo", () => {
   it("uses the server result when prepare succeeds", async () => {
-    const fetchMock = vi.fn(() => Promise.resolve(response(200)));
-    vi.stubGlobal("fetch", fetchMock);
-    const out = await normalizeVideo(new Blob(["raw"]), "clip.mov");
+    const pending = normalizeVideo(new Blob(["raw"]), "clip.mov");
+    const xhr = FakeXHR.instances.at(-1)!;
+    xhr.respond(200, new Blob(["normalized"], { type: "video/mp4" }));
+    const out = await pending;
     expect(out.normalized).toBe(true);
     expect(out.error).toBeUndefined();
     expect(out.file.name).toBe("clip.mp4");
     expect(out.file.type).toBe("video/mp4");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(xhr.sent).toBeInstanceOf(FormData);
+    expect(xhr.headers["x-reel-normalize-job"]).toMatch(/^[a-zA-Z0-9-]{8,64}$/);
     expect(ffmpegState.instances).toHaveLength(0);
-    vi.unstubAllGlobals();
   });
 
   it("surfaces non-503 failures (duration validation) without transcoding", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve(response(400, { error: "too short" })))
-    );
-    const out = await normalizeVideo(new Blob(["raw"]), "clip.mp4");
+    const pending = normalizeVideo(new Blob(["raw"]), "clip.mp4");
+    const xhr = FakeXHR.instances.at(-1)!;
+    xhr.respond(400, new Blob([JSON.stringify({ error: "too short" })], { type: "application/json" }));
+    const out = await pending;
     expect(out.normalized).toBe(false);
     expect(out.error).toBe("too short");
     expect(out.file.name).toBe("clip.mp4");
     expect(ffmpegState.instances).toHaveLength(0);
-    vi.unstubAllGlobals();
   });
 
   it("keeps a playable original silently when the server returns 503", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(response(503))));
     stubVideo(true);
-    const out = await normalizeVideo(new Blob(["raw"]), "clip.mp4");
+    const pending = normalizeVideo(new Blob(["raw"]), "clip.mp4");
+    FakeXHR.instances.at(-1)!.respond(503, new Blob(["{}"]));
+    const out = await pending;
     expect(out.normalized).toBe(false);
     expect(out.error).toBeUndefined();
     expect(out.file.name).toBe("clip.mp4");
     expect(ffmpegState.instances).toHaveLength(0);
-    vi.unstubAllGlobals();
   });
 
   it("transcodes in-browser when 503 and the browser cannot play it", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(response(503))));
     stubVideo(false);
     const onProgress = vi.fn();
-    const out = await normalizeVideo(new Blob(["raw"]), "clip.mov", onProgress);
+    const pending = normalizeVideo(new Blob(["raw"]), "clip.mov", onProgress);
+    FakeXHR.instances.at(-1)!.respond(503, new Blob(["{}"]));
+    const out = await pending;
     expect(out.normalized).toBe(true);
     expect(out.file.name).toBe("clip.mp4");
     expect(out.file.type).toBe("video/mp4");
@@ -386,20 +415,57 @@ describe("normalizeVideo", () => {
     expect(ffmpegState.loadCalls[0].coreURL).toContain("/dist/esm/ffmpeg-core.js");
     instance.handlers.progress[0]({ progress: 0.5 });
     instance.handlers.progress[0]({ progress: 5 });
-    expect(onProgress).toHaveBeenNthCalledWith(1, 0.5);
-    expect(onProgress).toHaveBeenNthCalledWith(2, 1);
-    vi.unstubAllGlobals();
+    expect(onProgress).toHaveBeenNthCalledWith(1, { phase: "transcoding", pct: 0.5 });
+    expect(onProgress).toHaveBeenNthCalledWith(2, { phase: "transcoding", pct: 1 });
   });
 
   it("falls back to the original with an error when the transcode fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(response(503))));
     stubVideo(false);
     ffmpegState.execCode = 1;
-    const out = await normalizeVideo(new Blob(["raw"]), "clip.mov");
+    const pending = normalizeVideo(new Blob(["raw"]), "clip.mov");
+    FakeXHR.instances.at(-1)!.respond(503, new Blob(["{}"]));
+    const out = await pending;
     expect(out.normalized).toBe(false);
     expect(out.error).toBe("The browser video converter failed.");
     expect(out.file.name).toBe("clip.mov");
     expect(ffmpegState.instances[0].terminated).toBe(true);
-    vi.unstubAllGlobals();
+  });
+
+  it("reports upload progress, then polls the prepare progress endpoint", async () => {
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) =>
+      Promise.resolve(new Response(JSON.stringify({ phase: "transcoding", pct: 0.42 }), { status: 200 }))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers();
+    try {
+      const onProgress = vi.fn();
+      const pending = normalizeVideo(new Blob(["raw"]), "clip.mov", onProgress);
+      const xhr = FakeXHR.instances.at(-1)!;
+      xhr.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 });
+      xhr.upload.onload?.();
+      // The poller fires with the job id it sent in the header.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onProgress).toHaveBeenCalledWith({ phase: "uploading", pct: 0.5 });
+      expect(onProgress).toHaveBeenCalledWith({ phase: "uploading", pct: 1 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain("/api/reels/prepare/progress?job=");
+      const job = new URL(url, "http://localhost").searchParams.get("job");
+      expect(job).toBeTruthy();
+      expect(xhr.headers["x-reel-normalize-job"]).toBe(job);
+      expect(onProgress).toHaveBeenCalledWith({ phase: "transcoding", pct: 0.42 });
+
+      xhr.respond(200, new Blob(["normalized"], { type: "video/mp4" }));
+      const out = await pending;
+      expect(out.normalized).toBe(true);
+      // The poller stops once the POST settles.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      // Re-stub XHR for afterEach restore symmetry.
+      vi.stubGlobal("XMLHttpRequest", FakeXHR);
+    }
   });
 });

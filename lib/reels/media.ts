@@ -3,26 +3,32 @@ import { spawn } from 'node:child_process';
 function run(
   command: string,
   args: string[],
-  timeoutMs: number
-): Promise<{ code: number | null; output: string }> {
+  timeoutMs: number,
+  onStdout?: (chunk: string) => void
+): Promise<{ code: number | null; output: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
+    let stderr = '';
     child.stdout?.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
+      const text = chunk.toString();
+      output += text;
+      onStdout?.(text);
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
+      const text = chunk.toString();
+      output += text;
+      stderr += text;
     });
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     timer.unref();
     child.once('error', () => {
       clearTimeout(timer);
-      resolve({ code: -1, output });
+      resolve({ code: -1, output, stderr });
     });
     child.once('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, output });
+      resolve({ code, output, stderr });
     });
   });
 }
@@ -125,20 +131,69 @@ export function buildReelTranscodeArgs(
   ];
 }
 
+/**
+ * Parse ffmpeg's `-progress` output (`out_time=HH:MM:SS.microseconds`), which
+ * is stable across ffmpeg versions — unlike out_time_ms, whose unit changed
+ * between major releases.
+ */
+export function parseFfmpegOutTimeSeconds(line: string): number | null {
+  const match = /(?:^|\n)out_time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(line);
+  if (!match) return null;
+  const seconds =
+    Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
 export async function transcodeToReelFootage(
   inputPath: string,
-  outputPath: string
+  outputPath: string,
+  options: {
+    /** Input duration, when a probe already knows it — turns ffmpeg's
+     * out_time ticks into a completion ratio. */
+    durationSeconds?: number | null;
+    onProgress?: (pct: number | null) => void;
+  } = {}
 ): Promise<void> {
-  const { code, output } = await run(
+  const { durationSeconds, onProgress } = options;
+  let lineBuffer = '';
+  const handleStdout = onProgress
+    ? (chunk: string) => {
+        lineBuffer += chunk;
+        // `-progress pipe:1` emits key=value lines; only look at complete ones.
+        const lastNewline = lineBuffer.lastIndexOf('\n');
+        if (lastNewline === -1) return;
+        const complete = lineBuffer.slice(0, lastNewline + 1);
+        lineBuffer = lineBuffer.slice(lastNewline + 1);
+        const outTime = parseFfmpegOutTimeSeconds(complete);
+        if (outTime === null) return;
+        if (durationSeconds && durationSeconds > 0) {
+          // Hold just under 100% until ffmpeg actually exits: the tail of the
+          // transcode (faststart relocation) happens after the last tick.
+          onProgress(Math.min(0.99, outTime / durationSeconds));
+        } else {
+          onProgress(null);
+        }
+      }
+    : undefined;
+  const { code, output, stderr } = await run(
     'ffmpeg',
-    buildReelTranscodeArgs(inputPath, outputPath),
-    180_000
+    [
+      ...buildReelTranscodeArgs(inputPath, outputPath),
+      '-progress',
+      'pipe:1',
+      '-nostats',
+    ],
+    180_000,
+    handleStdout
   );
   if (code !== 0) {
+    // Prefer stderr: stdout is `-progress` key/value lines at this point.
+    const detail = (stderr.trim() || output.trim()).slice(-300);
     throw new Error(
-      `Could not process the footage: ${output.slice(-300) || 'ffmpeg failed'}`
+      `Could not process the footage: ${detail || 'ffmpeg failed'}`
     );
   }
+  onProgress?.(1);
 }
 
 /**

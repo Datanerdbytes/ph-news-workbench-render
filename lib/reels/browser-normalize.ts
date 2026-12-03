@@ -1,4 +1,5 @@
 import { loadFfmpegLibs } from "./ffmpeg-loader";
+import { NORMALIZE_JOB_HEADER } from "./normalize-progress";
 
 const CORE_BASE = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
 
@@ -257,37 +258,140 @@ export async function finalizeBakedVideo(
  * when the browser can already play it, and transcode in-browser otherwise.
  * Non-503 failures (e.g. duration validation) still surface as errors.
  */
+/**
+ * Progress reported in phases: the upload (measured by XHR, since fetch cannot
+ * report upload progress), then the server transcode (polled from the prepare
+ * progress endpoint while the POST is in flight), or the in-browser
+ * ffmpeg.wasm transcode.
+ */
+export type NormalizeProgress = {
+  phase: 'uploading' | 'probing' | 'transcoding';
+  /** 0–1, or null while the phase has no measurable progress. */
+  pct: number | null;
+};
+
+const PROGRESS_POLL_MS = 400;
+
+function newNormalizeJobId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function pollNormalizeProgress(
+  jobId: string,
+  onProgress: (progress: NormalizeProgress) => void,
+  stopped: () => boolean
+): void {
+  void (async () => {
+    // Best-effort: the POST itself carries the real outcome; a missed poll
+    // just means the bar keeps its last value (or its indeterminate state).
+    while (!stopped()) {
+      try {
+        const res = await fetch(
+          `/api/reels/prepare/progress?job=${encodeURIComponent(jobId)}`,
+          { cache: 'no-store' }
+        );
+        if (res.ok) {
+          const state = (await res.json()) as {
+            phase?: string;
+            pct?: unknown;
+          };
+          if (state.phase === 'probing' || state.phase === 'transcoding') {
+            onProgress({
+              phase: state.phase,
+              pct: typeof state.pct === 'number' ? state.pct : null,
+            });
+          }
+        }
+      } catch {
+        // Ignore — see above.
+      }
+      await new Promise((resolve) => setTimeout(resolve, PROGRESS_POLL_MS));
+    }
+  })();
+}
+
+function postVideoWithProgress(
+  form: FormData,
+  jobId: string,
+  onProgress: (progress: NormalizeProgress) => void
+): Promise<{ status: number; blob: Blob }> {
+  return new Promise((resolve, reject) => {
+    let polling = true;
+    const stopPolling = () => {
+      polling = false;
+    };
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/reels/prepare');
+    xhr.setRequestHeader(NORMALIZE_JOB_HEADER, jobId);
+    xhr.responseType = 'blob';
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress({ phase: 'uploading', pct: event.loaded / event.total });
+      }
+    };
+    // Only poll once the upload has landed: before that the server has no
+    // job registered, so every poll would 404.
+    xhr.upload.onload = () => {
+      onProgress({ phase: 'uploading', pct: 1 });
+      pollNormalizeProgress(jobId, onProgress, () => !polling);
+    };
+    const fail = () => {
+      stopPolling();
+      reject(new Error('The video could not be normalized.'));
+    };
+    xhr.onload = () => {
+      stopPolling();
+      resolve({ status: xhr.status, blob: xhr.response as Blob });
+    };
+    xhr.onerror = fail;
+    xhr.onabort = fail;
+    xhr.send(form);
+  });
+}
+
 export async function normalizeVideo(
   blob: Blob,
   name: string,
-  onProgress?: (ratio: number) => void
+  onProgress?: (progress: NormalizeProgress) => void
 ): Promise<{ file: File; normalized: boolean; error?: string }> {
   const original = () =>
-    new File([blob], name, { type: blob.type || "video/mp4" });
+    new File([blob], name, { type: blob.type || 'video/mp4' });
   const form = new FormData();
-  form.append("video", blob, name);
-  const res = await fetch("/api/reels/prepare", { method: "POST", body: form });
-  if (res.ok) {
-    const out = await res.blob();
-    const base = name.replace(/\.[^.]+$/, "");
+  form.append('video', blob, name);
+  const report = onProgress ?? (() => {});
+  const res = await postVideoWithProgress(form, newNormalizeJobId(), report);
+  if (res.status >= 200 && res.status < 300) {
+    const out = res.blob;
+    const base = name.replace(/\.[^.]+$/, '');
     return {
-      file: new File([out], `${base}.mp4`, { type: "video/mp4" }),
+      file: new File([out], `${base}.mp4`, { type: 'video/mp4' }),
       normalized: true,
     };
   }
-  const data = (await res.json().catch(() => null)) as { error?: string } | null;
+  const data = (await res.blob
+    .text()
+    .then((text) => JSON.parse(text) as { error?: string } | null)
+    .catch(() => null)) as { error?: string } | null;
   if (res.status !== 503) {
     return {
       file: original(),
       normalized: false,
-      error: data?.error ?? "The video could not be normalized.",
+      error: data?.error ?? 'The video could not be normalized.',
     };
   }
   if (await canBrowserPlay(blob)) {
     return { file: original(), normalized: false };
   }
   try {
-    return { file: await transcodeInBrowser(blob, name, onProgress), normalized: true };
+    return {
+      file: await transcodeInBrowser(blob, name, (ratio) =>
+        onProgress?.({ phase: 'transcoding', pct: ratio })
+      ),
+      normalized: true,
+    };
   } catch (error) {
     return {
       file: original(),
@@ -295,7 +399,7 @@ export async function normalizeVideo(
       error:
         error instanceof Error
           ? error.message
-          : "The video could not be normalized in this browser.",
+          : 'The video could not be normalized in this browser.',
     };
   }
 }
