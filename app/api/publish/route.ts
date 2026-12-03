@@ -26,6 +26,7 @@ import {
   releaseAvatarPublish,
 } from '@/lib/avatar/queue';
 import { deleteStagedBlobs } from '@/lib/blob';
+import { isManagedStagedUrl } from '@/lib/storage';
 import {
   assertAvatarCompositeUrl,
   isAvatarCompositeUrl,
@@ -370,6 +371,24 @@ export async function POST(request: Request) {
               error: finishError instanceof Error ? finishError.name : 'unknown',
             })
           );
+        }
+      }
+    }
+
+    // Clean up staged media for non-avatar posts after successful publish.
+    // This frees up Vercel Blob storage space. Unlike the avatar branch there
+    // is no recovery role for this media, so cleanup runs even when the
+    // activity-log mirror failed above.
+    if (!claimedAvatarId) {
+      const mediaUrls = [
+        ...new Set([videoUrl, ...imageUrls].filter(Boolean)),
+      ].filter((url): url is string => isManagedStagedUrl(url));
+
+      if (mediaUrls.length > 0) {
+        try {
+          await deleteStagedBlobs(mediaUrls);
+        } catch {
+          // Best-effort cleanup - publish already succeeded.
         }
       }
     }
