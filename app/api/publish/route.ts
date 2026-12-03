@@ -376,13 +376,13 @@ export async function POST(request: Request) {
     }
 
     // Clean up staged media for non-avatar posts after successful publish.
-    // This frees up Vercel Blob storage space.
-    if (!claimedAvatarId && scheduledPostId != null) {
+    // This frees up Vercel Blob storage space. Unlike the avatar branch there
+    // is no recovery role for this media, so cleanup runs even when the
+    // activity-log mirror failed above.
+    if (!claimedAvatarId) {
       const mediaUrls = [
-        videoUrl,
-        ...(Array.isArray(body?.imageUrls) ? body.imageUrls : []),
-        ...(typeof body?.imageUrl === 'string' ? [body.imageUrl] : []),
-      ].filter((url): url is string => Boolean(url) && isManagedStagedUrl(url));
+        ...new Set([videoUrl, ...imageUrls].filter(Boolean)),
+      ].filter((url): url is string => isManagedStagedUrl(url));
 
       if (mediaUrls.length > 0) {
         try {
