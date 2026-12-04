@@ -138,6 +138,57 @@ describe('GET /api/live/preview', () => {
     );
   });
 
+  // YouTube live DVR manifests (playlist_duration=3600) carry a full hour of
+  // segment URIs and run several MB — past the old 1 MiB cap, which 502'd
+  // every fetch and starved the player into its "took too long" deadline.
+  it('serves a multi-megabyte live DVR playlist that exceeds the old 1 MiB cap', async () => {
+    const lines = ['#EXTM3U'];
+    for (let i = 0; i < 12000; i += 1) {
+      lines.push(
+        `https://rr5---sn-2aqu-jbtl.googlevideo.com/videoplayback/id/seg-${i}-0123456789abcdef0123456789abcdef0123456789.ts`
+      );
+    }
+    const body = lines.join('\n');
+    expect(body.length).toBeGreaterThan(1_048_576);
+    fetchPublicSourceMock.mockResolvedValueOnce(
+      jsonResponse(body, { 'content-type': 'application/vnd.apple.mpegurl' })
+    );
+
+    const res = await GET(previewRequest(MANIFEST_URL));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe(
+      'application/vnd.apple.mpegurl'
+    );
+    const text = await res.text();
+    expect(text).toContain('#EXTM3U');
+    expect(text).toContain(
+      `/api/live/preview?url=${encodeURIComponent(
+        'https://rr5---sn-2aqu-jbtl.googlevideo.com/videoplayback/id/seg-5999-0123456789abcdef0123456789abcdef0123456789.ts'
+      )}`
+    );
+  });
+
+  it('still refuses a playlist beyond the raised cap', async () => {
+    const lines = ['#EXTM3U'];
+    // ~9 MB of segment URIs — past MAX_PLAYLIST_BYTES.
+    for (let i = 0; i < 75000; i += 1) {
+      lines.push(
+        `https://rr5---sn-2aqu-jbtl.googlevideo.com/videoplayback/id/seg-${i}-0123456789abcdef0123456789abcdef0123456789abcdef.ts`
+      );
+    }
+    fetchPublicSourceMock.mockResolvedValueOnce(
+      jsonResponse(lines.join('\n'), {
+        'content-type': 'application/vnd.apple.mpegurl',
+      })
+    );
+
+    const res = await GET(previewRequest(MANIFEST_URL));
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: expect.any(String) });
+  });
+
   it('refuses an upstream that declares an active content-type', async () => {
     fetchPublicSourceMock.mockResolvedValueOnce(
       jsonResponse('<html>steal</html>', { 'content-type': 'text/html' })

@@ -97,4 +97,53 @@ describe("narration captions", () => {
     expect(scales.some((scale) => scale > 1)).toBe(true);
     expect(translates.every(([, y]) => y === 1306)).toBe(true);
   });
+
+  it("shrinks long words so they never clip the canvas edges", () => {
+    const scales: number[] = [];
+    let font = "";
+    const ctx = {
+      get font() {
+        return font;
+      },
+      set font(value: string) {
+        font = value;
+      },
+      textAlign: "",
+      textBaseline: "",
+      lineJoin: "",
+      lineWidth: 0,
+      strokeStyle: "",
+      fillStyle: "",
+      save() {},
+      restore() {},
+      translate() {},
+      scale(_x: number, y: number) {
+        scales.push(y);
+      },
+      // 10px per character — the 120-char word measures 1200px, wider than
+      // the 972px safe area of a 1080px canvas at the default font size.
+      measureText(text: string) {
+        return { width: text.length * 10 };
+      },
+      strokeText() {},
+      fillText() {},
+    } as unknown as CanvasRenderingContext2D;
+    const word = "a".repeat(120);
+    const cues = buildNarrationCaptionCues([
+      { text: word, offsetMs: 0, durationMs: 400 },
+    ]);
+
+    drawNarrationCaptions(ctx, cues, 200, { width: 1080, height: 1920 });
+
+    const defaultSize = Math.round(1080 * 0.07);
+    const reportedSize = Number(font.match(/^700 (\d+)px/)?.[1]);
+    expect(reportedSize).toBeLessThan(defaultSize);
+    // Peak scale stays inside the canvas: the word's rendered extent
+    // (1200px * scale / 2 from center) never reaches the edges.
+    for (const scale of scales) {
+      expect(600 * scale).toBeLessThanOrEqual(1080 / 2);
+    }
+    // The word still bounces above its fitted size.
+    expect(scales.some((scale) => scale > 972 / 1200)).toBe(true);
+  });
 });

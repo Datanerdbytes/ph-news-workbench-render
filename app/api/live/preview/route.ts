@@ -16,7 +16,13 @@ export const dynamic = 'force-dynamic';
 
 const PLAYLIST_TAG = '#EXTM3U';
 const MAX_REDIRECTS = 3;
+/** Bounded prefix for per-chunk active-markup sniffing. */
 const MAX_SNIFF_BYTES = 1_048_576;
+/** Live DVR playlists (a full hour window of segment URIs) run several MB —
+ * far past the old 1 MiB cap, which 502'd every YouTube live manifest and
+ * starved the player into its "took too long to load" deadline. The whole
+ * playlist must be buffered anyway: URIs are rewritten before serving. */
+const MAX_PLAYLIST_BYTES = 8_388_608;
 /** Binary bodies start streaming once this small prefix is proven inert. */
 const BINARY_PREFIX_BYTES = 65_536;
 const SECURITY_HEADERS = {
@@ -195,7 +201,7 @@ async function streamPreview(
 
 /**
  * Sniffs the bounded prefix of the upstream body. Playlists are collected
- * (≤1 MiB), rewritten, and served as `application/vnd.apple.mpegurl`.
+ * (≤MAX_PLAYLIST_BYTES — live DVR windows run several MB), rewritten, and served as `application/vnd.apple.mpegurl`.
  * Everything else streams through FORCED to `application/octet-stream` with
  * the sandbox CSP and `nosniff` — an upstream response can never carry
  * active content (HTML/SVG/JS) into this origin, whatever its declared
@@ -211,6 +217,8 @@ async function classifyAndStream(
   const buffered: Uint8Array[] = [];
   let bufferedBytes = 0;
   let playlist = false;
+  let sniffText = '';
+  let sniffComplete = false;
 
   try {
     if (looksActiveContentType(declaredType)) {
@@ -224,26 +232,29 @@ async function classifyAndStream(
       const chunk = next.value;
       buffered.push(chunk);
       bufferedBytes += chunk.byteLength;
-      const prefix = concatBytes(buffered, bufferedBytes);
-      if (looksActiveMarkup(decodeBytes(prefix))) {
+
+      // Active-markup sniffing runs on the prefix until it reaches its
+      // bound — rescanning the entire growing buffer every chunk would be
+      // quadratic on multi-megabyte live playlists. Anything past the bound
+      // is still covered by the full-body scan before a playlist is served
+      // (and binary bodies stop buffering at BINARY_PREFIX_BYTES anyway).
+      if (!sniffComplete) {
+        sniffText = decodeBytes(concatBytes(buffered, bufferedBytes));
+        if (bufferedBytes >= MAX_SNIFF_BYTES) sniffComplete = true;
+      }
+      if (looksActiveMarkup(sniffText)) {
         await reader.cancel();
         throw new Error('Upstream preview returned active content.');
       }
 
-      const text = decodeBytes(prefix);
-      if (isPlaylistText(text)) playlist = true;
-      if (playlist && bufferedBytes > MAX_SNIFF_BYTES) {
+      if (isPlaylistText(sniffText)) playlist = true;
+      if (playlist && bufferedBytes > MAX_PLAYLIST_BYTES) {
         await reader.cancel();
         throw new Error('Upstream playlist is too large.');
       }
 
-      // Active-markup scanning always runs on the bounded prefix. Once the
-      // prefix is proven inert and the body is not a playlist, start
+      // Once the prefix is proven inert and the body is not a playlist, start
       // streaming immediately — a segment need not wait for the full window.
-      if (looksActiveMarkup(text)) {
-        await reader.cancel();
-        throw new Error('Upstream preview returned active content.');
-      }
       if (!playlist && bufferedBytes >= BINARY_PREFIX_BYTES) {
         return binaryResponse(reader, buffered);
       }

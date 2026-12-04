@@ -33,6 +33,11 @@ export type PumpStatus =
 // manifests (m3u8 and friends) need the native-HLS check or hls.js.
 const DIRECT_FILE_PATTERN = /\.(mp4|webm)(?:[?#]|$)/i;
 const PLAYER_LOAD_TIMEOUT_MS = 45_000;
+// hls.js halts loading on a fatal error but can often resume on its own.
+// Live manifests and segments drop intermittently, so the preview gets a
+// bounded budget of recovery attempts before it declares the stream dead.
+const HLS_NETWORK_RECOVERY_ATTEMPTS = 5;
+const HLS_MEDIA_RECOVERY_ATTEMPTS = 2;
 
 /**
  * Inline preview of a resolved source. The page owns all fetching — this
@@ -69,9 +74,15 @@ export function SourcePreview({
 
     setPlayerError(null);
     let cancelled = false;
-    let hls: { destroy(): void } | null = null;
+    let hls: {
+      destroy(): void;
+      startLoad(): void;
+      recoverMediaError(): void;
+    } | null = null;
     let failed = false;
     let hasMedia = false;
+    let networkRecoveries = 0;
+    let mediaRecoveries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     function clearDeadline() {
@@ -81,6 +92,9 @@ export function SourcePreview({
 
     function onMediaReady() {
       hasMedia = true;
+      // Playback is flowing again — each recovered stretch of stream earns
+      // a fresh network-recovery budget.
+      networkRecoveries = 0;
       clearDeadline();
     }
 
@@ -137,11 +151,28 @@ export function SourcePreview({
         }
         const instance = new Hls();
         hls = instance;
-        // hls.js retries non-fatal errors on its own; a fatal one (dead
-        // manifest, network drop) means the preview is over — tear the
-        // player down and say so instead of crashing.
+        // hls.js retries non-fatal errors on its own; a fatal one stops all
+        // loading, but network and media fatals are recoverable — resume
+        // with startLoad()/recoverMediaError() within budget and only tear
+        // the player down when recovery is exhausted.
         instance.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return;
+          if (
+            data.type === 'networkError' &&
+            networkRecoveries < HLS_NETWORK_RECOVERY_ATTEMPTS
+          ) {
+            networkRecoveries += 1;
+            instance.startLoad();
+            return;
+          }
+          if (
+            data.type === 'mediaError' &&
+            mediaRecoveries < HLS_MEDIA_RECOVERY_ATTEMPTS
+          ) {
+            mediaRecoveries += 1;
+            instance.recoverMediaError();
+            return;
+          }
           fail(
             'The stream stopped playing. Preview the link again to retry.'
           );

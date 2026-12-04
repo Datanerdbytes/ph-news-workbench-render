@@ -100,9 +100,28 @@ export function drawNarrationCaptions(
   const active = getActiveNarrationCaption(cues, timeMs);
   if (!active) return;
 
-  const fontSize = options.fontSize ?? Math.round(options.width * 0.07);
   const margin = options.width * 0.05;
   const maxWidth = options.width - margin * 2;
+  // The active word pops up to 1.18× (bounceScale's peak) and its outline
+  // stroke extends past measureText's advance width, so a long word sized by
+  // the default factor clips past both edges. Shrink the font until the
+  // cue's widest word fits the safe area even at peak bounce.
+  const bouncePeak = 1.18;
+  const strokeFactor = 0.13;
+  let fontSize = options.fontSize ?? Math.round(options.width * 0.07);
+  ctx.font = `700 ${fontSize}px Arial, sans-serif`;
+  const widestWord = active.cue.words.length
+    ? Math.max(
+        ...active.cue.words.map((word) => ctx.measureText(word.text).width)
+      )
+    : 0;
+  if (widestWord > 0) {
+    const needed = widestWord * bouncePeak + fontSize * strokeFactor;
+    if (needed > maxWidth) {
+      fontSize = Math.max(12, Math.floor((fontSize * maxWidth) / needed));
+      ctx.font = `700 ${fontSize}px Arial, sans-serif`;
+    }
+  }
   const wordGap = fontSize * 0.3;
   const y =
     options.position === "bottom"
@@ -120,6 +139,15 @@ export function drawNarrationCaptions(
     widths.reduce((total, width) => total + width, 0) +
     wordGap * Math.max(0, active.cue.words.length - 1);
   const fitScale = totalWidth > maxWidth ? maxWidth / totalWidth : 1;
+  // The bounce multiplies on top of fitScale, so a cue line that already
+  // fills the safe area would widen past it. Cap the active word's pop to
+  // what the margins can absorb — it still bounces, just never off-canvas.
+  const hardLimit = options.width * 0.98;
+  const activeScaledWidth = (widths[active.activeIndex] ?? 0) * fitScale;
+  const maxBounce =
+    activeScaledWidth > 0
+      ? Math.max(1, 1 + (hardLimit - totalWidth * fitScale) / activeScaledWidth)
+      : 1;
   let x = (options.width - totalWidth * fitScale) / 2;
 
   for (let index = 0; index < active.cue.words.length; index += 1) {
@@ -127,7 +155,10 @@ export function drawNarrationCaptions(
     const width = widths[index];
     const centerX = x + (width * fitScale) / 2;
     const isActive = index === active.activeIndex;
-    const scale = fitScale * (isActive ? bounceScale(word, timeMs) : 1);
+    const bounce = isActive
+      ? Math.min(bounceScale(word, timeMs), maxBounce)
+      : 1;
+    const scale = fitScale * bounce;
 
     ctx.save();
     ctx.translate(centerX, y);
