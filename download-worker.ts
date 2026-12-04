@@ -27,6 +27,14 @@ export function pythonExecutable(): string {
   return path.join(os.homedir(), "python-project", "Projects", "YT_DLP", "my_venv", suffix);
 }
 
+export async function canRunYtdlp(python: string = pythonExecutable()): Promise<boolean> {
+  const versionCheck = spawn(python, ["-m", "yt_dlp", "--version"], { stdio: "ignore" });
+  return new Promise<boolean>((resolve) => {
+    versionCheck.once("error", () => resolve(false));
+    versionCheck.once("close", (code) => resolve(code === 0));
+  });
+}
+
 export function downloadRoot(): string {
   return (
     process.env.VIDEO_DOWNLOADER_ROOT ||
@@ -468,6 +476,12 @@ const MAX_ERROR_BACKOFF_MS = 900_000;
 const MAX_CONCURRENT = 2;
 const MAX_ATTEMPTS = 3;
 const STALE_MINUTES = 3;
+// While yt-dlp cannot run, re-check at this interval instead of exiting: a
+// crash loop made launchd respawn the worker forever while queued downloads
+// sat waiting with no explanation (QUA-36).
+const YTDLP_RETRY_MS = 60_000;
+const YT_DLP_OUTAGE_MESSAGE =
+  "The local downloader cannot start yt-dlp. Install it on the downloader machine or point YTDLP_PYTHON at a Python that has it.";
 const WRITE_THROTTLE_MS = 1000;
 const HEARTBEAT_MS = 30_000;
 
@@ -692,19 +706,15 @@ async function main() {
   const sql = neon(process.env.DATABASE_URL);
   const workerId = `worker-${randomUUID()}`;
 
-  const versionCheck = spawn(pythonExecutable(), ["-m", "yt_dlp", "--version"], {
-    stdio: "ignore",
-  });
-  const canRun = await new Promise<boolean>((resolve) => {
-    versionCheck.once("error", () => resolve(false));
-    versionCheck.once("close", (code) => resolve(code === 0));
-  });
-  if (!canRun) {
-    fail(
-      "Could not start yt-dlp. Install it in the Python environment at " +
-        `${pythonExecutable()} or point YTDLP_PYTHON at one that has it.`
+  let ytdlpReady = await canRunYtdlp();
+  if (!ytdlpReady) {
+    console.error(
+      `yt-dlp is not runnable at ${pythonExecutable()}. The worker stays up and retries every ` +
+        `${YTDLP_RETRY_MS / 1000}s; queued downloads wait until it works. Install it in that ` +
+        "Python environment or point YTDLP_PYTHON at one that has it."
     );
   }
+  let announcedYtdlpOutage = false;
 
   let shuttingDown = false;
   const active = new Map<string, ActiveJob>();
@@ -755,11 +765,34 @@ async function main() {
         WHERE status IN ('fetching', 'downloading', 'finalizing')
           AND updated_at < now() - ${STALE_MINUTES} * interval '1 minute'
       `;
-      while (!shuttingDown && active.size < MAX_CONCURRENT) {
-        const job = await claimNextJob(sql, workerId);
-        if (!job) break;
-        busy = true;
-        void runJob(sql, job, active, () => shuttingDown);
+      if (!ytdlpReady) {
+        ytdlpReady = await canRunYtdlp();
+        if (ytdlpReady) {
+          console.log("yt-dlp is available again; picking up downloads.");
+          if (announcedYtdlpOutage) {
+            announcedYtdlpOutage = false;
+            await sql`
+              UPDATE download_jobs
+              SET status_message = 'Waiting for the local downloader…', updated_at = now()
+              WHERE status = 'queued' AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
+            `;
+          }
+        } else if (!announcedYtdlpOutage) {
+          announcedYtdlpOutage = true;
+          await sql`
+            UPDATE download_jobs
+            SET status_message = ${YT_DLP_OUTAGE_MESSAGE}, updated_at = now()
+            WHERE status = 'queued'
+          `;
+        }
+      }
+      if (ytdlpReady) {
+        while (!shuttingDown && active.size < MAX_CONCURRENT) {
+          const job = await claimNextJob(sql, workerId);
+          if (!job) break;
+          busy = true;
+          void runJob(sql, job, active, () => shuttingDown);
+        }
       }
       errorStep = 0;
       lastError = null;
@@ -776,7 +809,9 @@ async function main() {
     }
 
     let delay: number;
-    if (errorStep > 0) {
+    if (!ytdlpReady) {
+      delay = YTDLP_RETRY_MS;
+    } else if (errorStep > 0) {
       delay = Math.min(
         ERROR_BACKOFF_MS * 2 ** (errorStep - 1),
         MAX_ERROR_BACKOFF_MS

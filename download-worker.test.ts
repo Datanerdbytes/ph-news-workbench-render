@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Sql,
   attemptStillOwnsJob,
+  canRunYtdlp,
   claimNextJob,
   blobFileName,
   buildYtdlpArgs,
@@ -38,6 +39,20 @@ describe("downloadRoot", () => {
   it("defaults to ~/Downloads/VideoDownloader", () => {
     vi.stubEnv("VIDEO_DOWNLOADER_ROOT", "");
     expect(downloadRoot()).toBe(path.join(process.env.HOME ?? "", "Downloads", "VideoDownloader"));
+  });
+});
+
+describe("canRunYtdlp", () => {
+  it("is true when the python can run yt_dlp", async () => {
+    expect(await canRunYtdlp("/usr/bin/true")).toBe(true);
+  });
+
+  it("is false when yt_dlp exits nonzero", async () => {
+    expect(await canRunYtdlp("/usr/bin/false")).toBe(false);
+  });
+
+  it("is false when the python cannot start", async () => {
+    expect(await canRunYtdlp("/nonexistent/python-for-tests")).toBe(false);
   });
 });
 
