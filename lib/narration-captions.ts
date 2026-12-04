@@ -137,15 +137,14 @@ export function getActiveNarrationCaption(
   return null;
 }
 
-function bounceScale(word: TtsWordBoundary, timeMs: number): number {
-  const progress = Math.min(1, Math.max(0, (timeMs - word.offsetMs) / 120));
-  return 1 + 0.18 * (1 - (1 - progress) ** 3);
-}
-
 /** 0→1 over the first 120ms a word is active, eased out. */
 function wordEntryProgress(word: TtsWordBoundary, timeMs: number): number {
   const progress = Math.min(1, Math.max(0, (timeMs - word.offsetMs) / 120));
   return 1 - (1 - progress) ** 3;
+}
+
+function bounceScale(word: TtsWordBoundary, timeMs: number): number {
+  return 1 + 0.18 * wordEntryProgress(word, timeMs);
 }
 
 type CaptionWordRender = {
@@ -154,8 +153,6 @@ type CaptionWordRender = {
   offsetYEm: number;
   alpha: number;
   fill: string;
-  /** Words after the spoken ones stay hidden in typewriter style. */
-  visible: boolean;
 };
 
 const ACTIVE_FILL = "#ffe447";
@@ -176,7 +173,6 @@ function renderWord(
       offsetYEm: 0,
       alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
       fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
-      visible: true,
     };
   }
   if (styleId === "wave") {
@@ -186,7 +182,6 @@ function renderWord(
       offsetYEm: -0.3 * lift,
       alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
       fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
-      visible: true,
     };
   }
   if (styleId === "typewriter") {
@@ -194,10 +189,8 @@ function renderWord(
     return {
       scale: 1,
       offsetYEm: 0,
-      alpha: isActive ? 0.3 + 0.7 * entry : 1,
+      alpha: isActive ? entry : 1,
       fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
-      // Only the words spoken so far are on screen.
-      visible: isSpoken || isActive,
     };
   }
   // bounce (default)
@@ -206,7 +199,6 @@ function renderWord(
     offsetYEm: 0,
     alpha: 1,
     fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
-    visible: true,
   };
 }
 
@@ -254,9 +246,18 @@ export function drawNarrationCaptions(
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   const widths = active.cue.words.map((word) => ctx.measureText(word.text).width);
+  const styleId = getNarrationCaptionStyle(options.styleId).id;
+  // Typewriter reserves space only for the words spoken so far, so the
+  // visible run stays centered as it grows; every other style shows and
+  // lays out the whole line.
+  const isVisible =
+    styleId === "typewriter"
+      ? active.cue.words.map((_word, index) => index <= active.activeIndex)
+      : active.cue.words.map(() => true);
+  const visibleWidths = widths.filter((_width, index) => isVisible[index]);
   const totalWidth =
-    widths.reduce((total, width) => total + width, 0) +
-    wordGap * Math.max(0, active.cue.words.length - 1);
+    visibleWidths.reduce((total, width) => total + width, 0) +
+    wordGap * Math.max(0, visibleWidths.length - 1);
   const fitScale = totalWidth > maxWidth ? maxWidth / totalWidth : 1;
   // The bounce multiplies on top of fitScale, so a cue line that already
   // fills the safe area would widen past it. Cap the active word's pop to
@@ -268,9 +269,9 @@ export function drawNarrationCaptions(
       ? Math.max(1, 1 + (hardLimit - totalWidth * fitScale) / activeScaledWidth)
       : 1;
   let x = (options.width - totalWidth * fitScale) / 2;
-  const styleId = getNarrationCaptionStyle(options.styleId).id;
 
   for (let index = 0; index < active.cue.words.length; index += 1) {
+    if (!isVisible[index]) continue;
     const word = active.cue.words[index];
     const width = widths[index];
     const centerX = x + (width * fitScale) / 2;
@@ -283,10 +284,6 @@ export function drawNarrationCaptions(
       index < active.activeIndex,
       maxBounce,
     );
-    if (!render.visible) {
-      x += width * fitScale + wordGap * fitScale;
-      continue;
-    }
     const scale = fitScale * render.scale;
 
     ctx.save();

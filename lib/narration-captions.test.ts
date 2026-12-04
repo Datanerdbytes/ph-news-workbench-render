@@ -155,6 +155,7 @@ describe("caption styles", () => {
       text: string;
       alpha: number;
       scale: number;
+      x: number;
       y: number;
     }> = [];
     let currentAlpha = 1;
@@ -178,8 +179,8 @@ describe("caption styles", () => {
           currentAlpha = 1;
         },
         restore() {},
-        translate(_x: number, y: number) {
-          drawn.push({ text: "", alpha: currentAlpha, scale: 1, y });
+        translate(x: number, y: number) {
+          drawn.push({ text: "", alpha: currentAlpha, scale: 1, x, y });
         },
         scale(x: number) {
           if (drawn.length) drawn[drawn.length - 1].scale = x;
@@ -242,6 +243,9 @@ describe("caption styles", () => {
     });
 
     expect(drawn.map((word) => word.text)).toEqual(["Hello"]);
+    // The single visible word is centered, not parked at the start of the
+    // full line's width.
+    expect(drawn[0].x).toBe(1080 / 2);
   });
 
   it("wave lifts the active word above the baseline", () => {
