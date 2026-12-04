@@ -130,38 +130,41 @@ export function readAssemblyAiVoiceIds(value: unknown): string[] {
 export const MAX_ELEVENLABS_VOICES = 20;
 export const MAX_ELEVENLABS_VOICE_ID_LENGTH = 64;
 
-// Premade ElevenLabs voice IDs that stay valid without a saved custom list.
+// ElevenLabs Infinity voice IDs. The original premade/Default IDs this list
+// used (Rachel, Adam, Bella, Josh) are deprecated — Default voices are
+// unavailable on accounts created after March 2026 and all expire 2026-12-31
+// (see https://help.elevenlabs.io/hc/en-us/articles/26942950589969).
 export const ELEVENLABS_TTS_VOICES = [
   {
-    id: "21m00Tcm4TlvDq8ikWAM",
+    id: "OZ0L6eISlOejga3XjDFt",
     locale: "en-US",
     language: "en",
     label: "English (US)",
-    name: "Rachel",
+    name: "Talia",
     gender: "Female",
   },
   {
-    id: "pNInz6obpgDQGcFmaJgB",
+    id: "WQP7cQUF5aAS6Axh5yaa",
     locale: "en-US",
     language: "en",
     label: "English (US)",
-    name: "Adam",
+    name: "Elara",
+    gender: "Female",
+  },
+  {
+    id: "gOupLcAkjEnguROwi4oS",
+    locale: "en-US",
+    language: "en",
+    label: "English (US)",
+    name: "Darian",
     gender: "Male",
   },
   {
-    id: "EXAVITQu4vr4xnSDxMaL",
+    id: "fnYMz3F5gMEDGMWcH1ex",
     locale: "en-US",
     language: "en",
     label: "English (US)",
-    name: "Bella",
-    gender: "Female",
-  },
-  {
-    id: "TxGEqnHWrfWFTfGW9XjX",
-    locale: "en-US",
-    language: "en",
-    label: "English (US)",
-    name: "Josh",
+    name: "Finley",
     gender: "Male",
   },
 ] as const satisfies readonly SpeechVoice[];
