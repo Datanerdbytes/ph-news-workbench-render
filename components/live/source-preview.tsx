@@ -282,6 +282,16 @@ export function SourcePreview({
         });
         instance.loadSource(proxyUrl(audioTarget));
         instance.attachMedia(audioEl);
+        // The sync effect only reacts to video events; if the video is
+        // already playing while this attach is still in flight, nothing
+        // else would ever start the audio.
+        const video = videoRef.current;
+        if (video && !video.paused) {
+          const playback = audioEl.play();
+          if (playback && typeof playback.catch === 'function') {
+            playback.catch(() => {});
+          }
+        }
       } catch {
         setAudioFailed(true);
       }
@@ -339,12 +349,12 @@ export function SourcePreview({
     function alignAudio() {
       const seekable = audioEl.seekable;
       if (!seekable.length) return;
-      const target = videoEl.currentTime;
-      if (
-        target < seekable.start(0) ||
-        target > seekable.end(seekable.length - 1)
-      )
-        return;
+      // Clamp rather than skip: a lagging live audio window would otherwise
+      // sit outside the range forever and never resync.
+      const target = Math.min(
+        Math.max(videoEl.currentTime, seekable.start(0)),
+        seekable.end(seekable.length - 1)
+      );
       if (Math.abs(audioEl.currentTime - target) > AUDIO_DRIFT_SECONDS) {
         audioEl.currentTime = target;
       }
@@ -355,12 +365,15 @@ export function SourcePreview({
     video.addEventListener('pause', mirrorPlayback);
     video.addEventListener('ratechange', mirrorRate);
     video.addEventListener('seeked', alignAudio);
+    // Live windows drift without a seek, so correct on the video clock too.
+    video.addEventListener('timeupdate', alignAudio);
     return () => {
       video.removeEventListener('volumechange', mirrorVolume);
       video.removeEventListener('play', mirrorPlayback);
       video.removeEventListener('pause', mirrorPlayback);
       video.removeEventListener('ratechange', mirrorRate);
       video.removeEventListener('seeked', alignAudio);
+      video.removeEventListener('timeupdate', alignAudio);
     };
   }, [audioUrl]);
 

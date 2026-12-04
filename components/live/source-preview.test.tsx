@@ -467,6 +467,34 @@ describe('SourcePreview', () => {
     expect(pause).toHaveBeenCalled();
   });
 
+  it('snaps drifting companion audio back to the video clock, clamped to its window', async () => {
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const audio = document.querySelector('audio') as HTMLAudioElement;
+    // jsdom leaves seekable empty; stand in a 0–100s window.
+    Object.defineProperty(audio, 'seekable', {
+      value: { length: 1, start: () => 0, end: () => 100 },
+      configurable: true,
+    });
+
+    Object.defineProperty(video, 'currentTime', { value: 10, configurable: true });
+    Object.defineProperty(audio, 'currentTime', {
+      value: 5,
+      configurable: true,
+      writable: true,
+    });
+    fireEvent.timeUpdate(video);
+    expect(audio.currentTime).toBe(10);
+
+    // A video clock beyond the audio window clamps to its live edge
+    // instead of being skipped forever.
+    Object.defineProperty(video, 'currentTime', { value: 150 });
+    fireEvent.timeUpdate(video);
+    expect(audio.currentTime).toBe(100);
+  });
+
   it('keeps playing when the companion audio dies and hides the toggle', async () => {
     renderPreview({ audioUrl: AUDIO_MANIFEST_URL, isLive: true });
     await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
