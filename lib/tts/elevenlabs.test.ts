@@ -17,7 +17,7 @@ const audioBytes = new Uint8Array([1, 2, 3]);
 const audioBase64 = Buffer.from(audioBytes).toString("base64");
 const baseInput = {
   text: "Read this now.",
-  voiceId: "21m00Tcm4TlvDq8ikWAM",
+  voiceId: "OZ0L6eISlOejga3XjDFt",
   speed: 1,
   apiKey: "elevenlabs-test-key",
   customVoiceIds: ["custom-voice-id"],
@@ -99,13 +99,13 @@ describe("synthesizeElevenLabsSpeech", () => {
     fetchMock.mockResolvedValue(audioResponse(audioBytes.buffer as ArrayBuffer));
 
     await expect(synthesizeElevenLabsSpeech(baseInput)).resolves.toMatchObject({
-      voiceId: "21m00Tcm4TlvDq8ikWAM",
+      voiceId: "OZ0L6eISlOejga3XjDFt",
       characters: baseInput.text.length,
     });
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe(
-      "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM?output_format=mp3_44100_128",
+      "https://api.elevenlabs.io/v1/text-to-speech/OZ0L6eISlOejga3XjDFt?output_format=mp3_44100_128",
     );
     expect(init).toMatchObject({
       method: "POST",

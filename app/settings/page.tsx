@@ -1166,7 +1166,7 @@ export default function SettingsPage() {
               maxLength={MAX_ELEVENLABS_VOICES * (MAX_ELEVENLABS_VOICE_ID_LENGTH + 1)}
               autoComplete="off"
               spellCheck={false}
-              placeholder={"21m00Tcm4TlvDq8ikWAM\nanother-voice-id"}
+              placeholder={"OZ0L6eISlOejga3XjDFt\nanother-voice-id"}
               className="min-h-11 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
