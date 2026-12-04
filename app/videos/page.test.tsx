@@ -130,6 +130,7 @@ import { toast } from "sonner";
 import VideosPage from "./page";
 
 const bakeMock = bakeAndFinalizeVideo as unknown as Mock;
+const fetchMock = vi.fn();
 
 type SentForm = Record<string, unknown>;
 let sentForms: SentForm[] = [];
@@ -237,6 +238,25 @@ beforeEach(() => {
   serverMin = null;
   serverOffsetMs = null;
   vi.stubGlobal("XMLHttpRequest", FakeXmlHttpRequest);
+  // Narration loads its provider settings on mount, and generating speech or
+  // an avatar needs the browser APIs the bake uses.
+  vi.stubGlobal("AudioContext", class {});
+  vi.stubGlobal("MediaRecorder", class {});
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url === "/api/workspace") {
+      return {
+        ok: true,
+        json: async () => ({
+          ttsProvider: "azure",
+          ttsConfigured: true,
+          assemblyAiVoiceIds: [],
+          elevenLabsVoiceIds: [],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({}) };
+  });
 });
 
 afterEach(() => {
@@ -577,4 +597,174 @@ describe("VideosPage composer", () => {
       );
     }
   );
+});
+
+describe("VideosPage narration", () => {
+  it("bakes the generated voice-over into the published video", async () => {
+    const baked = new File(["baked"], "narrated-video.mp4", {
+      type: "video/mp4",
+    });
+    bakeMock.mockResolvedValue(baked);
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/tts") {
+        return {
+          ok: true,
+          headers: new Headers({ "Content-Type": "audio/mpeg" }),
+          blob: async () => new Blob(["speech"], { type: "audio/mpeg" }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(<VideosPage />);
+    await flush();
+
+    pickVideo();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello world" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByText("Voice-over ready.")).toBeInTheDocument()
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish video/ }));
+    await waitFor(() => expect(sentForms).toHaveLength(1));
+
+    // The generated speech and the original-audio mix are baked in one pass.
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.any(Blob),
+        originalAudioVolume: 0.25,
+        avatarUrl: undefined,
+      })
+    );
+    // The baked file is what gets uploaded, not the original clip.
+    expect((sentForms[0].video as File).name).toBe("narrated-video.mp4");
+    expect(toast.success).toHaveBeenCalledWith("Video published", expect.anything());
+  });
+
+  it("bakes the talking avatar into the published video", async () => {
+    const baked = new File(["baked"], "avatar-composite.mp4", {
+      type: "video/mp4",
+    });
+    bakeMock.mockResolvedValue(baked);
+    const job = {
+      id: "job1",
+      avatarId: "meg-formal",
+      voiceId: "en-PH-RosaNeural",
+      speed: 1,
+      text: "Hello world",
+      status: "completed",
+      statusMessage: "",
+      progress: 1,
+      videoUrl: "https://blob.example/avatar.mp4",
+      outputFormat: "mp4",
+      hasAlpha: false,
+      durationSeconds: 5,
+      error: null,
+      publishState: "ready",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/avatar/syntheses" && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+        expect(payload).toMatchObject({
+          text: "Hello world",
+          avatarId: "meg-formal",
+          voiceId: "en-PH-RosaNeural",
+          speed: 1,
+        });
+        return { ok: true, json: async () => job };
+      }
+      if (url === "/api/avatar/syntheses") {
+        // The mode switch refreshes existing jobs; there are none yet.
+        return { ok: true, json: async () => [] };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(<VideosPage />);
+    await flush();
+
+    pickVideo();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    // The mode switch refreshes existing jobs first; wait for it to settle.
+    await flush();
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello world" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate avatar" }));
+    await waitFor(() =>
+      expect(screen.getByText("Avatar video ready.")).toBeInTheDocument()
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish video/ }));
+    await waitFor(() => expect(sentForms).toHaveLength(1));
+
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        avatarUrl: "/api/avatar/syntheses/job1/video",
+        narration: undefined,
+        originalAudioVolume: 0.25,
+      })
+    );
+    expect((sentForms[0].video as File).name).toBe("avatar-composite.mp4");
+  });
+
+  it("blocks publishing until the selected narration is ready", async () => {
+    render(<VideosPage />);
+    await flush();
+
+    pickVideo();
+    await flush();
+
+    // Voice-over without generated audio cannot publish yet.
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello world" },
+    });
+    await flush();
+    expect(screen.getByRole("button", { name: /Publish video/ })).toBeDisabled();
+
+    // Neither can a talking avatar without a generated avatar video.
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    await flush();
+    expect(screen.getByRole("button", { name: /Publish video/ })).toBeDisabled();
+
+    // Turning narration off re-enables publishing.
+    fireEvent.click(screen.getByRole("button", { name: "Off" }));
+    await flush();
+    expect(screen.getByRole("button", { name: /Publish video/ })).toBeEnabled();
+  });
 });

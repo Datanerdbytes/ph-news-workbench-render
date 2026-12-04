@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Play, TriangleAlert, Upload, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { AssistantChat } from '@/components/assistant-chat';
@@ -36,6 +36,38 @@ import {
 } from '@/components/publishing/media-preview-card';
 import { VideoAnimationPicker } from '@/components/videos/video-animation-picker';
 import { VideoAnimationOverlay } from '@/components/videos/video-animation-overlay';
+import {
+  NarrationModeSelector,
+  type NarrationMode,
+} from '@/components/compose/narration-mode-selector';
+import { TalkingAvatarPanel } from '@/components/compose/talking-avatar-panel';
+import { AvatarOverlayEditor } from '@/components/compose/avatar-overlay-editor';
+import {
+  VideoNarrationPanel,
+  VideoNarrationScript,
+} from '@/components/videos/video-narration-panel';
+import { useTtsNarration } from '@/components/tts/use-tts-narration';
+import { normalizeSpeechText } from '@/lib/tts/text';
+import { defaultVoiceForLanguage, type TtsVoiceId } from '@/lib/tts/voices';
+import {
+  DEFAULT_AVATAR_ID,
+  getAvatar,
+  supportsAvatarTransparency,
+  type AvatarId,
+} from '@/lib/avatar/avatars';
+import {
+  ACTIVE_AVATAR_STATUSES,
+  avatarMediaUrl,
+  preferredAvatarJob,
+  readAvatarJobResponse,
+  type PublicAvatarJob,
+} from '@/lib/avatar/jobs';
+import { useAvatarJobPolling } from '@/lib/avatar/use-avatar-job-polling';
+import { supportsTransparentAvatarPreview } from '@/lib/avatar/output';
+import {
+  DEFAULT_AVATAR_PLACEMENT,
+  type AvatarPlacement,
+} from '@/lib/videos/composition';
 import { bakeAndFinalizeVideo } from '@/lib/videos/bake';
 import {
   attachmentsFromSlots,
@@ -129,6 +161,38 @@ export default function VideosPage() {
     .map((name) => `“${name}”`)
     .join(' + ');
 
+  // Narration: a voice-over generated from a script, or a talking avatar
+  // video overlaid on the footage — baked into the clip when publishing.
+  const [narrationMode, setNarrationMode] = useState<NarrationMode>('off');
+  const narration = useTtsNarration({
+    hasMedia: Boolean(file),
+    mediaKind: 'video',
+    disabled: busy,
+  });
+  const [avatarId, setAvatarId] = useState<AvatarId>(DEFAULT_AVATAR_ID);
+  const [avatarVoiceId, setAvatarVoiceId] = useState<TtsVoiceId>(() =>
+    defaultVoiceForLanguage('en')
+  );
+  const [avatarTransparent, setAvatarTransparent] = useState(false);
+  const [transparencySupported, setTransparencySupported] = useState(true);
+  const [avatarPlacement, setAvatarPlacement] = useState<AvatarPlacement>(
+    DEFAULT_AVATAR_PLACEMENT
+  );
+  const [avatarJob, setAvatarJob] = useState<PublicAvatarJob | null>(null);
+  const [avatarAction, setAvatarAction] = useState<
+    'creating' | 'canceling' | 'removing' | null
+  >(null);
+  const [avatarError, setAvatarError] = useState('');
+  const avatarSequence = useRef(0);
+  const avatarAbortRef = useRef<AbortController | null>(null);
+  const avatarJobRef = useRef<PublicAvatarJob | null>(null);
+  useEffect(() => {
+    avatarJobRef.current = avatarJob;
+  }, [avatarJob]);
+  useEffect(() => {
+    setTransparencySupported(supportsTransparentAvatarPreview());
+  }, []);
+
   // Field values are keyed by slot: the same preset can open and close the
   // video with different text. Attaching seeds the slot with preset defaults.
   function selectAnimation(slot: PresetSlot, presetId: string | null) {
@@ -152,6 +216,234 @@ export default function VideosPage() {
     setAnimLoops({ start: false, middle: false, end: false });
     setAnimValues({});
   }
+
+  function changeNarrationMode(mode: NarrationMode) {
+    setNarrationMode(mode);
+    // Leaving voice-over drops its generated audio; the hook also clears it
+    // when voice-over is re-enabled later, so stale audio never publishes.
+    narration.setEnabled(mode === 'voice');
+    if (mode === 'avatar') void refreshAvatarJobs();
+  }
+
+  function changeAvatar(nextAvatarId: AvatarId) {
+    setAvatarId(nextAvatarId);
+    if (!supportsAvatarTransparency(getAvatar(nextAvatarId))) {
+      setAvatarTransparent(false);
+    }
+  }
+
+  const updateAvatarJob = useCallback((job: PublicAvatarJob | null) => {
+    avatarJobRef.current = job;
+    setAvatarJob(job);
+  }, []);
+
+  async function refreshAvatarJobs() {
+    if (avatarAction || avatarAbortRef.current) return;
+    const requestId = ++avatarSequence.current;
+    const controller = new AbortController();
+    avatarAbortRef.current = controller;
+    try {
+      const response = await fetch('/api/avatar/syntheses', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(data)) {
+        throw new Error(data?.error ?? 'Avatar jobs could not be loaded.');
+      }
+      if (requestId !== avatarSequence.current) return;
+      const preferred = preferredAvatarJob(data as PublicAvatarJob[]);
+      updateAvatarJob(preferred);
+      if (preferred) setAvatarTransparent(preferred.hasAlpha);
+      setAvatarError('');
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestId === avatarSequence.current && !avatarJobRef.current) {
+        setAvatarError(
+          error instanceof Error
+            ? error.message
+            : 'Avatar jobs could not be loaded.'
+        );
+      }
+    } finally {
+      if (requestId === avatarSequence.current) avatarAbortRef.current = null;
+    }
+  }
+
+  async function generateAvatar() {
+    const text = normalizeSpeechText(narration.text);
+    const previous = avatarJobRef.current;
+    if (
+      narrationMode !== 'avatar' ||
+      !text ||
+      Boolean(
+        previous && ACTIVE_AVATAR_STATUSES.includes(previous.status)
+      ) ||
+      (previous !== null && previous.publishState !== 'ready') ||
+      avatarAction ||
+      avatarAbortRef.current ||
+      busy
+    ) {
+      return;
+    }
+    const requestId = ++avatarSequence.current;
+    const controller = new AbortController();
+    avatarAbortRef.current = controller;
+    setAvatarError('');
+    try {
+      if (previous) {
+        setAvatarAction('removing');
+        const removal = await fetch(
+          `/api/avatar/syntheses/${encodeURIComponent(previous.id)}`,
+          { method: 'DELETE', signal: controller.signal }
+        );
+        if (!removal.ok) {
+          const data = await removal.json().catch(() => null);
+          throw new Error(
+            data?.error ?? 'The previous avatar could not be removed.'
+          );
+        }
+        if (requestId !== avatarSequence.current) return;
+        updateAvatarJob(null);
+      }
+      setAvatarAction('creating');
+      const response = await fetch('/api/avatar/syntheses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          avatarId,
+          voiceId: avatarVoiceId,
+          speed: narration.speed,
+          transparent: avatarTransparent,
+        }),
+        signal: controller.signal,
+      });
+      const job = await readAvatarJobResponse(
+        response,
+        'The avatar job could not be created.'
+      );
+      if (requestId !== avatarSequence.current) return;
+      updateAvatarJob(job);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestId === avatarSequence.current) {
+        setAvatarError(
+          error instanceof Error
+            ? error.message
+            : 'The avatar could not be generated.'
+        );
+      }
+    } finally {
+      if (requestId === avatarSequence.current) {
+        avatarAbortRef.current = null;
+        setAvatarAction(null);
+      }
+    }
+  }
+
+  async function cancelAvatar() {
+    const job = avatarJobRef.current;
+    if (
+      !job ||
+      !ACTIVE_AVATAR_STATUSES.includes(job.status) ||
+      avatarAction ||
+      avatarAbortRef.current
+    ) {
+      return;
+    }
+    const requestId = ++avatarSequence.current;
+    const controller = new AbortController();
+    avatarAbortRef.current = controller;
+    setAvatarAction('canceling');
+    setAvatarError('');
+    try {
+      const response = await fetch(
+        `/api/avatar/syntheses/${encodeURIComponent(job.id)}`,
+        { method: 'DELETE', signal: controller.signal }
+      );
+      const cancelled = await readAvatarJobResponse(
+        response,
+        'The avatar job could not be canceled.'
+      );
+      if (requestId !== avatarSequence.current) return;
+      updateAvatarJob(cancelled);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestId === avatarSequence.current) {
+        setAvatarError(
+          error instanceof Error
+            ? error.message
+            : 'The avatar job could not be canceled.'
+        );
+      }
+    } finally {
+      if (requestId === avatarSequence.current) {
+        avatarAbortRef.current = null;
+        setAvatarAction(null);
+      }
+    }
+  }
+
+  async function removeAvatar() {
+    const job = avatarJobRef.current;
+    if (
+      !job ||
+      ACTIVE_AVATAR_STATUSES.includes(job.status) ||
+      job.publishState !== 'ready' ||
+      avatarAction ||
+      avatarAbortRef.current
+    ) {
+      return;
+    }
+    const requestId = ++avatarSequence.current;
+    const controller = new AbortController();
+    avatarAbortRef.current = controller;
+    setAvatarAction('removing');
+    setAvatarError('');
+    try {
+      const response = await fetch(
+        `/api/avatar/syntheses/${encodeURIComponent(job.id)}`,
+        { method: 'DELETE', signal: controller.signal }
+      );
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(data?.error ?? 'The avatar could not be removed.');
+      }
+      if (requestId !== avatarSequence.current) return;
+      updateAvatarJob(null);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestId === avatarSequence.current) {
+        setAvatarError(
+          error instanceof Error
+            ? error.message
+            : 'The avatar could not be removed.'
+        );
+      }
+    } finally {
+      if (requestId === avatarSequence.current) {
+        avatarAbortRef.current = null;
+        setAvatarAction(null);
+      }
+    }
+  }
+
+  const handleAvatarPoll = useCallback(
+    (next: PublicAvatarJob) => {
+      if (avatarJobRef.current?.id !== next.id) return;
+      updateAvatarJob(next);
+    },
+    [updateAvatarJob]
+  );
+  const handleAvatarPollError = useCallback((message: string) => {
+    setAvatarError(message);
+  }, []);
+  useAvatarJobPolling({
+    job: avatarJob,
+    onJob: handleAvatarPoll,
+    onError: handleAvatarPollError,
+  });
 
   function applyVideoFile(next: File | null) {
     // Every pick or clear invalidates an in-flight publish: it must not retry
@@ -250,8 +542,54 @@ export default function VideosPage() {
     </MediaPreviewCard>
   );
 
+  const speechText = normalizeSpeechText(narration.text);
+  const avatarActive = Boolean(
+    avatarJob && ACTIVE_AVATAR_STATUSES.includes(avatarJob.status)
+  );
+  const avatarStale = Boolean(
+    avatarJob &&
+      (avatarJob.text !== speechText ||
+        avatarJob.avatarId !== avatarId ||
+        avatarJob.voiceId !== avatarVoiceId ||
+        avatarJob.speed !== narration.speed ||
+        avatarJob.hasAlpha !== avatarTransparent)
+  );
+  const avatarReady = Boolean(
+    narrationMode === 'avatar' &&
+      avatarJob?.status === 'completed' &&
+      avatarJob.publishState === 'ready' &&
+      avatarJob.videoUrl &&
+      !avatarStale &&
+      !avatarAction
+  );
+  const narrating = narrationMode === 'voice' && narration.ready;
+  let narrationBlockReason: string | undefined;
+  if (narrationMode === 'avatar') {
+    if (!speechText) narrationBlockReason = 'Write a narration script for the avatar';
+    else if (avatarAction) narrationBlockReason = 'Wait for the avatar action to finish';
+    else if (avatarActive)
+      narrationBlockReason = 'Wait for the avatar video to finish generating';
+    else if (avatarStale)
+      narrationBlockReason = 'Regenerate the avatar for the updated script or settings';
+    else if (!avatarJob)
+      narrationBlockReason = 'Generate the avatar video before publishing';
+    else if (avatarJob.publishState !== 'ready')
+      narrationBlockReason =
+        avatarJob.publishState === 'scheduled'
+          ? 'This avatar is already attached to a scheduled post'
+          : 'This avatar video is already being published or has been published';
+    else if (avatarJob.status !== 'completed' || !avatarJob.videoUrl)
+      narrationBlockReason = 'Generate a ready avatar video before publishing';
+  } else if (narrationMode === 'voice') {
+    narrationBlockReason = narration.unavailableReason;
+  }
+
   async function publish() {
     if (!file) return;
+    if (narrationBlockReason) {
+      toast.error(narrationBlockReason);
+      return;
+    }
     if (file.size > MAX_BYTES) {
       toast.error('Videos must be 1 GB or smaller.');
       return;
@@ -310,17 +648,29 @@ export default function VideosPage() {
     setUploadPct(0);
     const generation = fileGeneration.current;
     try {
-      // Bake the attached animations into the footage first — the browser
-      // plays the video once, records the composited canvas and the result is
-      // finalized to a publishable MP4.
+      // Bake the attached animations, and the requested voice-over or talking
+      // avatar, into the footage first — the browser plays the video once,
+      // records the composited canvas and the result is finalized to a
+      // publishable MP4.
+      const avatarBaking =
+        narrationMode === 'avatar' && avatarReady && Boolean(avatarJob?.videoUrl);
       let uploadFile = file;
-      if (animations.length && fileUrl) {
+      if ((animations.length || narrating || avatarBaking) && fileUrl) {
         setBakePct(0);
         try {
           const baked = await bakeAndFinalizeVideo({
             videoUrl: fileUrl,
             attachments: animations,
             values: animValues,
+            narration:
+              narrating && narration.audio ? narration.audio.blob : undefined,
+            avatarUrl:
+              avatarBaking && avatarJob
+                ? avatarMediaUrl(avatarJob.id)
+                : undefined,
+            avatarPlacement: avatarBaking ? avatarPlacement : undefined,
+            originalAudioVolume:
+              narrating || avatarBaking ? narration.originalVolume : undefined,
             onProgress: setBakePct,
           });
           // The route enforces the 1 GB cap after this fallback window; throw
@@ -334,8 +684,12 @@ export default function VideosPage() {
         } catch (error) {
           // A replacement during the bake owns the composer now; the abandoned
           // render's failure is not this clip's business. When the generation
-          // still matches, warn and fall back to the original clip as before.
+          // still matches, an explicitly requested voice-over or avatar fails
+          // the attempt — posting the clip without it would publish something
+          // the user never asked for — while a bare animation failure only
+          // warns and falls back to the original clip.
           if (generation === fileGeneration.current) {
+            if (narrating || avatarBaking) throw error;
             toast.warning('Posting without the animation', {
               description:
                 error instanceof Error
@@ -596,6 +950,80 @@ export default function VideosPage() {
             />
           )}
 
+          {file && (
+            <div className="space-y-3">
+              <NarrationModeSelector
+                mode={narrationMode}
+                onModeChange={changeNarrationMode}
+                disabled={busy}
+              />
+              {narrationMode === 'voice' ? (
+                <>
+                  <VideoNarrationScript
+                    id="video-narration-script"
+                    value={narration.text}
+                    onChange={narration.setText}
+                    sourceText={description}
+                    disabled={busy}
+                    generating={narration.generating}
+                  />
+                  <VideoNarrationPanel narration={narration} disabled={busy} />
+                </>
+              ) : null}
+              {narrationMode === 'avatar' ? (
+                <>
+                  <VideoNarrationScript
+                    id="video-avatar-script"
+                    value={narration.text}
+                    onChange={narration.setText}
+                    sourceText={description}
+                    disabled={busy}
+                    generating={narration.generating}
+                  />
+                  <TalkingAvatarPanel
+                    avatarId={avatarId}
+                    onAvatarChange={changeAvatar}
+                    voiceId={avatarVoiceId}
+                    onVoiceChange={setAvatarVoiceId}
+                    speed={narration.speed}
+                    onSpeedChange={narration.setSpeed}
+                    transparent={avatarTransparent}
+                    onTransparentChange={setAvatarTransparent}
+                    transparencySupported={transparencySupported}
+                    job={avatarJob}
+                    busy={Boolean(avatarAction)}
+                    error={
+                      avatarError ||
+                      (avatarJob?.status === 'failed'
+                        ? avatarJob.error ?? ''
+                        : '')
+                    }
+                    stale={avatarStale}
+                    hasText={Boolean(speechText)}
+                    hasMedia={Boolean(file)}
+                    disabled={busy}
+                    onGenerate={() => void generateAvatar()}
+                    onCancel={() => void cancelAvatar()}
+                    onRemove={() => void removeAvatar()}
+                  />
+                  {avatarReady && avatarJob?.videoUrl ? (
+                    <AvatarOverlayEditor
+                      avatarUrl={avatarMediaUrl(avatarJob.id)}
+                      baseVideoUrl={fileUrl}
+                      images={[]}
+                      placement={avatarPlacement}
+                      onPlacementChange={setAvatarPlacement}
+                      originalAudioVolume={narration.originalVolume}
+                      onOriginalAudioVolumeChange={narration.setOriginalVolume}
+                      transparent={avatarJob.hasAlpha}
+                      disabled={busy}
+                    />
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <FieldLabel htmlFor="video-title" hint={`${title.length}/200`}>
@@ -699,7 +1127,12 @@ export default function VideosPage() {
               variant="brand"
               size="sm"
               onClick={publish}
-              disabled={!file || busy || !pages.selected.length}
+              disabled={
+                !file ||
+                busy ||
+                !pages.selected.length ||
+                Boolean(narrationBlockReason)
+              }
             >
               <Video className="size-3.5" aria-hidden />
               {bakePct != null
