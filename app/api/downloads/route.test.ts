@@ -210,6 +210,36 @@ describe("GET /api/downloads", () => {
     expect(body.jobs).toHaveLength(1);
     expect(body.jobs[0].id).toBe("cloud");
   });
+
+  it("does not surface a running job's in-progress file as a second entry", async () => {
+    // Regression: save_location is only written once the upload succeeds, so
+    // an in-flight job claimed no folder and the disk scan listed the file
+    // yt-dlp was writing as a second activity entry for the same download.
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("VIDEO_DOWNLOADER_ROOT", "/dl");
+    sqlMock.mockResolvedValue([
+      row({
+        id: "cloud",
+        status: "downloading",
+        status_message: "Uploading to the cloud library…",
+      }),
+    ]);
+    discoverDiskDownloadsMock.mockResolvedValue([
+      {
+        id: "disk-1",
+        platform: "YouTube",
+        filePath: "/dl/YouTube/cloud/video.mp4",
+        fileName: "video.mp4",
+        createdAt: 1,
+      },
+    ]);
+
+    const response = await GET(new Request("http://localhost/api/downloads"));
+    const body = await response.json();
+
+    expect(body.jobs).toHaveLength(1);
+    expect(body.jobs[0].id).toBe("cloud");
+  });
 });
 
 describe("POST /api/downloads", () => {

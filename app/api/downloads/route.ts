@@ -2,8 +2,16 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
-import { discoverDiskDownloads, publicDiskDownload } from "@/lib/downloads/disk-jobs";
-import { publicDownloadRow, type DownloadJobRow } from "@/lib/downloads/jobs";
+import {
+  discoverDiskDownloads,
+  downloadRoot,
+  publicDiskDownload,
+} from "@/lib/downloads/disk-jobs";
+import {
+  ACTIVE_DOWNLOAD_STATUSES,
+  publicDownloadRow,
+  type DownloadJobRow,
+} from "@/lib/downloads/jobs";
 import { requireWorkspace, unauthorized } from "@/lib/session";
 import { listYouTubeTranscripts } from "@/lib/transcripts/store";
 import { youtubeTranscriptsEnabled } from "@/lib/transcripts/config";
@@ -85,6 +93,15 @@ export async function GET(request: Request) {
         .map((job) => jobFolderFor(job.saveLocation))
         .filter((folder): folder is string => folder !== null)
     );
+    // A running job owns its folder on the worker's disk before the upload
+    // succeeds and save_location is written, so claim it by the worker's known
+    // layout ({root}/{platform}/{job id}). Without this, the file yt-dlp is
+    // downloading surfaces here as a second activity entry for the same job.
+    for (const job of jobs) {
+      if (ACTIVE_DOWNLOAD_STATUSES.includes(job.status)) {
+        claimedFolders.add(path.join(downloadRoot(), job.platform, job.id));
+      }
+    }
     const diskJobs = (await discoverDiskDownloads())
       .filter((disk) => !claimedFolders.has(jobFolderFor(disk.filePath) ?? ""))
       .map(publicDiskDownload);
