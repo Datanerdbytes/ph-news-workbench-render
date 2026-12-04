@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Play, RotateCcw, Square } from 'lucide-react';
+import { Play, RotateCcw, Square, Volume2, VolumeX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isHlsUrl, proxyUrl } from '@/lib/live/preview-proxy';
 import { cn } from 'cn';
@@ -38,6 +38,13 @@ const PLAYER_LOAD_TIMEOUT_MS = 45_000;
 // bounded budget of recovery attempts before it declares the stream dead.
 const HLS_NETWORK_RECOVERY_ATTEMPTS = 5;
 const HLS_MEDIA_RECOVERY_ATTEMPTS = 2;
+// The companion audio manifest gets a smaller budget than the video: when
+// it dies the preview must keep playing (silently) rather than nag.
+const AUDIO_NETWORK_RECOVERY_ATTEMPTS = 3;
+// audio.currentTime drift beyond this many seconds snaps back to the video
+// clock (both players run off independent live windows, so small drift is
+// normal and constant correction would stutter the audio).
+const AUDIO_DRIFT_SECONDS = 0.5;
 
 /**
  * Inline preview of a resolved source. The page owns all fetching — this
@@ -51,16 +58,28 @@ const HLS_MEDIA_RECOVERY_ATTEMPTS = 2;
  * URL at all (the pump pipes it through yt-dlp), so it renders a calm
  * "preview unavailable" card instead of a player — that is a normal state,
  * not an error.
+ *
+ * Some live sources (YouTube in particular) only expose a video-only
+ * manifest plus a separate audio-only one; resolve returns the latter as
+ * `audioUrl`. The video element then has no audio track, so the browser
+ * disables its native mute control — instead the preview plays `audioUrl`
+ * in a hidden, synced `<audio>` element and offers its own mute toggle.
  */
 export function SourcePreview({
   playableUrl,
+  audioUrl,
   mode,
   title,
   isLive,
   extractor,
 }: ResolvedSource) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playerError, setPlayerError] = useState<string | null>(null);
+  // Mute state mirrors video.muted so the toggle label follows any other
+  // volumechange; the companion audio always starts muted for autoplay.
+  const [muted, setMuted] = useState(true);
+  const [audioFailed, setAudioFailed] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -216,6 +235,159 @@ export function SourcePreview({
     };
   }, [playableUrl]);
 
+  // The companion audio manifest always rides hls.js through the preview
+  // proxy (audioUrl only ever comes from an HLS live source) and plays in
+  // a hidden element — the visible video stays muted throughout, so the
+  // browser's autoplay rules never apply to it. A dead audio stream hides
+  // the toggle but never takes the video down with it.
+  useEffect(() => {
+    if (!audioUrl || mode === 'staged') return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    // Local narrowed consts keep the async closure below non-null.
+    const audioEl: HTMLAudioElement = audio;
+    const audioTarget: string = audioUrl;
+
+    setAudioFailed(false);
+    let cancelled = false;
+    let hls: {
+      destroy(): void;
+      startLoad(): void;
+    } | null = null;
+    let recoveries = 0;
+
+    async function attachAudio() {
+      try {
+        const { default: Hls } = await import('hls.js');
+        if (cancelled) return;
+        if (!Hls.isSupported()) {
+          setAudioFailed(true);
+          return;
+        }
+        const instance = new Hls();
+        hls = instance;
+        instance.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          if (
+            data.type === 'networkError' &&
+            recoveries < AUDIO_NETWORK_RECOVERY_ATTEMPTS
+          ) {
+            recoveries += 1;
+            instance.startLoad();
+            return;
+          }
+          instance.destroy();
+          hls = null;
+          setAudioFailed(true);
+        });
+        instance.loadSource(proxyUrl(audioTarget));
+        instance.attachMedia(audioEl);
+        // The sync effect only reacts to video events; if the video is
+        // already playing while this attach is still in flight, nothing
+        // else would ever start the audio.
+        const video = videoRef.current;
+        if (video && !video.paused) {
+          const playback = audioEl.play();
+          if (playback && typeof playback.catch === 'function') {
+            playback.catch(() => {});
+          }
+        }
+      } catch {
+        setAudioFailed(true);
+      }
+    }
+
+    void attachAudio();
+    return () => {
+      cancelled = true;
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+    };
+  }, [audioUrl, mode]);
+
+  // Keep the hidden audio element following the video the user actually
+  // controls: play/pause, rate, seeks (with drift correction), and volume —
+  // including muted, so the toggle and any native volume change stay in
+  // step on both elements.
+  useEffect(() => {
+    if (!audioUrl) return;
+    const audio = audioRef.current;
+    const video = videoRef.current;
+    if (!audio || !video) return;
+    // Local narrowed consts keep the closures below non-null.
+    const audioEl: HTMLAudioElement = audio;
+    const videoEl: HTMLVideoElement = video;
+
+    audioEl.muted = videoEl.muted;
+    audioEl.volume = videoEl.volume;
+
+    function mirrorVolume() {
+      audioEl.muted = videoEl.muted;
+      audioEl.volume = videoEl.volume;
+      setMuted(videoEl.muted);
+    }
+
+    function mirrorPlayback() {
+      if (videoEl.paused) {
+        audioEl.pause();
+        return;
+      }
+      // jsdom's play() returns undefined; real browsers return a promise
+      // that rejects when autoplay is refused — never worth surfacing.
+      const playback = audioEl.play();
+      if (playback && typeof playback.catch === 'function') {
+        playback.catch(() => {});
+      }
+    }
+
+    function mirrorRate() {
+      audioEl.playbackRate = videoEl.playbackRate;
+    }
+
+    function alignAudio() {
+      const seekable = audioEl.seekable;
+      if (!seekable.length) return;
+      // Clamp rather than skip: a lagging live audio window would otherwise
+      // sit outside the range forever and never resync.
+      const target = Math.min(
+        Math.max(videoEl.currentTime, seekable.start(0)),
+        seekable.end(seekable.length - 1)
+      );
+      if (Math.abs(audioEl.currentTime - target) > AUDIO_DRIFT_SECONDS) {
+        audioEl.currentTime = target;
+      }
+    }
+
+    video.addEventListener('volumechange', mirrorVolume);
+    video.addEventListener('play', mirrorPlayback);
+    video.addEventListener('pause', mirrorPlayback);
+    video.addEventListener('ratechange', mirrorRate);
+    video.addEventListener('seeked', alignAudio);
+    // Live windows drift without a seek, so correct on the video clock too.
+    video.addEventListener('timeupdate', alignAudio);
+    return () => {
+      video.removeEventListener('volumechange', mirrorVolume);
+      video.removeEventListener('play', mirrorPlayback);
+      video.removeEventListener('pause', mirrorPlayback);
+      video.removeEventListener('ratechange', mirrorRate);
+      video.removeEventListener('seeked', alignAudio);
+      video.removeEventListener('timeupdate', alignAudio);
+    };
+  }, [audioUrl]);
+
+  function toggleMute() {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    setMuted(video.muted);
+    // volumechange mirrors this to the audio element in real browsers;
+    // set it here too so tests (and odd browsers) stay consistent.
+    const audio = audioRef.current;
+    if (audio) audio.muted = video.muted;
+  }
+
   const staged = mode === 'staged';
 
   return (
@@ -241,6 +413,24 @@ export function SourcePreview({
             {extractor}
           </span>
         )}
+        {/* A video-only manifest leaves the native mute button disabled —
+            this toggle drives the companion audio element instead. */}
+        {audioUrl && !staged && !audioFailed && (
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={muted ? 'Unmute preview' : 'Mute preview'}
+            aria-pressed={!muted}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {muted ? (
+              <VolumeX className="size-3" aria-hidden />
+            ) : (
+              <Volume2 className="size-3" aria-hidden />
+            )}
+            {muted ? 'Muted' : 'Sound on'}
+          </button>
+        )}
       </div>
       {staged ? (
         // Same footprint as the player above so the card keeps its shape,
@@ -256,7 +446,9 @@ export function SourcePreview({
       ) : (
         <>
           {/* muted + playsInline keep an autoplaying live preview allowed in
-              every browser; controls leave the user in charge of playback. */}
+              every browser; controls leave the user in charge of playback.
+              When the source is video-only, sound comes from the hidden
+              companion audio element below, synced to this video. */}
           <video
             ref={videoRef}
             muted
@@ -264,6 +456,9 @@ export function SourcePreview({
             controls
             className="aspect-video w-full bg-black"
           />
+          {audioUrl && !staged && (
+            <audio ref={audioRef} className="hidden" aria-hidden />
+          )}
           {playerError && (
             <p
               role="alert"

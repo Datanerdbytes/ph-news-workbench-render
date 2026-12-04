@@ -68,6 +68,7 @@ beforeEach(() => {
 });
 
 const MANIFEST_URL = 'https://cdn.example/live.m3u8';
+const AUDIO_MANIFEST_URL = 'https://cdn.example/live-audio-128.m3u8';
 const FILE_URL = 'https://cdn.example/clip.mp4?token=1';
 
 /** Where the browser should actually load an HLS manifest: the proxy. */
@@ -398,6 +399,128 @@ describe('SourcePreview', () => {
     expect(hlsMock.Hls).not.toHaveBeenCalled();
     // A staged resolve is not a failure — no alert styling anywhere.
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // Video-only live sources resolve with a separate audio-only manifest.
+  // The video element then has no audio track, so the browser disables its
+  // native mute control — the preview must play the companion audio itself
+  // and offer a working mute toggle.
+  it('plays a video-only source through a hidden companion audio element', async () => {
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL, isLive: true });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+
+    const [, audioInstance] = hlsMock.instances;
+    const [loadedUrl] = audioInstance.loadSource.mock.calls[0] as [string];
+    const loaded = new URL(loadedUrl, window.location.href);
+    expect(loaded.pathname).toBe('/api/live/preview');
+    expect(loaded.searchParams.get('url')).toBe(AUDIO_MANIFEST_URL);
+    expect(audioInstance.attachMedia).toHaveBeenCalledWith(
+      expect.any(HTMLAudioElement)
+    );
+
+    expect(document.querySelector('audio')).not.toBeNull();
+  });
+
+  it('does not render companion audio without an audioUrl', () => {
+    renderPreview();
+    expect(document.querySelector('audio')).toBeNull();
+    expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
+  });
+
+  it('starts muted and unmutes the companion audio from the toggle', async () => {
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const audio = document.querySelector('audio') as HTMLAudioElement;
+    expect(video.muted).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /unmute preview/i }));
+    expect(video.muted).toBe(false);
+    expect(audio.muted).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /mute preview/i }));
+    expect(video.muted).toBe(true);
+    expect(audio.muted).toBe(true);
+  });
+
+  it('follows the video playback state in the companion audio', async () => {
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue(undefined);
+    const pause = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+
+    // jsdom keeps `paused` true forever; mirror a playing video first.
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    fireEvent.play(video);
+    expect(play).toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    fireEvent.pause(video);
+    expect(pause).toHaveBeenCalled();
+  });
+
+  it('snaps drifting companion audio back to the video clock, clamped to its window', async () => {
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const audio = document.querySelector('audio') as HTMLAudioElement;
+    // jsdom leaves seekable empty; stand in a 0–100s window.
+    Object.defineProperty(audio, 'seekable', {
+      value: { length: 1, start: () => 0, end: () => 100 },
+      configurable: true,
+    });
+
+    Object.defineProperty(video, 'currentTime', { value: 10, configurable: true });
+    Object.defineProperty(audio, 'currentTime', {
+      value: 5,
+      configurable: true,
+      writable: true,
+    });
+    fireEvent.timeUpdate(video);
+    expect(audio.currentTime).toBe(10);
+
+    // A video clock beyond the audio window clamps to its live edge
+    // instead of being skipped forever.
+    Object.defineProperty(video, 'currentTime', { value: 150 });
+    fireEvent.timeUpdate(video);
+    expect(audio.currentTime).toBe(100);
+  });
+
+  it('keeps playing when the companion audio dies and hides the toggle', async () => {
+    renderPreview({ audioUrl: AUDIO_MANIFEST_URL, isLive: true });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+    const [videoInstance, audioInstance] = hlsMock.instances;
+
+    const onAudioError = audioInstance.on.mock.calls.find(
+      ([event]) => event === 'hlsError'
+    )?.[1] as (event: string, data: { fatal: boolean }) => void;
+    act(() => {
+      onAudioError('hlsError', { fatal: true });
+    });
+
+    expect(audioInstance.destroy).toHaveBeenCalledTimes(1);
+    // The video player is untouched and no failure alert appears.
+    expect(videoInstance.destroy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
+  });
+
+  it('destroys both players on unmount', async () => {
+    const { unmount } = renderPreview({ audioUrl: AUDIO_MANIFEST_URL });
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(2));
+    unmount();
+    for (const instance of hlsMock.instances) {
+      expect(instance.destroy).toHaveBeenCalledTimes(1);
+    }
   });
 });
 
