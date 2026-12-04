@@ -24,7 +24,58 @@ export type NarrationCaptionDrawOptions = {
   height: number;
   position?: "center" | "lower" | "bottom";
   fontSize?: number;
+  styleId?: NarrationCaptionStyleId;
 };
+
+export type NarrationCaptionStyleId =
+  | "bounce"
+  | "fade"
+  | "wave"
+  | "typewriter";
+
+export type NarrationCaptionStyle = {
+  id: NarrationCaptionStyleId;
+  label: string;
+  description: string;
+};
+
+/** Subtitle animations offered in the composer; the first entry is the default. */
+export const NARRATION_CAPTION_STYLES: NarrationCaptionStyle[] = [
+  {
+    id: "bounce",
+    label: "Bounce",
+    description: "Each word pops in with a springy bounce.",
+  },
+  {
+    id: "fade",
+    label: "Karaoke fade",
+    description: "Words light up as they are spoken.",
+  },
+  {
+    id: "wave",
+    label: "Wave",
+    description: "The active word lifts off the line.",
+  },
+  {
+    id: "typewriter",
+    label: "Typewriter",
+    description: "Words appear one by one.",
+  },
+];
+
+const DEFAULT_CAPTION_STYLE: NarrationCaptionStyleId = "bounce";
+
+export function getNarrationCaptionStyle(
+  styleId: string | null | undefined,
+): NarrationCaptionStyle {
+  const id = NARRATION_CAPTION_STYLES.some((style) => style.id === styleId)
+    ? (styleId as NarrationCaptionStyleId)
+    : DEFAULT_CAPTION_STYLE;
+  return (
+    NARRATION_CAPTION_STYLES.find((style) => style.id === id) ??
+    NARRATION_CAPTION_STYLES[0]
+  );
+}
 
 export function buildNarrationCaptionCues(
   boundaries: TtsWordBoundary[],
@@ -86,9 +137,69 @@ export function getActiveNarrationCaption(
   return null;
 }
 
-function bounceScale(word: TtsWordBoundary, timeMs: number): number {
+/** 0→1 over the first 120ms a word is active, eased out. */
+function wordEntryProgress(word: TtsWordBoundary, timeMs: number): number {
   const progress = Math.min(1, Math.max(0, (timeMs - word.offsetMs) / 120));
-  return 1 + 0.18 * (1 - (1 - progress) ** 3);
+  return 1 - (1 - progress) ** 3;
+}
+
+function bounceScale(word: TtsWordBoundary, timeMs: number): number {
+  return 1 + 0.18 * wordEntryProgress(word, timeMs);
+}
+
+type CaptionWordRender = {
+  scale: number;
+  /** Vertical offset in em relative to the font size; negative lifts up. */
+  offsetYEm: number;
+  alpha: number;
+  fill: string;
+};
+
+const ACTIVE_FILL = "#ffe447";
+const INACTIVE_FILL = "#ffffff";
+const UNSPOKEN_ALPHA = 0.4;
+
+function renderWord(
+  styleId: NarrationCaptionStyleId,
+  word: TtsWordBoundary,
+  timeMs: number,
+  isActive: boolean,
+  isSpoken: boolean,
+  maxScale: number,
+): CaptionWordRender {
+  if (styleId === "fade") {
+    return {
+      scale: 1,
+      offsetYEm: 0,
+      alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+    };
+  }
+  if (styleId === "wave") {
+    const lift = isActive ? wordEntryProgress(word, timeMs) : 0;
+    return {
+      scale: 1,
+      offsetYEm: -0.3 * lift,
+      alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+    };
+  }
+  if (styleId === "typewriter") {
+    const entry = isActive ? wordEntryProgress(word, timeMs) : 1;
+    return {
+      scale: 1,
+      offsetYEm: 0,
+      alpha: isActive ? entry : 1,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+    };
+  }
+  // bounce (default)
+  return {
+    scale: isActive ? Math.min(bounceScale(word, timeMs), maxScale) : 1,
+    offsetYEm: 0,
+    alpha: 1,
+    fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+  };
 }
 
 export function drawNarrationCaptions(
@@ -135,9 +246,18 @@ export function drawNarrationCaptions(
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   const widths = active.cue.words.map((word) => ctx.measureText(word.text).width);
+  const styleId = getNarrationCaptionStyle(options.styleId).id;
+  // Typewriter reserves space only for the words spoken so far, so the
+  // visible run stays centered as it grows; every other style shows and
+  // lays out the whole line.
+  const isVisible =
+    styleId === "typewriter"
+      ? active.cue.words.map((_word, index) => index <= active.activeIndex)
+      : active.cue.words.map(() => true);
+  const visibleWidths = widths.filter((_width, index) => isVisible[index]);
   const totalWidth =
-    widths.reduce((total, width) => total + width, 0) +
-    wordGap * Math.max(0, active.cue.words.length - 1);
+    visibleWidths.reduce((total, width) => total + width, 0) +
+    wordGap * Math.max(0, visibleWidths.length - 1);
   const fitScale = totalWidth > maxWidth ? maxWidth / totalWidth : 1;
   // The bounce multiplies on top of fitScale, so a cue line that already
   // fills the safe area would widen past it. Cap the active word's pop to
@@ -151,22 +271,29 @@ export function drawNarrationCaptions(
   let x = (options.width - totalWidth * fitScale) / 2;
 
   for (let index = 0; index < active.cue.words.length; index += 1) {
+    if (!isVisible[index]) continue;
     const word = active.cue.words[index];
     const width = widths[index];
     const centerX = x + (width * fitScale) / 2;
     const isActive = index === active.activeIndex;
-    const bounce = isActive
-      ? Math.min(bounceScale(word, timeMs), maxBounce)
-      : 1;
-    const scale = fitScale * bounce;
+    const render = renderWord(
+      styleId,
+      word,
+      timeMs,
+      isActive,
+      index < active.activeIndex,
+      maxBounce,
+    );
+    const scale = fitScale * render.scale;
 
     ctx.save();
-    ctx.translate(centerX, y);
+    ctx.globalAlpha = render.alpha;
+    ctx.translate(centerX, y + render.offsetYEm * fontSize);
     ctx.scale(scale, scale);
     ctx.lineJoin = "round";
     ctx.lineWidth = fontSize * 0.13;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.82)";
-    ctx.fillStyle = isActive ? "#ffe447" : "#ffffff";
+    ctx.fillStyle = render.fill;
     ctx.strokeText(word.text, -width / 2, 0);
     ctx.fillText(word.text, -width / 2, 0);
     ctx.restore();

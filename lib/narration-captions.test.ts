@@ -3,6 +3,7 @@ import {
   buildNarrationCaptionCues,
   drawNarrationCaptions,
   getActiveNarrationCaption,
+  getNarrationCaptionStyle,
 } from "./narration-captions";
 
 const boundaries = [
@@ -145,5 +146,120 @@ describe("narration captions", () => {
     }
     // The word still bounces above its fitted size.
     expect(scales.some((scale) => scale > 972 / 1200)).toBe(true);
+  });
+});
+
+describe("caption styles", () => {
+  function makeCtx() {
+    const drawn: Array<{
+      text: string;
+      alpha: number;
+      scale: number;
+      x: number;
+      y: number;
+    }> = [];
+    let currentAlpha = 1;
+    return {
+      drawn,
+      ctx: {
+        font: "",
+        textAlign: "",
+        textBaseline: "",
+        lineJoin: "",
+        lineWidth: 0,
+        strokeStyle: "",
+        fillStyle: "",
+        get globalAlpha() {
+          return currentAlpha;
+        },
+        set globalAlpha(value: number) {
+          currentAlpha = value;
+        },
+        save() {
+          currentAlpha = 1;
+        },
+        restore() {},
+        translate(x: number, y: number) {
+          drawn.push({ text: "", alpha: currentAlpha, scale: 1, x, y });
+        },
+        scale(x: number) {
+          if (drawn.length) drawn[drawn.length - 1].scale = x;
+        },
+        measureText(text: string) {
+          return { width: text.length * 10 };
+        },
+        strokeText() {},
+        fillText(text: string) {
+          const entry = drawn[drawn.length - 1];
+          if (entry) {
+            entry.text = text;
+            entry.alpha = currentAlpha;
+          }
+        },
+      } as unknown as CanvasRenderingContext2D,
+    };
+  }
+
+  it("falls back to the bounce style for unknown or missing ids", () => {
+    expect(getNarrationCaptionStyle("nope").id).toBe("bounce");
+    expect(getNarrationCaptionStyle(undefined).id).toBe("bounce");
+  });
+
+  it("bounce still pops the active word by default", () => {
+    const cues = buildNarrationCaptionCues(boundaries, { maxWordsPerLine: 2 });
+    const { ctx, drawn } = makeCtx();
+
+    drawNarrationCaptions(ctx, cues, 300, { width: 1080, height: 1920 });
+
+    expect(drawn.map((word) => word.text)).toEqual(["Hello", "world"]);
+    expect(drawn[1].scale).toBeGreaterThan(1);
+    expect(drawn[0].scale).toBe(1);
+  });
+
+  it("fade dims the words that have not been spoken yet", () => {
+    const cues = buildNarrationCaptionCues(boundaries, { maxWordsPerLine: 2 });
+    const { ctx, drawn } = makeCtx();
+
+    drawNarrationCaptions(ctx, cues, 100, {
+      width: 1080,
+      height: 1920,
+      styleId: "fade",
+    });
+
+    expect(drawn.map((word) => word.text)).toEqual(["Hello", "world"]);
+    expect(drawn[0].alpha).toBe(1);
+    expect(drawn[1].alpha).toBeLessThan(1);
+    expect(drawn.every((word) => word.scale === 1)).toBe(true);
+  });
+
+  it("typewriter hides the words that have not been spoken yet", () => {
+    const cues = buildNarrationCaptionCues(boundaries, { maxWordsPerLine: 2 });
+    const { ctx, drawn } = makeCtx();
+
+    drawNarrationCaptions(ctx, cues, 100, {
+      width: 1080,
+      height: 1920,
+      styleId: "typewriter",
+    });
+
+    expect(drawn.map((word) => word.text)).toEqual(["Hello"]);
+    // The single visible word is centered, not parked at the start of the
+    // full line's width.
+    expect(drawn[0].x).toBe(1080 / 2);
+  });
+
+  it("wave lifts the active word above the baseline", () => {
+    const cues = buildNarrationCaptionCues(boundaries, { maxWordsPerLine: 2 });
+    const { ctx, drawn } = makeCtx();
+
+    drawNarrationCaptions(ctx, cues, 300, {
+      width: 1080,
+      height: 1920,
+      styleId: "wave",
+    });
+
+    expect(drawn.map((word) => word.text)).toEqual(["Hello", "world"]);
+    expect(drawn.every((word) => word.scale === 1)).toBe(true);
+    expect(drawn[1].y).toBeLessThan(drawn[0].y);
   });
 });

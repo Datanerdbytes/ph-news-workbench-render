@@ -182,7 +182,49 @@ describe("FinalReelPreview narration", () => {
       context,
       expect.any(Array),
       1250,
-      { width: 1080, height: 1920 },
+      { width: 1080, height: 1920, styleId: "bounce" },
+    );
+  });
+
+  it("draws word captions with the picked subtitle animation", () => {
+    const context = {
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    );
+    const raf: { current: FrameRequestCallback | null } = { current: null };
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      raf.current = callback;
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    render(
+      <FinalReelPreview
+        {...baseProps}
+        narrationUrl="blob:narration"
+        narrationState="ready"
+        captionStyleId="typewriter"
+        wordBoundaries={[
+          { text: "Hello", offsetMs: 0, durationMs: 500 },
+          { text: "world", offsetMs: 500, durationMs: 500 },
+        ]}
+      />,
+    );
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    audio.currentTime = 1.25;
+    raf.current?.(0);
+
+    expect(drawNarrationCaptions).toHaveBeenCalledWith(
+      context,
+      expect.any(Array),
+      1250,
+      { width: 1080, height: 1920, styleId: "typewriter" },
     );
   });
 

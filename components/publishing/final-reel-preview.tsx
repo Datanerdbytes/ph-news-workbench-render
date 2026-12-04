@@ -31,6 +31,7 @@ import { drawReelEffect } from '@/lib/reels/effects';
 import {
   buildNarrationCaptionCues,
   drawNarrationCaptions,
+  type NarrationCaptionStyleId,
 } from '@/lib/narration-captions';
 import type { TtsWordBoundary } from '@/lib/tts/boundaries';
 
@@ -70,6 +71,7 @@ export function FinalReelPreview({
   muteOriginalAudio = false,
   wordBoundaries,
   subtitlesEnabled = true,
+  captionStyleId = 'bounce',
   photoSources = null,
   photoPresetId = 'straight',
   photoLoop = false,
@@ -93,6 +95,7 @@ export function FinalReelPreview({
   muteOriginalAudio?: boolean;
   wordBoundaries?: TtsWordBoundary[];
   subtitlesEnabled?: boolean;
+  captionStyleId?: NarrationCaptionStyleId;
   photoSources?: string[] | null;
   photoPresetId?: string;
   photoLoop?: boolean;
@@ -245,6 +248,7 @@ export function FinalReelPreview({
       narrationDuration,
       effectId,
       captionCues: hasCaptionOverlay ? captionCues : undefined,
+      captionStyleId: hasCaptionOverlay ? captionStyleId : undefined,
     });
   }, [
     photoMode,
@@ -264,6 +268,7 @@ export function FinalReelPreview({
     effectId,
     captionCues,
     hasCaptionOverlay,
+    captionStyleId,
   ]);
 
   useEffect(() => {
@@ -337,6 +342,7 @@ export function FinalReelPreview({
         drawNarrationCaptions(ctx, captionCues, captionTime * 1000, {
           width: 1080,
           height: 1920,
+          styleId: captionStyleId,
         });
         ctx.restore();
       }
@@ -346,7 +352,7 @@ export function FinalReelPreview({
       cancelAnimationFrame(raf);
       video.style.transform = '';
     };
-  }, [hasOverlay, hasCaptionOverlay, captionCues, slots, loops, values, videoUrl, effectId, hasNarration]);
+  }, [hasOverlay, hasCaptionOverlay, captionCues, slots, loops, values, videoUrl, effectId, hasNarration, captionStyleId]);
 
   useEffect(() => {
     const video = videoRef.current;

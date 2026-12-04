@@ -59,6 +59,7 @@ import { DEFAULT_SLIDESHOW_PRESET_ID } from '@/lib/videos/slideshow-presets';
 import {
   buildNarrationCaptionCues,
   type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
 } from '@/lib/narration-captions';
 import {
   attachmentsFromSlots,
@@ -106,6 +107,8 @@ export default function ReelsPage() {
   const [effectId, setEffectId] = useState<string | null>(null);
   const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [captionStyleId, setCaptionStyleId] =
+    useState<NarrationCaptionStyleId>('bounce');
   const [caption, setCaption] = useState('');
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledFor, setScheduledFor] = useState(defaultScheduleValue);
@@ -231,6 +234,7 @@ export default function ReelsPage() {
       // Restore video options
       setMuteOriginalAudio(draft.muteOriginalAudio);
       setSubtitlesEnabled(draft.subtitlesEnabled);
+      setCaptionStyleId(draft.captionStyleId ?? 'bounce');
       setShowWaveform(draft.showWaveform);
 
       // Restore caption and slideshow
@@ -284,6 +288,7 @@ export default function ReelsPage() {
     effectId,
     muteOriginalAudio,
     subtitlesEnabled,
+    captionStyleId,
     showWaveform,
     caption,
     slideshowPresetId,
@@ -689,6 +694,7 @@ export default function ReelsPage() {
             showWaveform: submitShowWaveform,
             effectId: submitEffectId,
             captionCues: submitCaptionCues,
+            captionStyleId,
             onProgress: reportRenderProgress,
             signal: controller.signal,
           });
@@ -732,6 +738,7 @@ export default function ReelsPage() {
                   ? submitOriginalVolume
                   : undefined,
               captionCues: submitCaptionCues,
+              captionStyleId,
               effectId: submitEffectId,
               onProgress: reportRenderProgress,
             });
@@ -1216,6 +1223,8 @@ export default function ReelsPage() {
           originalAudioMuted={muteOriginalAudio}
           subtitlesEnabled={subtitlesEnabled}
           onSubtitlesEnabledChange={setSubtitlesEnabled}
+          captionStyleId={captionStyleId}
+          onCaptionStyleIdChange={setCaptionStyleId}
           showWaveform={showWaveform}
           onShowWaveformChange={setShowWaveform}
           disabled={busy || normalizing || photosBusy}
@@ -1349,6 +1358,7 @@ export default function ReelsPage() {
             subtitlesEnabled={
               subtitlesEnabled && providerSupportsWordBoundaries(narration.provider)
             }
+            captionStyleId={captionStyleId}
             photoSources={sourceMode === 'photos' ? photos.map((photo) => photo.url) : null}
             photoPresetId={slideshowPresetId}
             photoLoop={effectiveLoopPhotos}
