@@ -647,6 +647,36 @@ describe("composeFrame", () => {
     );
   });
 
+  it("forwards the caption style to the caption renderer", () => {
+    drawNarrationCaptionsMock.mockClear();
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+
+    composeFrame(
+      ctx,
+      [],
+      2,
+      vi.fn(),
+      undefined,
+      2,
+      captionCues,
+      1.25,
+      "typewriter",
+    );
+
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(
+      ctx,
+      captionCues,
+      1250,
+      { width: 1080, height: 1920, styleId: "typewriter" },
+    );
+  });
+
   function effects(attachments: ReelAttachment[], duration = 30) {
     return planEffects(attachments, duration, {});
   }

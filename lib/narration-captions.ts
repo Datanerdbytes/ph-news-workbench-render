@@ -24,7 +24,58 @@ export type NarrationCaptionDrawOptions = {
   height: number;
   position?: "center" | "lower" | "bottom";
   fontSize?: number;
+  styleId?: NarrationCaptionStyleId;
 };
+
+export type NarrationCaptionStyleId =
+  | "bounce"
+  | "fade"
+  | "wave"
+  | "typewriter";
+
+export type NarrationCaptionStyle = {
+  id: NarrationCaptionStyleId;
+  label: string;
+  description: string;
+};
+
+/** Subtitle animations offered in the composer; the first entry is the default. */
+export const NARRATION_CAPTION_STYLES: NarrationCaptionStyle[] = [
+  {
+    id: "bounce",
+    label: "Bounce",
+    description: "Each word pops in with a springy bounce.",
+  },
+  {
+    id: "fade",
+    label: "Karaoke fade",
+    description: "Words light up as they are spoken.",
+  },
+  {
+    id: "wave",
+    label: "Wave",
+    description: "The active word lifts off the line.",
+  },
+  {
+    id: "typewriter",
+    label: "Typewriter",
+    description: "Words appear one by one.",
+  },
+];
+
+const DEFAULT_CAPTION_STYLE: NarrationCaptionStyleId = "bounce";
+
+export function getNarrationCaptionStyle(
+  styleId: string | null | undefined,
+): NarrationCaptionStyle {
+  const id = NARRATION_CAPTION_STYLES.some((style) => style.id === styleId)
+    ? (styleId as NarrationCaptionStyleId)
+    : DEFAULT_CAPTION_STYLE;
+  return (
+    NARRATION_CAPTION_STYLES.find((style) => style.id === id) ??
+    NARRATION_CAPTION_STYLES[0]
+  );
+}
 
 export function buildNarrationCaptionCues(
   boundaries: TtsWordBoundary[],
@@ -91,6 +142,74 @@ function bounceScale(word: TtsWordBoundary, timeMs: number): number {
   return 1 + 0.18 * (1 - (1 - progress) ** 3);
 }
 
+/** 0→1 over the first 120ms a word is active, eased out. */
+function wordEntryProgress(word: TtsWordBoundary, timeMs: number): number {
+  const progress = Math.min(1, Math.max(0, (timeMs - word.offsetMs) / 120));
+  return 1 - (1 - progress) ** 3;
+}
+
+type CaptionWordRender = {
+  scale: number;
+  /** Vertical offset in em relative to the font size; negative lifts up. */
+  offsetYEm: number;
+  alpha: number;
+  fill: string;
+  /** Words after the spoken ones stay hidden in typewriter style. */
+  visible: boolean;
+};
+
+const ACTIVE_FILL = "#ffe447";
+const INACTIVE_FILL = "#ffffff";
+const UNSPOKEN_ALPHA = 0.4;
+
+function renderWord(
+  styleId: NarrationCaptionStyleId,
+  word: TtsWordBoundary,
+  timeMs: number,
+  isActive: boolean,
+  isSpoken: boolean,
+  maxScale: number,
+): CaptionWordRender {
+  if (styleId === "fade") {
+    return {
+      scale: 1,
+      offsetYEm: 0,
+      alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+      visible: true,
+    };
+  }
+  if (styleId === "wave") {
+    const lift = isActive ? wordEntryProgress(word, timeMs) : 0;
+    return {
+      scale: 1,
+      offsetYEm: -0.3 * lift,
+      alpha: isActive || isSpoken ? 1 : UNSPOKEN_ALPHA,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+      visible: true,
+    };
+  }
+  if (styleId === "typewriter") {
+    const entry = isActive ? wordEntryProgress(word, timeMs) : 1;
+    return {
+      scale: 1,
+      offsetYEm: 0,
+      alpha: isActive ? 0.3 + 0.7 * entry : 1,
+      fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+      // Only the words spoken so far are on screen.
+      visible: isSpoken || isActive,
+    };
+  }
+  // bounce (default)
+  return {
+    scale: isActive ? Math.min(bounceScale(word, timeMs), maxScale) : 1,
+    offsetYEm: 0,
+    alpha: 1,
+    fill: isActive ? ACTIVE_FILL : INACTIVE_FILL,
+    visible: true,
+  };
+}
+
 export function drawNarrationCaptions(
   ctx: CanvasRenderingContext2D,
   cues: NarrationCaptionCue[],
@@ -149,24 +268,35 @@ export function drawNarrationCaptions(
       ? Math.max(1, 1 + (hardLimit - totalWidth * fitScale) / activeScaledWidth)
       : 1;
   let x = (options.width - totalWidth * fitScale) / 2;
+  const styleId = getNarrationCaptionStyle(options.styleId).id;
 
   for (let index = 0; index < active.cue.words.length; index += 1) {
     const word = active.cue.words[index];
     const width = widths[index];
     const centerX = x + (width * fitScale) / 2;
     const isActive = index === active.activeIndex;
-    const bounce = isActive
-      ? Math.min(bounceScale(word, timeMs), maxBounce)
-      : 1;
-    const scale = fitScale * bounce;
+    const render = renderWord(
+      styleId,
+      word,
+      timeMs,
+      isActive,
+      index < active.activeIndex,
+      maxBounce,
+    );
+    if (!render.visible) {
+      x += width * fitScale + wordGap * fitScale;
+      continue;
+    }
+    const scale = fitScale * render.scale;
 
     ctx.save();
-    ctx.translate(centerX, y);
+    ctx.globalAlpha = render.alpha;
+    ctx.translate(centerX, y + render.offsetYEm * fontSize);
     ctx.scale(scale, scale);
     ctx.lineJoin = "round";
     ctx.lineWidth = fontSize * 0.13;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.82)";
-    ctx.fillStyle = isActive ? "#ffe447" : "#ffffff";
+    ctx.fillStyle = render.fill;
     ctx.strokeText(word.text, -width / 2, 0);
     ctx.fillText(word.text, -width / 2, 0);
     ctx.restore();

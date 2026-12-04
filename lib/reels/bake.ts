@@ -2,6 +2,7 @@ import { createAudioMix } from '@/lib/videos/audio-mix';
 import {
   drawNarrationCaptions,
   type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
 } from '@/lib/narration-captions';
 import { drawReelEffect, getReelEffect } from './effects';
 import { MAX_REEL_SECONDS, MIN_REEL_SECONDS } from './limits';
@@ -73,6 +74,7 @@ export type BakeOptions = {
   narration?: Blob;
   originalAudioVolume?: number;
   captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
   effectId?: string | null;
   onProgress?: (fraction: number) => void;
 };
@@ -93,6 +95,7 @@ export function composeFrame(
   effectTime = videoTime,
   captionCues?: NarrationCaptionCue[],
   narrationTime = 0,
+  captionStyleId?: NarrationCaptionStyleId,
 ): void {
   let zoom = 1;
   const frames = plannedFrames(effects, videoTime);
@@ -112,6 +115,7 @@ export function composeFrame(
     drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
       width: DESIGN_W,
       height: DESIGN_H,
+      styleId: captionStyleId,
     });
   }
 }
@@ -129,6 +133,7 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
     narration,
     originalAudioVolume,
     captionCues,
+    captionStyleId,
     effectId,
     onProgress,
   } = options;
@@ -326,6 +331,7 @@ export async function bakeReelAnimation(options: BakeOptions): Promise<Blob> {
             Math.max(playhead, narrationElapsed()),
             captionCues,
             narrationElapsed(),
+            captionStyleId,
           );
           const sourceProgress = sourceDuration
             ? Math.min(1, playhead / sourceDuration)

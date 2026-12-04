@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SlotLoops, SlotSelection } from '@/components/reels/animation-picker';
+import type { NarrationCaptionStyleId } from '@/lib/narration-captions';
 import type { PresetValues } from '@/lib/reels/presets';
 
 const DB_NAME = 'reels-draft-db';
@@ -37,6 +38,8 @@ export type ReelsDraftData = {
   /** Video options */
   muteOriginalAudio: boolean;
   subtitlesEnabled: boolean;
+  /** Subtitle animation; absent in drafts saved before it existed. */
+  captionStyleId?: NarrationCaptionStyleId;
   showWaveform: boolean;
   /** Caption and slideshow */
   caption: string;
@@ -81,6 +84,8 @@ export type ReelsDraftOptions = {
   /** Video options */
   muteOriginalAudio: boolean;
   subtitlesEnabled: boolean;
+  /** Subtitle animation; absent in drafts saved before it existed. */
+  captionStyleId?: NarrationCaptionStyleId;
   showWaveform: boolean;
   /** Caption and slideshow */
   caption: string;
@@ -163,6 +168,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
     effectId,
     muteOriginalAudio,
     subtitlesEnabled,
+    captionStyleId,
     showWaveform,
     caption,
     slideshowPresetId,
@@ -202,6 +208,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
     effectId,
     muteOriginalAudio,
     subtitlesEnabled,
+    captionStyleId,
     showWaveform,
     caption,
     slideshowPresetId,
@@ -229,6 +236,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
       effectId,
       muteOriginalAudio,
       subtitlesEnabled,
+      captionStyleId,
       showWaveform,
       caption,
       slideshowPresetId,
@@ -253,6 +261,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
     effectId,
     muteOriginalAudio,
     subtitlesEnabled,
+    captionStyleId,
     showWaveform,
     caption,
     slideshowPresetId,
@@ -290,6 +299,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
       effectId: state.effectId,
       muteOriginalAudio: state.muteOriginalAudio,
       subtitlesEnabled: state.subtitlesEnabled,
+      captionStyleId: state.captionStyleId,
       showWaveform: state.showWaveform,
       caption: state.caption,
       slideshowPresetId: state.slideshowPresetId,
@@ -406,6 +416,7 @@ export function useReelsDraft(options: ReelsDraftOptions) {
     effectId,
     muteOriginalAudio,
     subtitlesEnabled,
+    captionStyleId,
     showWaveform,
     caption,
     slideshowPresetId,

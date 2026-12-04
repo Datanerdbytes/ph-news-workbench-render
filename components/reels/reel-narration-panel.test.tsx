@@ -166,6 +166,41 @@ describe("ReelNarrationPanel", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("offers the subtitle animation picker while subtitles are on", () => {
+    const onCaptionStyleIdChange = vi.fn();
+    render(
+      <ReelNarrationPanel
+        caption=""
+        narration={controller()}
+        subtitlesEnabled
+        captionStyleId="bounce"
+        onCaptionStyleIdChange={onCaptionStyleIdChange}
+        disabled={false}
+      />,
+    );
+
+    const picker = screen.getByRole("combobox", {
+      name: /Subtitle animation/,
+    });
+    fireEvent.change(picker, { target: { value: "typewriter" } });
+    expect(onCaptionStyleIdChange).toHaveBeenCalledWith("typewriter");
+  });
+
+  it("hides the subtitle animation picker while subtitles are off", () => {
+    render(
+      <ReelNarrationPanel
+        caption=""
+        narration={controller()}
+        subtitlesEnabled={false}
+        disabled={false}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("combobox", { name: /Subtitle animation/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("uses photo-specific copy, hides source volume, and exposes waveform controls", () => {
     const onShowWaveformChange = vi.fn();
     render(
