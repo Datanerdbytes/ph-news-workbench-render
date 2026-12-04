@@ -27,6 +27,15 @@ export function downloadRoot() {
   return path.join(os.homedir(), "Downloads", "VideoDownloader");
 }
 
+/**
+ * The folder the worker downloads a job into: {root}/{platform}/{job id}.
+ * The one place that knows this layout — the disk scan and the downloads
+ * list's running-job folder claim must not drift from it.
+ */
+export function jobFolderOnDisk(platform: string, jobId: string, root = downloadRoot()) {
+  return path.join(root, platform, jobId);
+}
+
 export function diskJobId(relativePath: string) {
   return `disk-${createHash("sha1").update(relativePath).digest("hex").slice(0, 24)}`;
 }
@@ -72,9 +81,10 @@ export async function discoverDiskDownloads(
       continue;
     }
     for (const job of jobs) {
+      const jobFolder = jobFolderOnDisk(platform, job, root);
       let names: string[];
       try {
-        names = await readdir(path.join(root, platform, job));
+        names = await readdir(jobFolder);
       } catch {
         continue;
       }
@@ -92,7 +102,7 @@ export async function discoverDiskDownloads(
         : videoNames;
       let file: { filePath: string; fileName: string; createdAt: number } | null = null;
       for (const name of candidates) {
-        const filePath = path.join(root, platform, job, name);
+        const filePath = path.join(jobFolder, name);
         let info;
         try {
           info = await stat(filePath);
