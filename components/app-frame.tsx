@@ -234,12 +234,23 @@ export function AppFrame({
   const isDesktopNav = useMediaQuery("(min-width: 1024px)");
   const { data: session } = authClient.useSession();
   const connection = useFacebookConnection();
-  // The sidebar's Publishing card mirrors the page selection shared with the
+  // The sidebar's identity card mirrors the page selection shared with the
   // composers, so switching pages anywhere updates it live.
   const { pages: managedPages, selected: selectedPageIds } = useManagedPages();
   const activePublishingPage = managedPages.find(
     (page) => page.id === selectedPageIds[0]
   );
+  // The identity card's connection line — the states the old bottom
+  // "Publishing" card reported before the two cards were merged.
+  const connectionState = connection.loading
+    ? { label: "Checking…", dot: "animate-pulse bg-muted-foreground/50" }
+    : connection.unreachable
+      ? { label: "Status unavailable", dot: "bg-muted-foreground/40" }
+      : connection.connected
+        ? { label: "Connected", dot: "bg-success" }
+        : connection.configured
+          ? { label: "Not connected", dot: "bg-warning" }
+          : { label: "Setup needed", dot: "bg-faint" };
   // Non-Facebook platforms publish to their own channel, not the shared
   // Facebook Page — the sidebar card reflects the section you're in so it
   // never claims "The Daily Buzz" while you're looking at YouTube. Instagram
@@ -396,38 +407,55 @@ export function AppFrame({
           )}
           aria-label="Workspace navigation"
         >
-          <div className="flex items-center gap-2.5 rounded-[10px] border border-border bg-surface-2 px-2.5 py-2">
-            {platformSection ? (
-              <PlatformStatusCard
-                platform={platformSection}
-                status={platformStatusForSection}
+          {/* The sidebar's single identity card: the Page being published to
+              with its live connection state, linking to /accounts where the
+              connection is managed. On platform studios it reports that
+              platform's own state instead (see PlatformStatusCard). */}
+          <div className="flex items-center gap-1 rounded-[10px] border border-border bg-surface-2 px-2.5 py-2">
+            <Link
+              href="/accounts"
+              aria-label="Manage accounts"
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[7px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              {platformSection ? (
+                <PlatformStatusCard
+                  platform={platformSection}
+                  status={platformStatusForSection}
+                />
+              ) : (
+                <>
+                  {activePublishingPage ? (
+                    <PageAvatar
+                      page={activePublishingPage}
+                      className="size-8 rounded-lg text-[11px]"
+                    />
+                  ) : (
+                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink font-heading text-sm font-semibold text-paper">
+                      {initials(workspaceName)}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] font-semibold leading-tight">
+                      {activePublishingPage?.name ?? workspaceName}
+                    </p>
+                    <p className="mt-0.5 flex items-center gap-1 truncate text-[10px] leading-none text-muted-foreground">
+                      <span
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          connectionState.dot
+                        )}
+                        aria-hidden
+                      />
+                      {connectionState.label}
+                    </p>
+                  </div>
+                </>
+              )}
+              <ChevronRight
+                className="size-3.5 shrink-0 text-faint"
+                aria-hidden
               />
-            ) : (
-              <>
-                {activePublishingPage ? (
-                  <PageAvatar
-                    page={activePublishingPage}
-                    className="size-8 rounded-lg text-[11px]"
-                  />
-                ) : (
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink font-heading text-sm font-semibold text-paper">
-                    {initials(workspaceName)}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12.5px] font-semibold leading-tight">
-                    {activePublishingPage?.name ?? workspaceName}
-                  </p>
-                  <p className="mt-0.5 truncate text-[10px] leading-none text-muted-foreground">
-                    {activePublishingPage
-                      ? `Publishing · ${workspaceName}`
-                      : workspace?.role === "editor"
-                        ? "Editor workspace"
-                        : "Owner workspace"}
-                  </p>
-                </div>
-              </>
-            )}
+            </Link>
             <button
               type="button"
               onClick={() => setNavOpen(false)}
@@ -527,64 +555,6 @@ export function AppFrame({
           </nav>
 
           <div className="flex flex-col gap-2.5">
-            <Link
-              href="/accounts"
-              className="rounded-lg border border-border bg-surface-2 px-3 py-2.5 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <p className="text-[9.5px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                Publishing
-              </p>
-              <div className="mt-1.5 flex items-center gap-2">
-                {platformSection ? (
-                  <PlatformStatusCard
-                    platform={platformSection}
-                    status={platformStatusForSection}
-                    compact
-                  />
-                ) : (
-                  <>
-                    {activePublishingPage ? (
-                      <PageAvatar page={activePublishingPage} className="size-5 text-[8px]" />
-                    ) : (
-                      <FacebookMark className="size-5" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[11px] font-semibold leading-tight">
-                        {connection.loading
-                          ? "Checking…"
-                          : connection.connected
-                            ? (activePublishingPage?.name ?? connection.page?.name)
-                            : connection.configured
-                              ? "Connect a Page"
-                              : "Setup needed"}
-                      </p>
-                      <p className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            connection.loading
-                              ? "animate-pulse bg-muted-foreground/50"
-                              : connection.connected
-                                ? "bg-success"
-                                : connection.configured
-                                  ? "bg-warning"
-                                  : "bg-faint"
-                          )}
-                          aria-hidden
-                        />
-                        {connection.loading
-                          ? "Facebook Page"
-                          : connection.connected
-                            ? "Connected"
-                            : "Not connected"}
-                      </p>
-                    </div>
-                  </>
-                )}
-                <ChevronRight className="size-3.5 text-faint" aria-hidden />
-              </div>
-            </Link>
-
             <div ref={accountRef} className="relative">
               <button
                 type="button"

@@ -20,6 +20,8 @@ const hlsMock = vi.hoisted(() => {
     loadSource: ReturnType<typeof vi.fn>;
     attachMedia: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
+    startLoad: ReturnType<typeof vi.fn>;
+    recoverMediaError: ReturnType<typeof vi.fn>;
   }[] = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const Hls: any = Object.assign(
@@ -30,6 +32,8 @@ const hlsMock = vi.hoisted(() => {
         loadSource: vi.fn(),
         attachMedia: vi.fn(),
         destroy: vi.fn(),
+        startLoad: vi.fn(),
+        recoverMediaError: vi.fn(),
       };
       instances.push(instance);
       return instance;
@@ -255,6 +259,91 @@ describe('SourcePreview', () => {
       )
     );
     expect(instance.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a fatal network error with startLoad instead of dying', async () => {
+    renderPreview();
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(1));
+    const [instance] = hlsMock.instances;
+    const onError = instance.on.mock.calls.find(
+      ([event]) => event === 'hlsError'
+    )?.[1] as (event: string, data: { fatal: boolean; type?: string }) => void;
+
+    act(() => {
+      onError('hlsError', { fatal: true, type: 'networkError' });
+    });
+
+    expect(instance.startLoad).toHaveBeenCalledTimes(1);
+    expect(instance.destroy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('recovers a fatal media error with recoverMediaError', async () => {
+    renderPreview();
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(1));
+    const [instance] = hlsMock.instances;
+    const onError = instance.on.mock.calls.find(
+      ([event]) => event === 'hlsError'
+    )?.[1] as (event: string, data: { fatal: boolean; type?: string }) => void;
+
+    act(() => {
+      onError('hlsError', { fatal: true, type: 'mediaError' });
+    });
+
+    expect(instance.recoverMediaError).toHaveBeenCalledTimes(1);
+    expect(instance.destroy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('gives up only after repeated fatal network errors', async () => {
+    renderPreview();
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(1));
+    const [instance] = hlsMock.instances;
+    const onError = instance.on.mock.calls.find(
+      ([event]) => event === 'hlsError'
+    )?.[1] as (event: string, data: { fatal: boolean; type?: string }) => void;
+
+    act(() => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        onError('hlsError', { fatal: true, type: 'networkError' });
+      }
+    });
+    // Still within budget: five recoveries, no failure.
+    expect(instance.startLoad).toHaveBeenCalledTimes(5);
+    expect(instance.destroy).not.toHaveBeenCalled();
+
+    act(() => {
+      onError('hlsError', { fatal: true, type: 'networkError' });
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The stream stopped playing'
+    );
+    expect(instance.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('earns a fresh network-recovery budget once media plays again', async () => {
+    renderPreview();
+    await waitFor(() => expect(hlsMock.instances).toHaveLength(1));
+    const [instance] = hlsMock.instances;
+    const onError = instance.on.mock.calls.find(
+      ([event]) => event === 'hlsError'
+    )?.[1] as (event: string, data: { fatal: boolean; type?: string }) => void;
+
+    act(() => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        onError('hlsError', { fatal: true, type: 'networkError' });
+      }
+    });
+    expect(instance.startLoad).toHaveBeenCalledTimes(5);
+
+    // The stream comes back — the budget resets for the next rough patch.
+    fireEvent.loadedData(document.querySelector('video')!);
+    act(() => {
+      onError('hlsError', { fatal: true, type: 'networkError' });
+    });
+    expect(instance.startLoad).toHaveBeenCalledTimes(6);
+    expect(instance.destroy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('leaves hls.js alone on non-fatal player errors', async () => {
