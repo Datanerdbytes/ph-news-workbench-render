@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -272,10 +273,7 @@ export async function removeSupersededSource(
   try {
     await rm(sourcePath, { force: true });
   } catch (error) {
-    logLine(
-      "console.error",
-      `Could not remove the superseded source ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`
-    );
+    logError(`Could not remove the superseded source ${sourcePath}`, error);
   }
 }
 
@@ -333,10 +331,7 @@ export async function removeSupersededBlobs(
     if (!doomed.length) return;
     await del(doomed);
   } catch (error) {
-    logLine(
-      "console.error",
-      `Could not remove the superseded blobs under ${prefix}: ${error instanceof Error ? error.message : String(error)}`
-    );
+    logError(`Could not remove the superseded blobs under ${prefix}`, error);
   }
 }
 
@@ -485,14 +480,21 @@ const YT_DLP_OUTAGE_MESSAGE =
 // launchd merges the worker's stdout and stderr into one log file without
 // timestamps of its own, which made hour-long outages impossible to date
 // after the fact (QUA-36). Every line gets an ISO stamp.
-export function logLine(
-  level: "console.log" | "console.error",
-  message: string
-): void {
+export function logLine(level: "info" | "error", message: string): void {
   const line = `${new Date().toISOString()} ${message}`;
-  if (level === "console.error") console.error(line);
+  if (level === "error") console.error(line);
   else console.log(line);
 }
+
+export function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function logError(message: string, error?: unknown): void {
+  logLine("error", error === undefined ? message : `${message}: ${errText(error)}`);
+}
+
+const WAITING_MESSAGE = "Waiting for the local downloader…";
 // The managed venv lives outside any checkout, so nothing else recreates it
 // when something deletes it (QUA-36: the whole ~/python-project tree
 // vanished and the worker crash-looped for an hour). Rebuild it from any
@@ -505,12 +507,11 @@ export async function bootstrapYtdlp(): Promise<boolean> {
   const venvPython = pythonExecutable();
   // …/my_venv/bin/python → …/my_venv
   const venvDir = path.dirname(path.dirname(venvPython));
+  // --clear only when the interpreter itself is gone, so a venv that merely
+  // lost its yt-dlp install is repaired in place instead of wiped each retry.
+  const venvArgs = existsSync(venvPython) ? ["-m", "venv", venvDir] : ["-m", "venv", "--clear", venvDir];
   for (const python3 of ["python3", "/usr/bin/python3"]) {
-    const made = await runCommand(
-      python3,
-      ["-m", "venv", "--clear", venvDir],
-      VENV_CREATE_TIMEOUT_MS
-    );
+    const made = await runCommand(python3, venvArgs, VENV_CREATE_TIMEOUT_MS);
     if (made.code !== 0) continue;
     const installed = await runCommand(
       venvPython,
@@ -518,13 +519,10 @@ export async function bootstrapYtdlp(): Promise<boolean> {
       PIP_INSTALL_TIMEOUT_MS
     );
     if (installed.code !== 0) {
-      logLine(
-        "console.error",
-        `yt-dlp self-heal: pip install failed: ${installed.output.slice(-300) || "pip failed"}`
-      );
+      logError(`yt-dlp self-heal: pip install failed: ${installed.output.slice(-300) || "pip failed"}`);
       continue;
     }
-    logLine("console.log", `yt-dlp self-heal: rebuilt the venv at ${venvDir}.`);
+    logLine("info", `yt-dlp self-heal: repaired the venv at ${venvDir}.`);
     return true;
   }
   return false;
@@ -534,23 +532,29 @@ export async function bootstrapYtdlp(): Promise<boolean> {
 // pending or running. The lease is bounded so a SIGKILLed worker can never
 // pin the Mac awake for more than one lease.
 export const SLEEP_GUARD_LEASE_SECONDS = 1800;
+const SLEEP_GUARD_LEASE_MS = SLEEP_GUARD_LEASE_SECONDS * 1000;
 
 export function shouldHoldSleepGuard(input: {
   activeJobs: number;
   claimedThisLoop: boolean;
   ytdlpReady: boolean;
+  hasQueuedJobs: boolean;
 }): boolean {
-  return input.activeJobs > 0 || input.claimedThisLoop || !input.ytdlpReady;
+  return (
+    input.activeJobs > 0 ||
+    input.claimedThisLoop ||
+    (!input.ytdlpReady && input.hasQueuedJobs)
+  );
 }
 
-export function sleepGuardArgs(leaseSeconds: number = SLEEP_GUARD_LEASE_SECONDS): string[] {
+export function sleepGuardArgs(leaseSeconds: number): string[] {
   return ["-i", "-t", String(leaseSeconds)];
 }
 const WRITE_THROTTLE_MS = 1000;
 const HEARTBEAT_MS = 30_000;
 
 function fail(message: string): never {
-  logLine("console.error", message);
+  logLine("error", message);
   process.exit(1);
 }
 
@@ -586,10 +590,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
           AND status IN ('fetching', 'downloading', 'finalizing')
       `;
     } catch (error) {
-      logLine(
-        "console.error",
-        `Could not update job ${job.id}: ${error instanceof Error ? error.message : String(error)}`
-      );
+      logError(`Could not update job ${job.id}`, error);
     }
   }
 
@@ -628,12 +629,9 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         await removeSupersededBlobs(blobJobPrefix(job.workspace_id, job.id), null, job.attemptNumber);
       }
     } catch (error) {
-      logLine(
-        "console.error",
-        `Could not record failure for ${job.id}: ${error instanceof Error ? error.message : String(error)}`
-      );
+      logError(`Could not record failure for ${job.id}`, error);
     }
-    logLine("console.error", `Failed ${job.platform} job ${job.id}: ${message}`);
+    logError(`Failed ${job.platform} job ${job.id}: ${message}`);
     if (active.get(job.id) === entry) active.delete(job.id);
   }
 
@@ -651,7 +649,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
       stdio: ["ignore", "pipe", "pipe"] as const,
     });
     entry.child = child;
-    logLine("console.log", `Downloading ${job.platform} video for job ${job.id}…`);
+    logLine("info", `Downloading ${job.platform} video for job ${job.id}…`);
 
     let stdoutBuffer = "";
     let stderrBuffer = "";
@@ -712,10 +710,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
             supersededSource = state.filePath;
           }
         } catch (error) {
-          logLine(
-            "console.error",
-            `Keeping the original download for job ${job.id}: ${error instanceof Error ? error.message : String(error)}`
-          );
+          logError(`Keeping the original download for job ${job.id}`, error);
         }
 
         state.status = "finalizing";
@@ -749,14 +744,11 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         if (rows.length) {
           await removeSupersededBlobs(blobJobPrefix(job.workspace_id, job.id), blob.url, job.attemptNumber);
           if (supersededSource) await removeSupersededSource(supersededSource, uploadPath);
-          logLine("console.log", `Done: ${uploadName} is in the cloud library.`);
+          logLine("info", `Done: ${uploadName} is in the cloud library.`);
         } else {
           // Only this attempt's unique upload can be removed safely.
           try { await del(blob.url); } catch (error) {
-            logLine(
-              "console.error",
-              `Could not remove stale upload for ${job.id}: ${error instanceof Error ? error.message : String(error)}`
-            );
+            logError(`Could not remove stale upload for ${job.id}`, error);
           }
         }
         if (active.get(job.id) === entry) active.delete(job.id);
@@ -781,36 +773,45 @@ async function main() {
 
   let ytdlpReady = await canRunYtdlp();
   if (!ytdlpReady) {
-    logLine(
-      "console.error",
+    logError(
       `yt-dlp is not runnable at ${pythonExecutable()}. The worker stays up and retries every ` +
         `${YTDLP_RETRY_MS / 1000}s and rebuilds the venv if it can; queued downloads wait until ` +
         "it works. Install it in that Python environment or point YTDLP_PYTHON at one that has it."
     );
+  } else {
+    // A previous run may have announced an outage that has since resolved on
+    // its own; queued jobs must not keep carrying that stale message.
+    try {
+      await sql`
+        UPDATE download_jobs
+        SET status_message = ${WAITING_MESSAGE}, updated_at = now()
+        WHERE status = 'queued' AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
+      `;
+    } catch (error) {
+      logError("Could not clear stale outage messages", error);
+    }
   }
   let announcedYtdlpOutage = false;
 
-  let sleepGuard: ChildProcess | null = null;
-  let sleepGuardExpiresAt = 0;
+  let sleepGuard: { child: ChildProcess; expiresAt: number } | null = null;
 
   function holdSleepGuard() {
     if (process.platform !== "darwin") return;
     const now = Date.now();
-    if (sleepGuard && now < sleepGuardExpiresAt - SLEEP_GUARD_LEASE_SECONDS * 500) return;
-    sleepGuard?.kill();
-    sleepGuard = spawn("caffeinate", sleepGuardArgs(), { stdio: "ignore" });
-    sleepGuard.once("error", () => {
-      sleepGuard = null;
-      sleepGuardExpiresAt = 0;
+    // Refresh while more than half the lease is still ahead of the loop, so a
+    // slow poll iteration can never let the lease lapse mid-work.
+    if (sleepGuard && now < sleepGuard.expiresAt - SLEEP_GUARD_LEASE_MS / 2) return;
+    sleepGuard?.child.kill();
+    const child = spawn("caffeinate", sleepGuardArgs(SLEEP_GUARD_LEASE_SECONDS), { stdio: "ignore" });
+    child.once("error", () => {
+      if (sleepGuard?.child === child) sleepGuard = null;
     });
-    sleepGuardExpiresAt = now + SLEEP_GUARD_LEASE_SECONDS * 1000;
+    sleepGuard = { child, expiresAt: now + SLEEP_GUARD_LEASE_MS };
   }
 
   function releaseSleepGuard() {
-    if (!sleepGuard) return;
-    sleepGuard.kill();
+    sleepGuard?.child.kill();
     sleepGuard = null;
-    sleepGuardExpiresAt = 0;
   }
 
   let shuttingDown = false;
@@ -820,7 +821,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     releaseSleepGuard();
-    logLine("console.log", "Shutting down; requeueing active downloads…");
+    logLine("info", "Shutting down; requeueing active downloads…");
     for (const entry of active.values()) {
       entry.cancelled = true;
       clearInterval(entry.heartbeat);
@@ -835,10 +836,7 @@ async function main() {
           AND status IN ('fetching', 'downloading', 'finalizing')
       `;
     } catch (error) {
-      logLine(
-        "console.error",
-        `Could not requeue active jobs: ${error instanceof Error ? error.message : String(error)}`
-      );
+      logError("Could not requeue active jobs", error);
     }
     process.exit(0);
   }
@@ -846,7 +844,7 @@ async function main() {
   process.once("SIGTERM", () => void shutdown());
 
   logLine(
-    "console.log",
+    "info",
     `Download worker ready (${workerId}). Videos save to ${downloadRoot()} and sync to the cloud library.`
   );
 
@@ -869,26 +867,38 @@ async function main() {
         WHERE status IN ('fetching', 'downloading', 'finalizing')
           AND updated_at < now() - ${STALE_MINUTES} * interval '1 minute'
       `;
+      let hasQueuedJobs = false;
       if (!ytdlpReady) {
         await bootstrapYtdlp();
         ytdlpReady = await canRunYtdlp();
         if (ytdlpReady) {
-          logLine("console.log", "yt-dlp is available again; picking up downloads.");
+          logLine("info", "yt-dlp is available again; picking up downloads.");
           if (announcedYtdlpOutage) {
             announcedYtdlpOutage = false;
             await sql`
               UPDATE download_jobs
-              SET status_message = 'Waiting for the local downloader…', updated_at = now()
-              WHERE status = 'queued' AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
+              SET status_message = ${WAITING_MESSAGE}, updated_at = now()
+              WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+                AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
             `;
           }
-        } else if (!announcedYtdlpOutage) {
-          announcedYtdlpOutage = true;
-          await sql`
-            UPDATE download_jobs
-            SET status_message = ${YT_DLP_OUTAGE_MESSAGE}, updated_at = now()
-            WHERE status = 'queued'
+        } else {
+          if (!announcedYtdlpOutage) {
+            announcedYtdlpOutage = true;
+            await sql`
+              UPDATE download_jobs
+              SET status_message = ${YT_DLP_OUTAGE_MESSAGE}, updated_at = now()
+              WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+            `;
+          }
+          // Only hold the Mac awake when the outage is actually holding work
+          // back; an idle machine with nothing queued may sleep.
+          const queued = await sql`
+            SELECT EXISTS (
+              SELECT 1 FROM download_jobs WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+            ) AS has_queued
           `;
+          hasQueuedJobs = Boolean(queued[0]?.has_queued);
         }
       }
       let claimedThisLoop = false;
@@ -901,7 +911,9 @@ async function main() {
           void runJob(sql, job, active, () => shuttingDown);
         }
       }
-      if (shouldHoldSleepGuard({ activeJobs: active.size, claimedThisLoop, ytdlpReady })) {
+      if (
+        shouldHoldSleepGuard({ activeJobs: active.size, claimedThisLoop, ytdlpReady, hasQueuedJobs })
+      ) {
         holdSleepGuard();
       } else {
         releaseSleepGuard();
@@ -913,10 +925,7 @@ async function main() {
       // then let the backoff below stretch the retry interval.
       const message = error instanceof Error ? error.message : String(error);
       if (message !== lastError) {
-        logLine(
-          "console.error",
-          `Queue poll failed: ${error instanceof Error ? error.message : String(error)}`
-        );
+        logError("Queue poll failed", error);
         lastError = message;
       }
       errorStep = Math.min(errorStep + 1, 10);
@@ -944,7 +953,7 @@ async function main() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
-    logLine("console.error", error instanceof Error ? error.stack ?? error.message : String(error));
+    logLine("error", error instanceof Error ? error.stack ?? error.message : String(error));
     process.exit(1);
   });
 }

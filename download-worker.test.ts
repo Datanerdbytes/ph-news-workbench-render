@@ -53,7 +53,7 @@ describe("logLine", () => {
     const original = console.log;
     console.log = (line: string) => writes.push(line);
     try {
-      logLine("console.log", "hello");
+      logLine("info", "hello");
     } finally {
       console.log = original;
     }
@@ -71,13 +71,25 @@ describe("bootstrapYtdlp", () => {
 
 describe("shouldHoldSleepGuard", () => {
   it("holds the Mac awake while downloads are active or pending", () => {
-    expect(shouldHoldSleepGuard({ activeJobs: 1, claimedThisLoop: false, ytdlpReady: true })).toBe(true);
-    expect(shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: true, ytdlpReady: true })).toBe(true);
-    expect(shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: false })).toBe(true);
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 1, claimedThisLoop: false, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(true);
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: true, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(true);
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: false, hasQueuedJobs: true })
+    ).toBe(true);
   });
 
-  it("releases the Mac when idle and yt-dlp works", () => {
-    expect(shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: true })).toBe(false);
+  it("releases the Mac when there is no pending or active work", () => {
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(false);
+    // An outage holds the Mac only when it is actually holding work back.
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: false, hasQueuedJobs: false })
+    ).toBe(false);
   });
 });
 
