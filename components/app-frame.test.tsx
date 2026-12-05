@@ -140,6 +140,20 @@ describe("AppFrame sign out", () => {
 });
 
 describe("AppFrame publishing card", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  // The sidebar's first child is the identity card, above the <nav>. Scope
+  // to it: since the shortcuts left the Grow group, it is these pages' only
+  // sidebar home.
+  function identityCard() {
+    const sidebar = screen.getByRole("complementary", {
+      name: "Workspace navigation",
+    });
+    return sidebar.firstElementChild as HTMLElement;
+  }
+
   function stubFetchWith(payloads: Record<string, unknown>) {
     vi.stubGlobal(
       "fetch",
@@ -159,6 +173,42 @@ describe("AppFrame publishing card", () => {
       })
     );
   }
+
+  it("keeps the disclosure usable when session storage is unavailable", async () => {
+    pathnameRef.current = "/accounts";
+    stubFetchWith({});
+    const getItem = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new DOMException("Storage is unavailable");
+      });
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("Storage is unavailable");
+      });
+
+    render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    const card = identityCard();
+    const toggle = within(card).getByRole("button", {
+      name: "Platforms and Accounts",
+    });
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(card).getByRole("link", { name: "Accounts" })
+    ).toBeInTheDocument();
+
+    getItem.mockRestore();
+    setItem.mockRestore();
+  });
 
   it("reports the platform state instead of the Facebook Page on /youtube", async () => {
     pathnameRef.current = "/youtube";
@@ -282,6 +332,105 @@ describe("AppFrame publishing card", () => {
     expect(screen.queryByText("Publishing · TikTok")).not.toBeInTheDocument();
     // The workspace fallback name shows while no Page is selected.
     expect(screen.getAllByText(/News Workbench/).length).toBeGreaterThan(0);
+  });
+
+  it("keeps its shortcuts folded until the disclosure arrow is clicked", async () => {
+    pathnameRef.current = "/accounts";
+    stubFetchWith({});
+    render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    const card = identityCard();
+    const toggle = within(card).getByRole("button", {
+      name: "Platforms and Accounts",
+    });
+    // Folded at onset…
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(card).queryByRole("link", { name: "Platforms" })
+    ).not.toBeInTheDocument();
+    expect(
+      within(card).queryByRole("link", { name: "Accounts" })
+    ).not.toBeInTheDocument();
+
+    // …and revealed only by the arrow.
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(card).getByRole("link", { name: "Platforms" })
+    ).toHaveAttribute("href", "/platforms");
+    expect(
+      within(card).getByRole("link", { name: "Accounts" })
+    ).toHaveAttribute("href", "/accounts");
+    expect(within(card).getAllByRole("link")).toHaveLength(2);
+
+    // Only the shortcuts navigate — the Page itself is plain text.
+    expect(
+      screen.queryByRole("link", { name: "Manage accounts" })
+    ).not.toBeInTheDocument();
+    for (const name of screen.getAllByText(/News Workbench/)) {
+      expect(name.closest("a")).toBeNull();
+    }
+  });
+
+  it("reveals the shortcuts on a platform studio too", async () => {
+    pathnameRef.current = "/youtube";
+    stubFetchWith({});
+    render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    const card = identityCard();
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Platforms and Accounts" })
+    );
+    expect(
+      within(card).getByRole("link", { name: "Platforms" })
+    ).toHaveAttribute("href", "/platforms");
+    expect(screen.getByText("Publishing · YouTube").closest("a")).toBeNull();
+  });
+
+  it("marks the current page in the card now that Grow lists only Analytics", async () => {
+    pathnameRef.current = "/platforms";
+    stubFetchWith({});
+    render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    const card = identityCard();
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Platforms and Accounts" })
+    );
+    // The card is Platforms' sidebar home, so its link claims "you are here".
+    expect(
+      within(card).getByRole("link", { name: "Platforms" })
+    ).toHaveAttribute("aria-current", "page");
+
+    // The Grow group no longer repeats the card's links.
+    const sidebar = screen.getByRole("complementary", {
+      name: "Workspace navigation",
+    });
+    const nav = sidebar.querySelector("nav")!;
+    expect(
+      within(nav).queryByRole("link", { name: "Platforms" })
+    ).not.toBeInTheDocument();
+    expect(
+      within(nav).queryByRole("link", { name: "Accounts" })
+    ).not.toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Analytics" })).toHaveAttribute(
+      "href",
+      "/analytics"
+    );
   });
 });
 

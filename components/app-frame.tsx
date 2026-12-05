@@ -108,9 +108,9 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Grow",
     items: [
+      // Accounts and Platforms live in the identity card above — repeating
+      // them here would list each page twice in one sidebar.
       { href: "/analytics", label: "Analytics", icon: ChartColumn },
-      { href: "/accounts", label: "Accounts", icon: Users },
-      { href: "/platforms", label: "Platforms", icon: Globe },
     ],
   },
   {
@@ -150,6 +150,14 @@ const PUBLISH_LINKS = [
     hint: "Photo & video stories",
     icon: Sparkles,
   },
+];
+
+// Shortcuts folded under the identity card's disclosure arrow. They left the
+// Grow group to avoid the duplicate, so the card is now the sidebar's home
+// for these pages and its active link marks "you are here".
+const IDENTITY_CARD_LINKS = [
+  { href: "/platforms", label: "Platforms", icon: Globe },
+  { href: "/accounts", label: "Accounts", icon: Users },
 ];
 
 function isActivePath(pathname: string, item: NavItem) {
@@ -217,6 +225,18 @@ export function AppFrame({
   })).filter((group) => group.items.length > 0);
   const [navOpen, setNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  // The identity card's shortcut disclosure. Unlike the drawer, it survives
+  // navigation and remounts — it is a display preference, not a transient overlay.
+  const [cardLinksOpen, setCardLinksOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return (
+        window.sessionStorage.getItem("app-frame.card-links-open") === "true"
+      );
+    } catch {
+      return false;
+    }
+  });
   const [signingOut, setSigningOut] = useState(false);
   const [workspace, setWorkspace] = useState<{
     name: string;
@@ -317,6 +337,17 @@ export function AppFrame({
   }, []);
 
   useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        "app-frame.card-links-open",
+        cardLinksOpen ? "true" : "false"
+      );
+    } catch {
+      // Storage can be unavailable in privacy-restricted browser contexts.
+    }
+  }, [cardLinksOpen]);
+
+  useEffect(() => {
     setNavOpen(false);
     setAccountOpen(false);
   }, [pathname]);
@@ -408,62 +439,114 @@ export function AppFrame({
           aria-label="Workspace navigation"
         >
           {/* The sidebar's single identity card: the Page being published to
-              with its live connection state, linking to /accounts where the
-              connection is managed. On platform studios it reports that
-              platform's own state instead (see PlatformStatusCard). */}
-          <div className="flex items-center gap-1 rounded-[10px] border border-border bg-surface-2 px-2.5 py-2">
-            <Link
-              href="/accounts"
-              aria-label="Manage accounts"
-              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[7px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              {platformSection ? (
-                <PlatformStatusCard
-                  platform={platformSection}
-                  status={platformStatusForSection}
-                />
-              ) : (
-                <>
-                  {activePublishingPage ? (
-                    <PageAvatar
-                      page={activePublishingPage}
-                      className="size-8 rounded-lg text-[11px]"
-                    />
-                  ) : (
-                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink font-heading text-sm font-semibold text-paper">
-                      {initials(workspaceName)}
-                    </span>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[12.5px] font-semibold leading-tight">
-                      {activePublishingPage?.name ?? workspaceName}
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1 truncate text-[10px] leading-none text-muted-foreground">
-                      <span
+              with its live connection state, above a shortcut disclosure. The
+              shortcuts stay folded until the arrow is clicked, keeping the
+              resting card compact; the name itself is not a link. On platform
+              studios the identity reports that platform's own state instead
+              (see PlatformStatusCard). */}
+          <div className="flex flex-col rounded-[10px] border border-border bg-surface-2 px-2.5 py-2">
+            <div className="flex items-center gap-1">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                {platformSection ? (
+                  <PlatformStatusCard
+                    platform={platformSection}
+                    status={platformStatusForSection}
+                  />
+                ) : (
+                  <>
+                    {activePublishingPage ? (
+                      <PageAvatar
+                        page={activePublishingPage}
+                        className="size-8 rounded-lg text-[11px]"
+                      />
+                    ) : (
+                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-ink font-heading text-sm font-semibold text-paper">
+                        {initials(workspaceName)}
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12.5px] font-semibold leading-tight">
+                        {activePublishingPage?.name ?? workspaceName}
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-[10px] leading-none text-muted-foreground">
+                        <span
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            connectionState.dot
+                          )}
+                          aria-hidden
+                        />
+                        {connectionState.label}
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setCardLinksOpen((open) => !open)}
+                  aria-expanded={cardLinksOpen}
+                  aria-label="Platforms and Accounts"
+                  title="Platforms and Accounts"
+                  className="tap-target grid size-7 place-items-center rounded-md text-faint hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <ChevronRight
+                    className={cn(
+                      "size-3.5 transition-transform",
+                      cardLinksOpen && "rotate-90"
+                    )}
+                    aria-hidden
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNavOpen(false)}
+                  aria-label="Close navigation"
+                  className="tap-target grid size-7 place-items-center rounded-md text-faint hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 lg:hidden"
+                >
+                  <X className="size-4" aria-hidden />
+                </button>
+              </div>
+            </div>
+            {cardLinksOpen ? (
+              /* A plain div, not a <nav>: the sidebar's first nav is the
+                 group list below. */
+              <div className="mt-1.5 flex flex-col gap-0.5 border-t border-border/70 pt-1.5">
+                {IDENTITY_CARD_LINKS.map(({ href, label, icon: Icon }) => {
+                  // The card is these pages' sidebar home, so the active
+                  // shortcut claims "you are here" like a nav item would.
+                  const active =
+                    pathname === href || pathname.startsWith(`${href}/`);
+                  return (
+                    <Link
+                      key={href}
+                      href={href}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "flex items-center gap-2 rounded-[7px] px-2 py-1.5 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                        active
+                          ? "bg-brand-soft font-semibold text-brand-strong shadow-[inset_2px_0_0_var(--brand)]"
+                          : "text-secondary-foreground hover:bg-surface-3 hover:text-foreground"
+                      )}
+                    >
+                      <Icon
                         className={cn(
-                          "size-1.5 shrink-0 rounded-full",
-                          connectionState.dot
+                          "size-3.5 shrink-0",
+                          active ? "text-brand" : "text-muted-foreground"
                         )}
                         aria-hidden
                       />
-                      {connectionState.label}
-                    </p>
-                  </div>
-                </>
-              )}
-              <ChevronRight
-                className="size-3.5 shrink-0 text-faint"
-                aria-hidden
-              />
-            </Link>
-            <button
-              type="button"
-              onClick={() => setNavOpen(false)}
-              aria-label="Close navigation"
-              className="tap-target grid size-7 place-items-center rounded-md text-faint hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 lg:hidden"
-            >
-              <X className="size-4" aria-hidden />
-            </button>
+                      {label}
+                      <ChevronRight
+                        className="ml-auto size-3 shrink-0 text-faint"
+                        aria-hidden
+                      />
+                    </Link>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
 
           {showFacebookTools ? (
