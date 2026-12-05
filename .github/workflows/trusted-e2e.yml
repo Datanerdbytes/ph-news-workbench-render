@@ -78,10 +78,44 @@ jobs:
             sha=$(gh api "repos/$REPO/git/ref/pull/$PR/merge" --jq .object.sha) || sha=
             if [[ $sha =~ ^[a-f0-9]{40}$ ]]; then
               parents=$(gh api "repos/$REPO/git/commits/$sha" --jq '[.parents[].sha] | join(" ")')
-              if [[ $parents == "$BASE_SHA $HEAD_SHA" ]]; then
+              # The base may advance while this run waits on the database
+              # lock: GitHub then recomputes the merge ref against the new
+              # main tip, so the other parent drifts ahead of the captured
+              # BASE_SHA and an exact-equality check can never pass (it hung
+              # for the poller's full budget on 2026-12-04, QUA-37). Accept
+              # the merge commit when HEAD_SHA is one parent and the other
+              # parent sits on the default branch between BASE_SHA
+              # (inclusive) and the current main tip — the merge ref is
+              # GitHub-computed, so the tested image is then still the PR
+              # head merged into genuine main lineage.
+              read -r parent_a parent_b <<<"$parents"
+              other=""
+              if [[ $parent_a == "$HEAD_SHA" ]]; then
+                other=$parent_b
+              elif [[ $parent_b == "$HEAD_SHA" ]]; then
+                other=$parent_a
+              fi
+              # compare/A...B reports `ahead` when B descends from A, `behind`
+              # when B is an ancestor of A, `identical` when equal (verified
+              # against the API 2026-12-04). Requiring ahead|identical on
+              # both compares pins `other` between BASE_SHA (inclusive) and
+              # the current main tip; anything divergent or behind the
+              # captured base is rejected.
+              base_drift=""
+              on_main_lineage=""
+              if [[ -n $other ]]; then
+                base_drift=$(gh api "repos/$REPO/compare/$BASE_SHA...$other" --jq .status 2>/dev/null) || base_drift=""
+                on_main_lineage=$(gh api "repos/$REPO/compare/$other...main" --jq .status 2>/dev/null) || on_main_lineage=""
+              fi
+              if [[ $parents == "$BASE_SHA $HEAD_SHA" || $parents == "$HEAD_SHA $BASE_SHA" ]] ||
+                 [[ -n $other && ( $base_drift == ahead || $base_drift == identical ) &&
+                    ( $on_main_lineage == ahead || $on_main_lineage == identical ) ]]; then
                 runs=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" -f event=pull_request -f head_sha="$HEAD_SHA")
-                id=$(jq -r --argjson pr "$PR" --arg base "$BASE_SHA" '
-                  [.workflow_runs[] | select(any(.pull_requests[]; .number == $pr and .base.sha == $base))] | first.id // empty
+                # No base.sha filter: the runs API keeps the PR base as it was
+                # at event time, which goes stale when main advances. The
+                # head_sha filter plus the PR association already pin the run.
+                id=$(jq -r --argjson pr "$PR" '
+                  [.workflow_runs[] | select(any(.pull_requests[]; .number == $pr))] | first.id // empty
                 ' <<< "$runs")
                 if [[ -n $id ]]; then
                   jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs")
