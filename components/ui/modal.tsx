@@ -24,7 +24,7 @@ export function Modal({
   onClose: () => void;
   title: string;
   /** Element to focus on open instead of the first focusable (e.g. a form input). */
-  initialFocusRef?: React.RefObject<HTMLInputElement | null>;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
   children: React.ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);

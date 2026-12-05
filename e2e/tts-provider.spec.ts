@@ -78,16 +78,25 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
 }) => {
   await page.goto("/settings#text-to-speech");
   await expect(page.getByRole("heading", { name: "Text-to-speech" })).toBeVisible();
+  // The deep link has to open the tab that owns the card, not just scroll.
+  await expect(page.getByRole("tab", { name: "AI & Voice" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(page.getByRole("radio", { name: /Azure Speech/ })).toHaveAttribute(
     "aria-checked",
     "true",
   );
+  // An inactive provider's settings stay hidden until revealed.
+  await expect(page.getByLabel("AssemblyAI API key")).toHaveCount(0);
 
   await assemblyAiRadio(page).click();
   await expect(page.locator("#tts-settings-error")).toContainText(
     "Save an AssemblyAI API key below before switching providers.",
   );
   await expect(assemblyAiRadio(page)).toHaveAttribute("aria-checked", "false");
+  // The refused switch expands AssemblyAI's settings right below its row.
+  await expect(page.getByLabel("AssemblyAI API key")).toBeVisible();
 
   await page.getByLabel("AssemblyAI API key").fill("e2e-not-a-real-assemblyai-key");
   await assemblyAiKeyForm(page).getByRole("button", { name: "Save key" }).click();
@@ -147,8 +156,12 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await expect(page.getByLabel("Voice").locator('option[value="aai-peter"]')).toHaveCount(0);
 
   await page.goto("/settings#text-to-speech");
-  await assemblyAiKeyForm(page).getByRole("button", { name: "Remove key" }).click();
-  await assemblyAiKeyForm(page).getByRole("button", { name: "Confirm removal" }).click();
+  await page.getByRole("button", { name: "Remove AssemblyAI API key" }).click();
+  const removeDialog = page.getByRole("dialog");
+  await expect(removeDialog).toBeVisible();
+  await removeDialog
+    .getByRole("button", { name: "Remove key", exact: true })
+    .click();
   await expect(page.getByText("No AssemblyAI API key saved.", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: /Azure Speech/ })).toHaveAttribute(
     "aria-checked",
@@ -162,6 +175,10 @@ test("TTS settings remain usable on a small screen", async ({ page }) => {
 
   const section = page.locator("#text-to-speech");
   await expect(section).toBeVisible();
+  await expect(page.getByRole("tab", { name: "AI & Voice" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(
     page.getByText(
       "Choose the voice-over provider used by every composer in this workspace.",
@@ -169,6 +186,9 @@ test("TTS settings remain usable on a small screen", async ({ page }) => {
     ),
   ).toBeVisible();
   await expect(assemblyAiRadio(page)).toBeEnabled();
+  // Expand AssemblyAI's setup block, then confirm the card stays usable with
+  // a provider block open.
+  await assemblyAiRadio(page).click();
   await expect(page.getByLabel("AssemblyAI API key")).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI cloned voice IDs")).toBeEnabled();
   await expect(assemblyAiKeyForm(page).getByRole("button", { name: "Save key" })).toBeVisible();

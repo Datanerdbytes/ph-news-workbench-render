@@ -11,11 +11,19 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TtsProviderId } from "@/lib/tts/providers";
 
-const { toastMock } = vi.hoisted(() => ({
+const { toastMock, connectionMock } = vi.hoisted(() => ({
   toastMock: {
     success: vi.fn(),
     error: vi.fn(),
     warning: vi.fn(),
+  },
+  connectionMock: {
+    loading: false,
+    connected: false,
+    refreshing: false,
+    page: null as { name: string } | null,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
   },
 }));
 
@@ -39,14 +47,7 @@ vi.mock("@/components/app-frame", () => ({
 }));
 
 vi.mock("@/components/facebook-connection", () => ({
-  useFacebookConnection: () => ({
-    loading: false,
-    connected: false,
-    refreshing: false,
-    page: null,
-    connect: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+  useFacebookConnection: () => connectionMock,
 }));
 
 vi.mock("@/components/publishing/page-selection", () => ({
@@ -117,13 +118,31 @@ function transcriptSection() {
   return screen.getByRole("heading", { name: "YouTube transcripts" }).closest("section")!;
 }
 
+/** The page opens on the General tab; every panel is mounted on demand. */
 async function renderSettings() {
   const view = render(<SettingsPage />);
+  // The tab list is always present, whichever tab a deep link selects.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("tablist", { name: "Settings sections" }),
+    ).toBeInTheDocument(),
+  );
+  return view;
+}
+
+/** The voice-over controls only exist once the AI & Voice tab is open. */
+async function openAiTab() {
+  fireEvent.click(screen.getByRole("tab", { name: "AI & Voice" }));
   await waitFor(() =>
     expect(
       within(ttsSection()).getByRole("radio", { name: /^Azure Speech/ }),
     ).toBeEnabled(),
   );
+}
+
+async function renderAiSettings() {
+  const view = await renderSettings();
+  await openAiTab();
   return view;
 }
 
@@ -131,6 +150,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   workspace = { ...baseWorkspace };
   patchResponse = null;
+  connectionMock.loading = false;
+  connectionMock.connected = false;
+  connectionMock.refreshing = false;
+  connectionMock.page = null;
+  // Each test starts from a clean URL — a previous tab click leaves a
+  // ?tab= parameter behind that would otherwise win over the next test's hash.
+  window.history.replaceState(null, "", "/");
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/workspace") {
@@ -211,19 +237,235 @@ function providerForm(
   return within(form);
 }
 
+/**
+ * Reveals a provider's settings block by clicking its row: a provider with a
+ * saved key switches to it, one without expands its setup block in place.
+ * Either way the block's forms are queryable right after the click.
+ */
+function revealProviderSettings(
+  section: { getByRole: (...args: [string, options?: object]) => HTMLElement },
+  providerName: string,
+) {
+  fireEvent.click(section.getByRole("radio", { name: new RegExp(`^${providerName}`) }));
+}
+
+/** Opens the confirmation dialog for a destructive trigger and returns it. */
+function openConfirmDialog(triggerName: string) {
+  fireEvent.click(screen.getByRole("button", { name: triggerName }));
+  return screen.getByRole("dialog");
+}
+
+describe("SettingsPage layout", () => {
+  it("opens on the General tab and shows one section at a time", async () => {
+    await renderSettings();
+
+    expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("heading", { name: "Workspace" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your account" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Text-to-speech" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "AI & Voice" }));
+
+    expect(screen.getByRole("tab", { name: "AI & Voice" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("heading", { name: "Text-to-speech" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Workspace" })).toBeNull();
+  });
+
+  it("labels each panel with the tab that owns it", async () => {
+    await renderSettings();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).toHaveAttribute("id", "settings-panel-appearance");
+    expect(panel).toHaveAttribute("aria-labelledby", "settings-tab-appearance");
+    expect(
+      screen.getByRole("tab", { name: "Appearance" }),
+    ).toHaveAttribute("aria-controls", "settings-panel-appearance");
+  });
+
+  it("moves between tabs with the arrow keys", async () => {
+    await renderSettings();
+
+    const general = screen.getByRole("tab", { name: "General" });
+    general.focus();
+    fireEvent.keyDown(general, { key: "ArrowRight" });
+
+    const appearance = screen.getByRole("tab", { name: "Appearance" });
+    expect(appearance).toHaveAttribute("aria-selected", "true");
+    expect(appearance).toHaveFocus();
+
+    fireEvent.keyDown(appearance, { key: "End" });
+    const publishing = screen.getByRole("tab", { name: "Publishing" });
+    expect(publishing).toHaveAttribute("aria-selected", "true");
+    expect(publishing).toHaveFocus();
+
+    fireEvent.keyDown(publishing, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("opens the tab that owns a deep-linked anchor", async () => {
+    window.history.replaceState(null, "", "/#text-to-speech");
+    await renderSettings();
+
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "AI & Voice" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    expect(screen.getByRole("heading", { name: "Text-to-speech" })).toBeInTheDocument();
+  });
+
+  it("marks owner-managed cards so editors can see why they do not respond", async () => {
+    await renderAiSettings();
+
+    expect(within(ttsSection()).getByText("Owner only")).toBeInTheDocument();
+  });
+});
+
+describe("SettingsPage destructive confirmations", () => {
+  it("opens a confirmation dialog without changing anything", async () => {
+    // AssemblyAI must be the active provider for its settings — and the
+    // removal trigger inside them — to be revealed.
+    workspace = {
+      ...baseWorkspace,
+      ttsProvider: "assemblyai",
+      assemblyAiKeyConfigured: true,
+    };
+    await renderAiSettings();
+    const section = within(ttsSection());
+    const callsBefore = fetchMock.mock.calls.length;
+
+    const dialog = openConfirmDialog("Remove AssemblyAI API key");
+
+    expect(
+      within(dialog).getByRole("heading", { name: "Remove AssemblyAI API key" }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/switches an active AssemblyAI workspace back/),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+    expect(section.getByText("API key saved.")).toBeInTheDocument();
+  });
+
+  it("cancels without sending a request", async () => {
+    workspace = {
+      ...baseWorkspace,
+      ttsProvider: "assemblyai",
+      assemblyAiKeyConfigured: true,
+    };
+    await renderAiSettings();
+    const callsBefore = fetchMock.mock.calls.length;
+
+    const dialog = openConfirmDialog("Remove AssemblyAI API key");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("removes the key once the dialog is confirmed", async () => {
+    workspace = {
+      ...baseWorkspace,
+      ttsProvider: "assemblyai",
+      assemblyAiKeyConfigured: true,
+    };
+    await renderAiSettings();
+    const section = within(ttsSection());
+
+    const dialog = openConfirmDialog("Remove AssemblyAI API key");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove key" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assemblyaiApiKey: null, ttsProvider: "azure" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).toBeNull(),
+    );
+    // Removing the key switches the workspace back to Azure Speech, so the
+    // AssemblyAI settings collapse with the provider now inactive.
+    expect(section.queryByLabelText("AssemblyAI API key")).toBeNull();
+    expect(section.getByRole("radio", { name: /^Azure Speech/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    revealProviderSettings(section, "AssemblyAI");
+    expect(section.getByText("No AssemblyAI API key saved.")).toBeInTheDocument();
+    expect(
+      section.queryByRole("button", { name: "Remove AssemblyAI API key" }),
+    ).toBeNull();
+  });
+
+  it("keeps the dialog open and shows the failure when the removal is rejected", async () => {
+    workspace = {
+      ...baseWorkspace,
+      ttsProvider: "assemblyai",
+      assemblyAiKeyConfigured: true,
+    };
+    patchResponse = jsonResponse({ error: "Could not remove the key." }, false);
+    await renderAiSettings();
+
+    const dialog = openConfirmDialog("Remove AssemblyAI API key");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove key" }));
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Could not remove the key.",
+      ),
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("confirms the Facebook Page disconnect in its own dialog", async () => {
+    connectionMock.connected = true;
+    connectionMock.page = { name: "The Daily Buzz" };
+    await renderSettings();
+    fireEvent.click(screen.getByRole("tab", { name: "Publishing" }));
+
+    const dialog = openConfirmDialog("Disconnect Facebook Page");
+    expect(
+      within(dialog).getByRole("heading", { name: "Disconnect Facebook Page" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(connectionMock.disconnect).toHaveBeenCalled());
+  });
+});
+
 describe("SettingsPage text-to-speech", () => {
   it("exposes accessible provider and password controls without displaying a saved secret", async () => {
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
     const azure = section.getByRole("radio", { name: /^Azure Speech/ });
     const assemblyai = section.getByRole("radio", { name: /^AssemblyAI/ });
-    const keyInput = section.getByLabelText("AssemblyAI API key");
-    const voiceIdsInput = section.getByLabelText("AssemblyAI cloned voice IDs");
 
     expect(
       section.getByRole("radiogroup", { name: "Text-to-speech provider" }),
     ).toBeInTheDocument();
     expect(azure).toHaveAttribute("aria-checked", "true");
+    expect(assemblyai).toHaveAttribute("aria-checked", "false");
+    // An inactive provider's settings stay hidden until revealed.
+    expect(section.queryByLabelText("AssemblyAI API key")).toBeNull();
+    expect(section.queryByLabelText("AssemblyAI cloned voice IDs")).toBeNull();
+
+    revealProviderSettings(section, "AssemblyAI");
+    const keyInput = section.getByLabelText("AssemblyAI API key");
+    const voiceIdsInput = section.getByLabelText("AssemblyAI cloned voice IDs");
+
     expect(assemblyai).toHaveAttribute("aria-checked", "false");
     expect(keyInput).toHaveAttribute("type", "password");
     expect(keyInput).toHaveAttribute("autocomplete", "off");
@@ -235,7 +477,9 @@ describe("SettingsPage text-to-speech", () => {
     const voiceForm = providerForm(section, "AssemblyAI cloned voice IDs");
     expect(voiceForm.getByRole("button", { name: "Save voice IDs" })).toBeEnabled();
     expect(keyForm.getByRole("button", { name: "Save key" })).toBeDisabled();
-    expect(keyForm.queryByRole("button", { name: "Remove key" })).toBeNull();
+    expect(
+      keyForm.queryByRole("button", { name: "Remove AssemblyAI API key" }),
+    ).toBeNull();
     expect(section.getByText("No AssemblyAI API key saved.")).toBeInTheDocument();
     expect(
       section.getByText("Azure Speech is ready for voice-over generation."),
@@ -245,8 +489,9 @@ describe("SettingsPage text-to-speech", () => {
 
   it("saves an AssemblyAI key, clears the password, and never renders the secret", async () => {
     const secret = "assemblyai-test-secret";
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "AssemblyAI");
     const keyInput = section.getByLabelText("AssemblyAI API key");
 
     fireEvent.change(keyInput, { target: { value: secret } });
@@ -265,51 +510,16 @@ describe("SettingsPage text-to-speech", () => {
     expect(keyInput).toHaveValue("");
     expect(keyInput).toHaveAttribute("type", "password");
     expect(keyForm.getByRole("button", { name: "Save key" })).toBeDisabled();
-    expect(keyForm.getByRole("button", { name: "Remove key" })).toBeEnabled();
+    expect(
+      keyForm.getByRole("button", { name: "Remove AssemblyAI API key" }),
+    ).toBeEnabled();
     expect(ttsSection()).not.toHaveTextContent(secret);
     expect(JSON.stringify(toastMock.success.mock.calls)).not.toContain(secret);
   });
 
-  it("confirms key removal and switches an active AssemblyAI workspace back to Azure", async () => {
-    workspace = {
-      ...baseWorkspace,
-      ttsProvider: "assemblyai",
-      assemblyAiKeyConfigured: true,
-    };
-    await renderSettings();
-    const section = within(ttsSection());
-    const keyForm = providerForm(section, "AssemblyAI API key");
-
-    fireEvent.click(keyForm.getByRole("button", { name: "Remove key" }));
-    expect(
-      keyForm.getByRole("button", { name: "Confirm removal" }),
-    ).toBeInTheDocument();
-    fireEvent.click(keyForm.getByRole("button", { name: "Confirm removal" }));
-
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assemblyaiApiKey: null, ttsProvider: "azure" }),
-      }),
-    );
-    await waitFor(() =>
-      expect(section.getByRole("radio", { name: /^Azure Speech/ })).toHaveAttribute(
-        "aria-checked",
-        "true",
-      ),
-    );
-    expect(section.getByText("No AssemblyAI API key saved.")).toBeInTheDocument();
-    expect(section.queryByRole("button", { name: "Remove key" })).toBeNull();
-    expect(section.getByLabelText("AssemblyAI API key")).toHaveValue("");
-    expect(
-      section.getByText("Azure Speech is ready for voice-over generation."),
-    ).toBeInTheDocument();
-  });
-
   it("switches to a configured AssemblyAI provider and updates its status", async () => {
     workspace = { ...baseWorkspace, assemblyAiKeyConfigured: true };
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
 
     fireEvent.click(section.getByRole("radio", { name: /^AssemblyAI/ }));
@@ -333,8 +543,9 @@ describe("SettingsPage text-to-speech", () => {
   });
 
   it("saves an ElevenLabs key and voice IDs and switches to ElevenLabs", async () => {
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "ElevenLabs");
     const keyForm = providerForm(section, "ElevenLabs API key");
 
     expect(section.getByRole("radio", { name: /^ElevenLabs/ })).toHaveAttribute(
@@ -356,7 +567,9 @@ describe("SettingsPage text-to-speech", () => {
       }),
     );
     expect(await keyForm.findByText("API key saved.")).toBeInTheDocument();
-    expect(keyForm.getByRole("button", { name: "Remove key" })).toBeEnabled();
+    expect(
+      keyForm.getByRole("button", { name: "Remove ElevenLabs API key" }),
+    ).toBeEnabled();
     expect(ttsSection()).not.toHaveTextContent("elevenlabs-test-secret");
 
     fireEvent.click(section.getByRole("radio", { name: /^ElevenLabs/ }));
@@ -391,9 +604,10 @@ describe("SettingsPage text-to-speech", () => {
     ).toBeInTheDocument();
   });
 
-  it("blocks switching without a key and announces the requirement inline", async () => {
-    await renderSettings();
+  it("blocks switching without a key, expands setup in place, and announces the requirement inline", async () => {
+    await renderAiSettings();
     const section = within(ttsSection());
+    expect(section.queryByLabelText("AssemblyAI API key")).toBeNull();
 
     fireEvent.click(section.getByRole("radio", { name: /^AssemblyAI/ }));
 
@@ -404,14 +618,19 @@ describe("SettingsPage text-to-speech", () => {
       "aria-checked",
       "true",
     );
+    // Option A: the refused switch expands that provider's settings right
+    // below its row instead of dead-ending the setup flow.
+    expect(section.getByLabelText("AssemblyAI API key")).toBeEnabled();
+    expect(section.getByLabelText("AssemblyAI cloned voice IDs")).toBeEnabled();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH"),
     ).toBe(false);
   });
 
   it("saves normalized cloned voice IDs one per line", async () => {
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "AssemblyAI");
     const voiceIdsInput = section.getByLabelText("AssemblyAI cloned voice IDs");
 
     fireEvent.change(voiceIdsInput, {
@@ -435,8 +654,9 @@ describe("SettingsPage text-to-speech", () => {
 
   it("clears cloned voice IDs when the textarea is emptied", async () => {
     workspace = { ...baseWorkspace, assemblyAiVoiceIds: ["cloned-voice"] };
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "AssemblyAI");
     const voiceIdsInput = section.getByLabelText("AssemblyAI cloned voice IDs");
 
     fireEvent.change(voiceIdsInput, { target: { value: "" } });
@@ -454,8 +674,9 @@ describe("SettingsPage text-to-speech", () => {
   });
 
   it("rejects invalid cloned voice IDs before sending a request", async () => {
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "AssemblyAI");
 
     fireEvent.change(section.getByLabelText("AssemblyAI cloned voice IDs"), {
       target: { value: "bad id" },
@@ -476,8 +697,9 @@ describe("SettingsPage text-to-speech", () => {
       { error: "AssemblyAI rejected this key." },
       false,
     );
-    await renderSettings();
+    await renderAiSettings();
     const section = within(ttsSection());
+    revealProviderSettings(section, "AssemblyAI");
 
     fireEvent.change(section.getByLabelText("AssemblyAI API key"), {
       target: { value: "assemblyai-test-secret" },
@@ -499,6 +721,7 @@ describe("SettingsPage YouTube transcripts", () => {
   it("shows a password field and saves the workspace key without rendering it", async () => {
     const secret = "transcript-test-secret";
     await renderSettings();
+    await openAiTab();
     const section = within(transcriptSection());
     const input = section.getByLabelText("TranscriptAPI key");
 
@@ -525,10 +748,14 @@ describe("SettingsPage YouTube transcripts", () => {
   it("confirms key removal while preserving existing transcripts", async () => {
     workspace = { ...baseWorkspace, transcriptApiKeyConfigured: true };
     await renderSettings();
+    await openAiTab();
     const section = within(transcriptSection());
 
-    fireEvent.click(section.getByRole("button", { name: "Remove key" }));
-    fireEvent.click(section.getByRole("button", { name: "Confirm removal" }));
+    const dialog = openConfirmDialog("Remove TranscriptAPI key");
+    expect(
+      within(dialog).getByText(/keeps existing transcripts/),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove key" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/workspace", {
@@ -538,12 +765,15 @@ describe("SettingsPage YouTube transcripts", () => {
       }),
     );
     expect(await section.findByText("No TranscriptAPI key saved.")).toBeInTheDocument();
-    expect(section.getByText(/keeps existing transcripts/)).toBeInTheDocument();
+    expect(
+      section.queryByRole("button", { name: "Remove TranscriptAPI key" }),
+    ).toBeNull();
   });
 
   it("allows owners to prepare the key while extraction is disabled", async () => {
     workspace = { ...baseWorkspace, youtubeTranscriptsEnabled: false };
     await renderSettings();
+    await openAiTab();
     const section = within(transcriptSection());
 
     expect(section.getByLabelText("TranscriptAPI key")).toBeEnabled();
