@@ -210,6 +210,39 @@ describe("AppFrame publishing card", () => {
     setItem.mockRestore();
   });
 
+  it("restores its disclosure preference after remount", async () => {
+    pathnameRef.current = "/platforms";
+    stubFetchWith({});
+    const first = render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    const firstCard = identityCard();
+    fireEvent.click(
+      within(firstCard).getByRole("button", {
+        name: "Platforms and Accounts",
+      })
+    );
+    await flush();
+    first.unmount();
+
+    render(
+      <AppFrame>
+        <p>Page body</p>
+      </AppFrame>
+    );
+    await flush();
+
+    expect(
+      within(identityCard()).getByRole("button", {
+        name: "Platforms and Accounts",
+      })
+    ).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("reports the platform state instead of the Facebook Page on /youtube", async () => {
     pathnameRef.current = "/youtube";
     stubFetchWith({

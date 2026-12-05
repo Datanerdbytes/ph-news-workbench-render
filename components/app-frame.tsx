@@ -227,16 +227,8 @@ export function AppFrame({
   const [accountOpen, setAccountOpen] = useState(false);
   // The identity card's shortcut disclosure. Unlike the drawer, it survives
   // navigation and remounts — it is a display preference, not a transient overlay.
-  const [cardLinksOpen, setCardLinksOpen] = useState(() => {
-    if (typeof window === "undefined") return false;
-    try {
-      return (
-        window.sessionStorage.getItem("app-frame.card-links-open") === "true"
-      );
-    } catch {
-      return false;
-    }
-  });
+  const [cardLinksOpen, setCardLinksOpen] = useState(false);
+  const [cardLinksReady, setCardLinksReady] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [workspace, setWorkspace] = useState<{
     name: string;
@@ -337,6 +329,25 @@ export function AppFrame({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      try {
+        setCardLinksOpen(
+          window.sessionStorage.getItem("app-frame.card-links-open") === "true"
+        );
+      } catch {
+        setCardLinksOpen(false);
+      }
+      setCardLinksReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cardLinksReady) return;
     try {
       window.sessionStorage.setItem(
         "app-frame.card-links-open",
@@ -345,7 +356,7 @@ export function AppFrame({
     } catch {
       // Storage can be unavailable in privacy-restricted browser contexts.
     }
-  }, [cardLinksOpen]);
+  }, [cardLinksOpen, cardLinksReady]);
 
   useEffect(() => {
     setNavOpen(false);
