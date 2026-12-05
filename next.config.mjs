@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 /**
  * Origins that may reach the dev server, e.g. the Mac's LAN address when the
  * app is opened from a phone. Shared with Better Auth via
@@ -18,7 +21,15 @@ const allowedDevOrigins = extraOrigins.flatMap((value) => {
   }
 });
 
+// Pin Turbopack's workspace root to this repo. A stray package-lock.json in
+// the home directory otherwise makes root autodetection print a warning on
+// every dev-server start.
+const turbopackRoot = path.dirname(fileURLToPath(import.meta.url));
+
 const nextConfig = {
+  turbopack: {
+    root: turbopackRoot,
+  },
   // Self-contained server bundle (.next/standalone + server.js) for the
   // Hugging Face Space Docker image — no node_modules needed at runtime.
   output: "standalone",
