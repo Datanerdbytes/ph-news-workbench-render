@@ -47,6 +47,14 @@ type WorkspaceInfo = {
   youtubeTranscriptsEnabled: boolean;
 };
 
+type SettingsTab = "general" | "ai-voice" | "publishing";
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "ai-voice", label: "AI & Voice" },
+  { id: "publishing", label: "Publishing" },
+];
+
 /**
  * Picks which connected Page every composer starts on. Writes the workspace's
  * `is_primary` flag through the shared page-selection store, so the sidebar
@@ -115,6 +123,7 @@ function DefaultPagePicker({ connected }: { connected: boolean }) {
 
 export default function SettingsPage() {
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [workspaceError, setWorkspaceError] = useState(false);
   const [prefsError, setPrefsError] = useState(false);
   const [name, setName] = useState("");
@@ -196,6 +205,27 @@ export default function SettingsPage() {
         if (!controller.signal.aborted) setPrefsError(true);
       });
     return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    function syncTabFromHash() {
+      const hash = window.location.hash;
+      if (
+        hash === "#ai-model" ||
+        hash === "#text-to-speech" ||
+        hash === "#youtube-transcripts"
+      ) {
+        setActiveTab("ai-voice");
+      } else if (hash === "#publishing") {
+        setActiveTab("publishing");
+      } else {
+        setActiveTab("general");
+      }
+    }
+
+    syncTabFromHash();
+    window.addEventListener("hashchange", syncTabFromHash);
+    return () => window.removeEventListener("hashchange", syncTabFromHash);
   }, []);
 
   async function changeTheme(next: ThemeId) {
@@ -689,6 +719,27 @@ export default function SettingsPage() {
 
   const isOwner = workspace?.role === "owner";
 
+  function selectTab(tab: SettingsTab) {
+    setActiveTab(tab);
+    const hash =
+      tab === "ai-voice" ? "#ai-model" : tab === "publishing" ? "#publishing" : "";
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}${hash}`,
+    );
+  }
+
+  function moveTabFocus(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const offset = event.key === "ArrowRight" ? 1 : -1;
+    const nextIndex = (index + offset + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    const nextTab = SETTINGS_TABS[nextIndex];
+    selectTab(nextTab.id);
+    document.getElementById(`settings-tab-${nextTab.id}`)?.focus();
+  }
+
   return (
     <AppFrame>
       <div className="mx-auto w-full max-w-[880px] px-4 py-6 sm:px-6 lg:py-7">
@@ -698,6 +749,40 @@ export default function SettingsPage() {
           Workspace identity, your account and the publishing connection.
         </p>
 
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="mt-5 flex gap-1 border-b border-border"
+        >
+          {SETTINGS_TABS.map((tab, index) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              aria-selected={activeTab === tab.id}
+              aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
+              onClick={() => selectTab(tab.id)}
+              onKeyDown={(event) => moveTabFocus(event, index)}
+              className={cn(
+                "border-b-2 px-3 py-2 text-[12px] font-semibold transition-colors",
+                activeTab === tab.id
+                  ? "border-foreground text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === "general" && (
+          <div
+            role="tabpanel"
+            id="settings-panel-general"
+            aria-labelledby="settings-tab-general"
+          >
         <section className="mt-5 rounded-xl border border-border bg-card p-4">
           <h2 className="text-[13px] font-semibold">Workspace</h2>
           <p className="text-[10.5px] text-muted-foreground">
@@ -896,7 +981,16 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        <section className="mt-3 rounded-xl border border-border bg-card p-4">
+          </div>
+        )}
+
+        {activeTab === "ai-voice" && (
+          <div
+            role="tabpanel"
+            id="settings-panel-ai-voice"
+            aria-labelledby="settings-tab-ai-voice"
+          >
+        <section id="ai-model" className="mt-3 scroll-mt-6 rounded-xl border border-border bg-card p-4">
           <h2 className="text-[13px] font-semibold">AI model</h2>
           <p className="text-[10.5px] text-muted-foreground">
             {isOwner
@@ -932,7 +1026,7 @@ export default function SettingsPage() {
           </p>
         </section>
 
-        <section id="text-to-speech" className="mt-3 scroll-mt-6 rounded-xl border border-border bg-card p-4">
+        <section id="text-to-speech" className="mt-3 scroll-mt-6 rounded-xl border border-border bg-card p-4 mb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[13px] font-semibold">Text-to-speech</h2>
             {savingTts && (
@@ -1249,7 +1343,16 @@ export default function SettingsPage() {
           </p>
         </section>
 
-        <section className="mt-3 rounded-xl border border-border bg-card p-4">
+          </div>
+        )}
+
+        {activeTab === "publishing" && (
+          <div
+            role="tabpanel"
+            id="settings-panel-publishing"
+            aria-labelledby="settings-tab-publishing"
+          >
+        <section id="publishing" className="mt-3 scroll-mt-6 rounded-xl border border-border bg-card p-4">
           <h2 className="text-[13px] font-semibold">Publishing</h2>
           <p className="text-[10.5px] text-muted-foreground">
             The Facebook Page this workspace publishes to.
@@ -1312,6 +1415,8 @@ export default function SettingsPage() {
           </div>
           <ChevronRight className="size-4 text-faint" aria-hidden />
         </Link>
+          </div>
+        )}
       </div>
     </AppFrame>
   );

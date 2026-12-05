@@ -119,6 +119,7 @@ function transcriptSection() {
 
 async function renderSettings() {
   const view = render(<SettingsPage />);
+  fireEvent.click(screen.getByRole("tab", { name: "AI & Voice" }));
   await waitFor(() =>
     expect(
       within(ttsSection()).getByRole("radio", { name: /^Azure Speech/ }),
