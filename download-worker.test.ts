@@ -3,14 +3,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Sql,
   attemptStillOwnsJob,
+  bootstrapYtdlp,
+  canRunYtdlp,
   claimNextJob,
   blobFileName,
   buildYtdlpArgs,
   contentTypeFor,
   downloadRoot,
+  logLine,
   parseOutputLine,
   pythonExecutable,
   QUALITY_FORMATS,
+  shouldHoldSleepGuard,
+  sleepGuardArgs,
+  SLEEP_GUARD_LEASE_SECONDS,
 } from "./download-worker";
 
 afterEach(() => {
@@ -38,6 +44,77 @@ describe("downloadRoot", () => {
   it("defaults to ~/Downloads/VideoDownloader", () => {
     vi.stubEnv("VIDEO_DOWNLOADER_ROOT", "");
     expect(downloadRoot()).toBe(path.join(process.env.HOME ?? "", "Downloads", "VideoDownloader"));
+  });
+});
+
+describe("logLine", () => {
+  it("prefixes every line with an ISO timestamp so outages can be dated", () => {
+    const writes: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => writes.push(line);
+    try {
+      logLine("info", "hello");
+    } finally {
+      console.log = original;
+    }
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z hello$/);
+  });
+});
+
+describe("bootstrapYtdlp", () => {
+  it("never touches a custom interpreter chosen via YTDLP_PYTHON", async () => {
+    vi.stubEnv("YTDLP_PYTHON", "/custom/python");
+    await expect(bootstrapYtdlp()).resolves.toBe(false);
+  });
+});
+
+describe("shouldHoldSleepGuard", () => {
+  it("holds the Mac awake while downloads are active or pending", () => {
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 1, claimedThisLoop: false, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(true);
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: true, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(true);
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: false, hasQueuedJobs: true })
+    ).toBe(true);
+  });
+
+  it("releases the Mac when there is no pending or active work", () => {
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: true, hasQueuedJobs: false })
+    ).toBe(false);
+    // An outage holds the Mac only when it is actually holding work back.
+    expect(
+      shouldHoldSleepGuard({ activeJobs: 0, claimedThisLoop: false, ytdlpReady: false, hasQueuedJobs: false })
+    ).toBe(false);
+  });
+});
+
+describe("sleepGuardArgs", () => {
+  it("prevents idle sleep for a bounded lease", () => {
+    expect(sleepGuardArgs(SLEEP_GUARD_LEASE_SECONDS)).toEqual([
+      "-i",
+      "-t",
+      String(SLEEP_GUARD_LEASE_SECONDS),
+    ]);
+    expect(SLEEP_GUARD_LEASE_SECONDS).toBeGreaterThan(0);
+  });
+});
+
+describe("canRunYtdlp", () => {
+  it("is true when the python can run yt_dlp", async () => {
+    expect(await canRunYtdlp("/usr/bin/true")).toBe(true);
+  });
+
+  it("is false when yt_dlp exits nonzero", async () => {
+    expect(await canRunYtdlp("/usr/bin/false")).toBe(false);
+  });
+
+  it("is false when the python cannot start", async () => {
+    expect(await canRunYtdlp("/nonexistent/python-for-tests")).toBe(false);
   });
 });
 
