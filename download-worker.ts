@@ -37,9 +37,13 @@ export async function canRunYtdlp(python: string = pythonExecutable()): Promise<
 }
 
 export function downloadRoot(): string {
+  // path.resolve matches lib/downloads/disk-jobs.ts so both sides compute the
+  // same folder even if VIDEO_DOWNLOADER_ROOT is ever set to a relative path.
   return (
-    process.env.VIDEO_DOWNLOADER_ROOT ||
-    path.join(os.homedir(), "Downloads", "VideoDownloader")
+    path.resolve(
+      process.env.VIDEO_DOWNLOADER_ROOT ||
+        path.join(os.homedir(), "Downloads", "VideoDownloader")
+    )
   );
 }
 
