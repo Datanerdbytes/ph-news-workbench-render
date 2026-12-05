@@ -5,6 +5,8 @@ import { requireEnv } from "./helpers/env";
 
 const assemblyAiRadio = (page: Page) =>
   page.getByRole("radio", { name: /AssemblyAI/ });
+const assemblyAiKeyInput = (page: Page) =>
+  page.getByRole("textbox", { name: "AssemblyAI API key" });
 // The ElevenLabs card reuses the same button labels, so scope to the AssemblyAI forms.
 const assemblyAiKeyForm = (page: Page) =>
   page.locator("#text-to-speech form:has(#assemblyai-api-key)");
@@ -88,7 +90,7 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
     "true",
   );
   // An inactive provider's settings stay hidden until revealed.
-  await expect(page.getByLabel("AssemblyAI API key")).toHaveCount(0);
+  await expect(assemblyAiKeyInput(page)).toHaveCount(0);
 
   await assemblyAiRadio(page).click();
   await expect(page.locator("#tts-settings-error")).toContainText(
@@ -96,9 +98,9 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   );
   await expect(assemblyAiRadio(page)).toHaveAttribute("aria-checked", "false");
   // The refused switch expands AssemblyAI's settings right below its row.
-  await expect(page.getByLabel("AssemblyAI API key")).toBeVisible();
+  await expect(assemblyAiKeyInput(page)).toBeVisible();
 
-  await page.getByLabel("AssemblyAI API key").fill("e2e-not-a-real-assemblyai-key");
+  await assemblyAiKeyInput(page).fill("e2e-not-a-real-assemblyai-key");
   await assemblyAiKeyForm(page).getByRole("button", { name: "Save key" }).click();
   await expect(
     assemblyAiKeyForm(page).getByText("API key saved.", { exact: true }),
@@ -113,7 +115,7 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   ).toBeVisible();
 
   await page.reload();
-  await expect(page.getByLabel("AssemblyAI API key")).toHaveValue("");
+  await expect(assemblyAiKeyInput(page)).toHaveValue("");
   await expect(page.getByLabel("AssemblyAI cloned voice IDs")).toHaveValue(
     "e2e-cloned-voice",
   );
@@ -189,7 +191,7 @@ test("TTS settings remain usable on a small screen", async ({ page }) => {
   // Expand AssemblyAI's setup block, then confirm the card stays usable with
   // a provider block open.
   await assemblyAiRadio(page).click();
-  await expect(page.getByLabel("AssemblyAI API key")).toBeEnabled();
+  await expect(assemblyAiKeyInput(page)).toBeEnabled();
   await expect(page.getByLabel("AssemblyAI cloned voice IDs")).toBeEnabled();
   await expect(assemblyAiKeyForm(page).getByRole("button", { name: "Save key" })).toBeVisible();
   await expect(
