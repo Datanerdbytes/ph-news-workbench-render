@@ -164,11 +164,14 @@ test("saved AssemblyAI settings drive Compose without affecting avatars", async 
   await removeDialog
     .getByRole("button", { name: "Remove key", exact: true })
     .click();
-  await expect(page.getByText("No AssemblyAI API key saved.", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: /Azure Speech/ })).toHaveAttribute(
     "aria-checked",
     "true",
   );
+  // The inactive provider's setup block stays collapsed until its row is
+  // selected again.
+  await assemblyAiRadio(page).click();
+  await expect(page.getByText("No AssemblyAI API key saved.", { exact: true })).toBeVisible();
 });
 
 test("TTS settings remain usable on a small screen", async ({ page }) => {
