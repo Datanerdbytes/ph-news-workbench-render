@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { neon } from "@neondatabase/serverless";
-import { del, list, put } from "@vercel/blob";
+import { createMultipartUploader, del, list } from "@vercel/blob";
 
 // Local companion to the hosted app: claims queued download_jobs rows from the
 // shared database, runs yt-dlp on this machine, and uploads the finished file
@@ -54,6 +54,7 @@ export function buildYtdlpArgs(format: string, outputDirectory: string, url: str
     "--no-update",
     "--no-playlist",
     "--newline",
+    "--progress",
     "--no-colors",
     "--js-runtimes",
     "node",
@@ -349,8 +350,72 @@ export async function removeSupersededBlobs(
 }
 
 /**
+ * Minimum part size the blob store requires (only the final part may be
+ * smaller). Files below this threshold are uploaded as a single part.
+ */
+const MIN_BLOB_PART_SIZE = 5 * 1024 * 1024;
+/** Part size used for multi-part uploads — matches the SDK's internal default. */
+const BLOB_PART_SIZE = 8 * 1024 * 1024;
+
+/** One uploaded part, in the order it must be assembled. */
+type UploadedPart = { partNumber: number; etag: string };
+
+/**
+ * Reads the file in bounded slices and reports each part's upload result.
+ *
+ * Only PART_SIZE is held in memory at a time (as a Blob the SDK owns), so a
+ * 1.6 GB video streams through in ~200 small parts instead of being buffered
+ * whole.
+ */
+async function uploadParts(
+  uploader: {
+    uploadPart(
+      partNumber: number,
+      body: Blob
+    ): Promise<{ etag: string; partNumber: number }>;
+  },
+  filePath: string,
+  abortSignal?: AbortSignal
+): Promise<UploadedPart[]> {
+  const info = await stat(filePath);
+  const partSize = info.size <= MIN_BLOB_PART_SIZE ? info.size || 1 : BLOB_PART_SIZE;
+  const handle = openSync(filePath, "r");
+  try {
+    const parts: UploadedPart[] = [];
+    let partNumber = 1;
+    let offset = 0;
+    while (offset < info.size) {
+      if (abortSignal?.aborted) {
+        throw new DOMException("The upload was cancelled.", "AbortError");
+      }
+      const length = Math.min(partSize, info.size - offset);
+      const buffer = Buffer.allocUnsafe(length);
+      readSync(handle, buffer, 0, length, offset);
+      offset += length;
+      const result = await uploader.uploadPart(
+        partNumber,
+        new Blob([buffer], { type: "application/octet-stream" })
+      );
+      parts.push({ partNumber, etag: result.etag });
+      partNumber += 1;
+    }
+    return parts;
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/**
  * Upload into an attempt-specific folder so concurrent attempts cannot overwrite
  * each other. Cleanup happens only after an ownership-fenced update.
+ *
+ * Uploads via `createMultipartUploader` rather than `put()` with a stream:
+ * `put()` retries the request (VERCEL_BLOB_RETRIES, default 10), and undici's
+ * extractBody throws "Response body object should not be disturbed or locked"
+ * on a replay — an `fs` ReadStream cannot be re-read, so every retry failed and
+ * the whole download failed after ~14 minutes of work. The multipart path holds
+ * each part in memory independently, so a retry re-sends a part that still
+ * exists rather than a stream that has already been consumed.
  */
 export async function uploadJobVideo(
   prefix: string,
@@ -359,18 +424,22 @@ export async function uploadJobVideo(
   attemptNumber: number,
   abortSignal?: AbortSignal
 ): Promise<{ url: string; pathname: string }> {
-  const blob = await put(
-    `${prefix}attempt-${attemptNumber}/${blobFileName(fileName)}`,
-    createReadStream(filePath),
-    {
-      access: "public",
-      contentType: contentTypeFor(fileName),
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      abortSignal,
-    }
+  const blobPath = `${prefix}attempt-${attemptNumber}/${blobFileName(fileName)}`;
+  const options = {
+    access: "public" as const,
+    contentType: contentTypeFor(fileName),
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    abortSignal,
+  };
+  const uploader = await createMultipartUploader(blobPath, options);
+  const parts = await uploadParts(
+    uploader,
+    filePath,
+    abortSignal
   );
-  return blob;
+  const { url, pathname } = await uploader.complete(parts);
+  return { url, pathname };
 }
 
 export type OutputUpdate = {
@@ -398,7 +467,7 @@ export function parseOutputLine(
     update.statusMessage = "Preparing video streams…";
   } else if (/Destination:/i.test(line)) {
     update.status = "downloading";
-    update.statusMessage = "Preparing video file…";
+    update.statusMessage = "Downloading video…";
   } else if (/Merging formats|ffmpeg|post-process/i.test(line)) {
     update.status = "finalizing";
     update.statusMessage = "Finishing video…";
@@ -518,12 +587,12 @@ export async function cancelIfRequested(
 
 // Fast poll while a job is active so extra queue slots fill immediately.
 const POLL_MS = 3000;
-// When the queue is empty, ramp the poll interval down to a slow heartbeat so
-// Neon's compute can scale to zero between checks instead of being kept awake
-// 24/7 (every query resets Neon's 5-minute idle timer). The 15-minute cap means
-// a queued download starts within ~15 min; the ramp keeps it snappy right after
-// activity.
-const IDLE_BACKOFF_MS = [30_000, 120_000, 600_000, 900_000];
+// Keep idle claim latency under 30 seconds. When backed by Neon, this cadence
+// keeps compute active instead of allowing its five-minute idle scale-down.
+const IDLE_BACKOFF_MS = [10_000, 30_000];
+export function idlePollDelayMs(idleStep: number): number {
+  return IDLE_BACKOFF_MS[Math.min(idleStep, IDLE_BACKOFF_MS.length - 1)];
+}
 // While Neon is unreachable, back off exponentially (capped) instead of
 // hammering it every 3 s — a quota outage previously produced ~30k failed polls.
 const ERROR_BACKOFF_MS = 60_000;
@@ -664,7 +733,10 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
       state.logs.push(line.slice(-1000));
       if (state.logs.length > 12) state.logs.shift();
       const update = parseOutputLine(line, job.platform, outputDirectory);
-      if (update.status) state.status = update.status;
+      if (update.status) {
+        state.status = update.status;
+        if (update.status === "finalizing") state.progress = null;
+      }
       if (update.statusMessage) state.statusMessage = update.statusMessage;
       if (update.progress !== undefined) state.progress = update.progress;
       if (update.filePath) state.filePath = update.filePath;
@@ -756,6 +828,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         // Set when the upload uses a converted rendition instead of the source.
         let supersededSource: string | null = null;
         state.status = "finalizing";
+        state.progress = null;
         try {
           state.statusMessage = "Checking playback compatibility…";
           await writeState(true);
@@ -1055,7 +1128,7 @@ async function main() {
       idleStep = 0;
       delay = POLL_MS;
     } else {
-      delay = IDLE_BACKOFF_MS[Math.min(idleStep, IDLE_BACKOFF_MS.length - 1)];
+      delay = idlePollDelayMs(idleStep);
       idleStep = Math.min(idleStep + 1, IDLE_BACKOFF_MS.length);
     }
     await new Promise((resolve) => setTimeout(resolve, delay));

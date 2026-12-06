@@ -10,6 +10,7 @@ import {
   buildYtdlpArgs,
   contentTypeFor,
   downloadRoot,
+  idlePollDelayMs,
   logLine,
   parseOutputLine,
   pythonExecutable,
@@ -44,6 +45,14 @@ describe("downloadRoot", () => {
   it("defaults to ~/Downloads/VideoDownloader", () => {
     vi.stubEnv("VIDEO_DOWNLOADER_ROOT", "");
     expect(downloadRoot()).toBe(path.join(process.env.HOME ?? "", "Downloads", "VideoDownloader"));
+  });
+});
+
+describe("idlePollDelayMs", () => {
+  it("keeps the idle queue poll interval at or below 30 seconds", () => {
+    expect(idlePollDelayMs(0)).toBe(10_000);
+    expect(idlePollDelayMs(1)).toBe(30_000);
+    expect(idlePollDelayMs(100)).toBe(30_000);
   });
 });
 
@@ -123,6 +132,7 @@ describe("buildYtdlpArgs", () => {
     const args = buildYtdlpArgs(QUALITY_FORMATS["720"], "/dl/YouTube/job-1", "https://youtu.be/abc");
     expect(args.slice(0, 2)).toEqual(["-m", "yt_dlp"]);
     expect(args).toContain("--no-playlist");
+    expect(args).toContain("--progress");
     expect(args).toContain("--newline");
     expect(args[args.indexOf("--format") + 1]).toBe(QUALITY_FORMATS["720"]);
     expect(args[args.indexOf("--merge-output-format") + 1]).toBe("mp4");
@@ -171,7 +181,7 @@ describe("parseOutputLine", () => {
     expect(parseOutputLine("[info] Downloading m3u8 manifest", "YouTube", dir).statusMessage)
       .toBe("Preparing video streams…");
     expect(parseOutputLine("[download] Destination: /dl/YouTube/job-1/clip.mp4", "YouTube", dir))
-      .toMatchObject({ status: "downloading", statusMessage: "Preparing video file…" });
+      .toMatchObject({ status: "downloading", statusMessage: "Downloading video…" });
     expect(parseOutputLine("[Merger] Merging formats into clip.mp4", "YouTube", dir))
       .toMatchObject({ status: "finalizing", statusMessage: "Finishing video…" });
   });

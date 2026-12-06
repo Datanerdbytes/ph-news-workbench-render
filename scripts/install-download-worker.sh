@@ -48,7 +48,7 @@ if [[ -z "$NODE_BIN" ]]; then
   exit 1
 fi
 
-ENV_FILE="$REPO_DIR/.env.local"
+ENV_FILE="$HOME/.config/ph-news-workbench/download-worker.env"
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "error: $ENV_FILE does not exist." >&2
   exit 1
@@ -86,6 +86,8 @@ cat > "$PLIST_PATH" <<PLIST
   <dict>
     <key>PATH</key>
     <string>$WORKER_PATH</string>
+    <key>NODE_OPTIONS</key>
+    <string>--import ./scripts/neon-local.mjs</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

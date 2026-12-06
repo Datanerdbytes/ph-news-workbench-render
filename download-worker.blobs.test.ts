@@ -3,16 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { listMock, delMock, putMock } = vi.hoisted(() => ({
+const { listMock, delMock, uploaderMock, completeMock } = vi.hoisted(() => ({
   listMock: vi.fn(),
   delMock: vi.fn(),
-  putMock: vi.fn(),
+  uploaderMock: vi.fn(),
+  completeMock: vi.fn(),
 }));
 
 vi.mock("@vercel/blob", () => ({
   list: listMock,
   del: delMock,
-  put: putMock,
+  createMultipartUploader: uploaderMock,
 }));
 
 import { blobJobPrefix, removeSupersededBlobs, uploadJobVideo } from "./download-worker";
@@ -25,11 +26,27 @@ function blob(url: string) {
   return { url, pathname: url.slice(STORE.length + 1) };
 }
 
+/** A stand-in for the SDK's uploader object: collects parts, then completes. */
+function stubUploader() {
+  const uploaded: Array<{ partNumber: number; etag: string }> = [];
+  const uploadPart = vi.fn(async (partNumber: number) => {
+    const etag = `etag-${partNumber}`;
+    uploaded.push({ partNumber, etag });
+    return { etag, partNumber };
+  });
+  const complete = vi.fn(async (parts: Array<{ partNumber: number; etag: string }>) => {
+    completeMock(parts);
+    return { url: UPLOADED, pathname: "downloads/ws-1/job-1/new.mp4" };
+  });
+  uploaderMock.mockResolvedValue({ key: "k", uploadId: "u", uploadPart, complete });
+  return { uploadPart, complete, uploaded };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   delMock.mockResolvedValue(undefined);
-  putMock.mockResolvedValue({ url: UPLOADED, pathname: "downloads/ws-1/job-1/new.mp4" });
   listMock.mockResolvedValue({ blobs: [], hasMore: false });
+  stubUploader();
 });
 
 describe("blobJobPrefix", () => {
@@ -101,18 +118,97 @@ describe("uploadJobVideo", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ph-blob-upload-"));
     const file = path.join(dir, "clip.mp4");
     await writeFile(file, "video");
-    listMock.mockResolvedValue({
-      blobs: [blob(UPLOADED), blob(SUPERSEDED)],
-      hasMore: false,
-    });
+    const { uploadPart, complete } = stubUploader();
 
     try {
       const result = await uploadJobVideo(blobJobPrefix("ws-1", "job-1"), file, "clip.mp4", 2);
 
       expect(result.url).toBe(UPLOADED);
-      expect(putMock).toHaveBeenCalledTimes(1);
-      expect(putMock.mock.calls[0][0]).toBe("downloads/ws-1/job-1/attempt-2/clip.mp4");
+      expect(uploaderMock).toHaveBeenCalledWith(
+        "downloads/ws-1/job-1/attempt-2/clip.mp4",
+        expect.objectContaining({ access: "public", allowOverwrite: true })
+      );
+      // A tiny file is one part, uploaded then completed.
+      expect(uploadPart).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(completeMock).toHaveBeenCalledWith([
+        expect.objectContaining({ partNumber: 1, etag: expect.any(String) }),
+      ]);
       expect(delMock).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("splits a large file into sequential parts and completes them in order", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ph-blob-upload-"));
+    const file = path.join(dir, "big.mp4");
+    // Two full parts plus a short final part.
+    await writeFile(file, Buffer.alloc(8 * 1024 * 1024 * 2 + 1024, 7));
+    const { uploadPart, complete, uploaded } = stubUploader();
+
+    try {
+      await uploadJobVideo(blobJobPrefix("ws-1", "job-1"), file, "big.mp4", 1);
+
+      expect(uploadPart).toHaveBeenCalledTimes(3);
+      expect(uploaded.map((part) => part.partNumber)).toEqual([1, 2, 3]);
+      // Parts are completed in the order they were uploaded so the store
+      // assembles the file correctly.
+      expect(completeMock.mock.calls[0][0].map((p: { partNumber: number }) => p.partNumber)).toEqual([1, 2, 3]);
+      expect(complete).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not complete the upload when a part fails", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ph-blob-upload-"));
+    const file = path.join(dir, "big.mp4");
+    await writeFile(file, Buffer.alloc(8 * 1024 * 1024 + 16, 1));
+    const { complete } = stubUploader();
+    uploaderMock.mockResolvedValue({
+      key: "k",
+      uploadId: "u",
+      uploadPart: vi.fn(async () => {
+        throw new Error("the store dropped the connection");
+      }),
+      complete,
+    });
+
+    try {
+      await expect(
+        uploadJobVideo(blobJobPrefix("ws-1", "job-1"), file, "big.mp4", 1)
+      ).rejects.toThrow("the store dropped the connection");
+      // A partial upload must never be finalized into a truncated blob.
+      expect(complete).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("abandons the upload when the attempt is cancelled", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ph-blob-upload-"));
+    const file = path.join(dir, "big.mp4");
+    await writeFile(file, Buffer.alloc(8 * 1024 * 1024 + 16, 1));
+    const { uploadPart, complete } = stubUploader();
+    const controller = new AbortController();
+    uploadPart.mockImplementationOnce(async () => {
+      controller.abort();
+      return { etag: "etag-1", partNumber: 1 };
+    });
+
+    try {
+      await expect(
+        uploadJobVideo(
+          blobJobPrefix("ws-1", "job-1"),
+          file,
+          "big.mp4",
+          1,
+          controller.signal
+        )
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(uploadPart).toHaveBeenCalledTimes(1);
+      expect(complete).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
