@@ -171,6 +171,17 @@ beforeEach(() => {
     if (url === "/api/downloads/video-1" && init?.method === "DELETE") {
       return jsonResponse({ deleted: true });
     }
+    if (url === "/api/downloads/video-1/cancel" && init?.method === "POST") {
+      history = history.map((item) =>
+        (item as { id: string }).id === "video-1"
+          ? videoJob({ status: "cancelled", progress: null, statusMessage: "Download cancelled.", fileName: null, saveLocation: null })
+          : item,
+      );
+      return jsonResponse({ job: history[0] });
+    }
+    if (url === "/api/downloads/video-1" && (!init?.method || init.method === "GET")) {
+      return jsonResponse({ job: history[0] });
+    }
     throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -212,6 +223,43 @@ describe("Downloads page", () => {
       "YouTube download queued",
       expect.any(Object),
     );
+  });
+
+  it("cancels an active download and keeps the cancelled record in recent activity", async () => {
+    history = [videoJob({ status: "downloading", progress: 42, statusMessage: "Downloading video…", fileName: null, saveLocation: null })];
+    await renderDownloads();
+
+    const stop = await screen.findByRole("button", { name: "Stop download" });
+    fireEvent.click(stop);
+
+    expect(screen.getByRole("button", { name: "Stopping download…" })).toBeDisabled();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/downloads/video-1/cancel", { method: "POST" }),
+    );
+    await waitFor(() => expect(screen.getByText("Cancelled")).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Stop download" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Download video/ })).toBeEnabled();
+    expect(toastMock.success).toHaveBeenCalledWith("Download cancelled");
+    expect(screen.queryByText("Video download failed")).toBeNull();
+  });
+
+  it("reports a failed cancellation without losing the active job", async () => {
+    history = [videoJob({ status: "downloading", fileName: null, saveLocation: null })];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/downloads/video-1/cancel") {
+        return jsonResponse({ error: "The downloader is unavailable." }, false, 503);
+      }
+      if (String(input) === "/api/downloads" && !init?.method) return jsonResponse({ jobs: history });
+      if (String(input) === "/api/workspace") return jsonResponse({});
+      return jsonResponse({ job: history[0] });
+    });
+    await renderDownloads();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Stop download" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The downloader is unavailable."));
+    expect(screen.getByRole("button", { name: "Stop download" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Download video/ })).toBeNull();
   });
 
   it("supports roving keyboard navigation between source tabs", async () => {

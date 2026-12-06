@@ -166,10 +166,12 @@ export function buildSafariConversionArgs(input: string, output: string): string
 function runCommand(
   command: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  onChild?: (child: ChildProcess) => void
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    onChild?.(child);
     let output = "";
     child.stdout?.on("data", (chunk: Buffer) => {
       output += chunk.toString();
@@ -190,7 +192,10 @@ function runCommand(
   });
 }
 
-export async function probeVideoStreams(file: string): Promise<VideoStreams> {
+export async function probeVideoStreams(
+  file: string,
+  onChild?: (child: ChildProcess) => void
+): Promise<VideoStreams> {
   const { code, output } = await runCommand(
     "ffprobe",
     [
@@ -202,7 +207,8 @@ export async function probeVideoStreams(file: string): Promise<VideoStreams> {
       "json",
       file,
     ],
-    30_000
+    30_000,
+    onChild
   );
   if (code !== 0) return { ...EMPTY_VIDEO_STREAMS };
   return parseVideoStreams(output);
@@ -210,12 +216,14 @@ export async function probeVideoStreams(file: string): Promise<VideoStreams> {
 
 export async function convertToSafariFriendly(
   input: string,
-  output: string
+  output: string,
+  onChild?: (child: ChildProcess) => void
 ): Promise<void> {
   const { code, output: log } = await runCommand(
     "ffmpeg",
     buildSafariConversionArgs(input, output),
-    600_000
+    600_000,
+    onChild
   );
   if (code !== 0) {
     throw new Error(
@@ -241,10 +249,11 @@ export type PreparedRendition = {
 export async function prepareSafariFriendlyRendition(
   sourcePath: string,
   outputDirectory: string,
-  onStatus: (message: string) => void = () => {}
+  onStatus: (message: string) => void = () => {},
+  onChild?: (child: ChildProcess) => void
 ): Promise<PreparedRendition> {
   const sourceName = path.basename(sourcePath);
-  const streams = await probeVideoStreams(sourcePath);
+  const streams = await probeVideoStreams(sourcePath, onChild);
   if (isSafariFriendly(streams)) {
     return { filePath: sourcePath, fileName: sourceName, converted: false };
   }
@@ -252,7 +261,7 @@ export async function prepareSafariFriendlyRendition(
   onStatus("Converting to H.264 for Safari…");
   await mkdir(outputDirectory, { recursive: true });
   const target = path.join(outputDirectory, safariFriendlyFileName(sourceName));
-  await convertToSafariFriendly(sourcePath, target);
+  await convertToSafariFriendly(sourcePath, target, (child) => onChild?.(child));
   const info = await stat(target);
   if (!info.isFile() || info.size === 0) {
     throw new Error("The converted video file is empty.");
@@ -347,7 +356,8 @@ export async function uploadJobVideo(
   prefix: string,
   filePath: string,
   fileName: string,
-  attemptNumber: number
+  attemptNumber: number,
+  abortSignal?: AbortSignal
 ): Promise<{ url: string; pathname: string }> {
   const blob = await put(
     `${prefix}attempt-${attemptNumber}/${blobFileName(fileName)}`,
@@ -357,6 +367,7 @@ export async function uploadJobVideo(
       contentType: contentTypeFor(fileName),
       addRandomSuffix: false,
       allowOverwrite: true,
+      abortSignal,
     }
   );
   return blob;
@@ -455,10 +466,55 @@ export async function claimNextJob(sql: Sql, workerId: string): Promise<ClaimedJ
 }
 
 type ActiveJob = {
+  attemptNumber: number;
   child: ChildProcess | null;
+  uploadController: AbortController | null;
   cancelled: boolean;
   heartbeat: ReturnType<typeof setInterval>;
 };
+
+/**
+ * Stop every process belonging to an attempt. Conversion and ffprobe replace
+ * the yt-dlp child, so killing the current child also covers finalization.
+ */
+function stopActiveJob(entry: ActiveJob): void {
+  if (entry.cancelled) return;
+  entry.cancelled = true;
+  clearInterval(entry.heartbeat);
+  entry.uploadController?.abort();
+  entry.child?.kill("SIGTERM");
+}
+
+/**
+ * The web app writes the terminal status; the separate worker observes it.
+ * Releasing the map entry immediately lets another queued job use this slot.
+ */
+export async function cancelIfRequested(
+  sql: Sql,
+  job: ClaimedJob,
+  active: Map<string, ActiveJob>
+): Promise<boolean> {
+  const entry = active.get(job.id);
+  if (!entry || entry.cancelled) return false;
+  try {
+    const rows = await sql`
+      SELECT status FROM download_jobs
+      WHERE id = ${job.id} AND attempts = ${job.attemptNumber}
+    `;
+    const current = active.get(job.id);
+    if (current !== entry || entry.cancelled) return true;
+    if (rows[0]?.status !== "cancelled") {
+      return false;
+    }
+    stopActiveJob(entry);
+    active.delete(job.id);
+    logLine("info", `Cancelled ${job.platform} job ${job.id}.`);
+    return true;
+  } catch (error) {
+    logError(`Could not check cancellation for ${job.id}`, error);
+    return false;
+  }
+}
 
 // Fast poll while a job is active so extra queue slots fill immediately.
 const POLL_MS = 3000;
@@ -574,7 +630,9 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
     lastWrite: 0,
   };
   const entry: ActiveJob = {
+    attemptNumber: job.attemptNumber,
     child: null,
+    uploadController: null,
     cancelled: false,
     heartbeat: setInterval(() => void writeState(true), HEARTBEAT_MS),
   };
@@ -681,6 +739,9 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         if (!state.filePath) {
           throw new Error("yt-dlp finished but did not report a saved video file.");
         }
+        // Even if the process exited 0, the user may have cancelled it in the
+        // meantime. Do not begin a conversion/upload for a cancelled attempt.
+        if (await cancelIfRequested(sql, job, active)) return;
         const fileInfo = await stat(state.filePath);
         if (!fileInfo.isFile() || fileInfo.size === 0) {
           throw new Error("The downloaded file is empty.");
@@ -704,6 +765,10 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
             (message) => {
               state.statusMessage = message;
               void writeState(true);
+            },
+            (child) => {
+              entry.child = child;
+              if (entry.cancelled) child.kill("SIGTERM");
             }
           );
           if (rendition.converted) {
@@ -714,7 +779,16 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
             supersededSource = state.filePath;
           }
         } catch (error) {
-          logError(`Keeping the original download for job ${job.id}`, error);
+          // A killed ffmpeg/ffprobe lands here; that is a cancellation, not a
+          // conversion failure worth logging or recovering from.
+          if (!entry.cancelled && !isShuttingDown()) {
+            logError(`Keeping the original download for job ${job.id}`, error);
+          }
+        }
+        if (entry.cancelled || isShuttingDown()) {
+          clearInterval(entry.heartbeat);
+          if (active.get(job.id) === entry) active.delete(job.id);
+          return;
         }
 
         state.status = "finalizing";
@@ -728,12 +802,26 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
           if (active.get(job.id) === entry) active.delete(job.id);
           return;
         }
+        if (await cancelIfRequested(sql, job, active)) return;
+        entry.uploadController = new AbortController();
         const blob = await uploadJobVideo(
           blobJobPrefix(job.workspace_id, job.id),
           uploadPath,
           uploadName,
-          job.attemptNumber
+          job.attemptNumber,
+          entry.uploadController.signal
         );
+        // An upload may still resolve if cancellation landed just after its
+        // final response. Never publish it, and never leave that blob behind.
+        if (entry.cancelled || !(await attemptStillOwnsJob(sql, job.id, job.attemptNumber))) {
+          try { await del(blob.url); } catch (error) {
+            logError(`Could not remove cancelled upload for ${job.id}`, error);
+          }
+          settled = true;
+          clearInterval(entry.heartbeat);
+          if (active.get(job.id) === entry) active.delete(job.id);
+          return;
+        }
         const rows = await sql`
           UPDATE download_jobs
           SET status = 'done', progress = 100, status_message = 'Download complete.',
@@ -757,6 +845,12 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         }
         if (active.get(job.id) === entry) active.delete(job.id);
       } catch (error) {
+        if (entry.cancelled || isShuttingDown()) {
+          // A killed process or aborted upload is a cancellation, not a failure.
+          clearInterval(entry.heartbeat);
+          if (active.get(job.id) === entry) active.delete(job.id);
+          return;
+        }
         await finishFailure(error instanceof Error ? error.message : "Download failed.");
       }
     });
@@ -827,9 +921,7 @@ async function main() {
     releaseSleepGuard();
     logLine("info", "Shutting down; requeueing active downloads…");
     for (const entry of active.values()) {
-      entry.cancelled = true;
-      clearInterval(entry.heartbeat);
-      entry.child?.kill("SIGTERM");
+      stopActiveJob(entry);
     }
     try {
       await sql`
@@ -906,6 +998,21 @@ async function main() {
         }
       }
       let claimedThisLoop = false;
+      // Check cancellation before every claim so stopping a download never
+      // waits for a long idle poll interval. Each active job checks itself;
+      // a cancelled queued row is already excluded by claimNextJob.
+      for (const [id, entry] of [...active]) {
+        if (entry.cancelled) {
+          active.delete(id);
+          continue;
+        }
+        // Only the job id/attempt are needed for the cancellation query.
+        await cancelIfRequested(
+          sql,
+          { id, attemptNumber: entry.attemptNumber } as ClaimedJob,
+          active
+        );
+      }
       if (ytdlpReady) {
         while (!shuttingDown && active.size < MAX_CONCURRENT) {
           const job = await claimNextJob(sql, workerId);

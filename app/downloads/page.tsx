@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  CircleX,
   Clapperboard,
   Clipboard,
   Clock3,
@@ -29,6 +30,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  Square,
   Trash2,
   TriangleAlert,
   Video,
@@ -64,7 +66,8 @@ type DownloadRecord = {
     | "downloading"
     | "finalizing"
     | "done"
-    | "failed";
+    | "failed"
+    | "cancelled";
   progress: number | null;
   statusMessage: string;
   fileName: string | null;
@@ -231,6 +234,8 @@ export default function DownloadsPage() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [downloads, setDownloads] = useState<HistoryRecord[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -427,6 +432,10 @@ export default function DownloadsPage() {
           toast.error("Video download failed", {
             description: job.error ?? "yt-dlp could not download this video.",
           });
+          setActiveJobId(null);
+          return;
+        }
+        if (job.status === "cancelled") {
           setActiveJobId(null);
           return;
         }
@@ -628,8 +637,40 @@ export default function DownloadsPage() {
     }
   }
 
-  async function requestTranscript(input = transcriptUrl) {
-    const video = parseYouTubeVideoUrl(input);
+  async function cancelActiveDownload() {
+    if (!activeJobId || cancellingJobId) return;
+    const id = activeJobId;
+    setCancellingJobId(id);
+    setCancelError(null);
+    try {
+      const response = await fetch(`/api/downloads/${id}/cancel`, { method: "POST" });
+      const data = await response.json().catch(() => null);
+      // A finish that raced the click still has a valid result to show.
+      if (response.status === 409 && data?.job) {
+        upsertHistory(data.job as DownloadRecord);
+        if (data.job.status === "done") {
+          selectHistory(id);
+          toast.success("Video ready in your cloud library");
+        }
+        setActiveJobId(null);
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(data?.error ?? "Could not stop the download.");
+      }
+      upsertHistory(data.job as DownloadRecord);
+      setActiveJobId(null);
+      toast.success("Download cancelled");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not stop the download.";
+      setCancelError(message);
+      toast.error("Could not stop the download", { description: message });
+    } finally {
+      setCancellingJobId(null);
+    }
+  }
+
+  async function requestTranscript(input = transcriptUrl) {    const video = parseYouTubeVideoUrl(input);
     if (!video) {
       toast.error("Enter a valid YouTube video URL.");
       transcriptUrlInputRef.current?.focus();
@@ -1021,6 +1062,27 @@ export default function DownloadsPage() {
                     folder to start it.
                   </p>
                 )}
+                {cancelError && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-1.5 text-[9.5px] leading-relaxed text-destructive"
+                  >
+                    {cancelError}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void cancelActiveDownload()}
+                  disabled={cancellingJobId !== null}
+                  className="mt-2.5 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[11px] font-semibold text-secondary-foreground transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {cancellingJobId ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Square className="size-3" aria-hidden="true" />
+                  )}
+                  {cancellingJobId ? "Stopping download…" : "Stop download"}
+                </button>
               </div>
             )}
           </div>
@@ -1701,7 +1763,9 @@ export default function DownloadsPage() {
                             ? record.saveLocation
                             : record.status === "failed"
                               ? record.error
-                              : record.statusMessage || "Waiting for the local downloader…"}
+                              : record.status === "cancelled"
+                                ? "Download stopped before it finished."
+                                : record.statusMessage || "Waiting for the local downloader…"}
                         </p>
                       </div>
                     )}
@@ -1710,6 +1774,7 @@ export default function DownloadsPage() {
                         "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold",
                         record.status === "done" && "bg-success-soft text-success",
                         record.status === "failed" && "bg-danger-soft text-destructive",
+                        record.status === "cancelled" && "bg-surface-2 text-muted-foreground",
                         (record.status === "queued" ||
                           record.status === "fetching" ||
                           record.status === "downloading" ||
@@ -1721,6 +1786,8 @@ export default function DownloadsPage() {
                         <Check className="size-3" aria-hidden="true" />
                       ) : record.status === "failed" ? (
                         <TriangleAlert className="size-3" aria-hidden="true" />
+                      ) : record.status === "cancelled" ? (
+                        <CircleX className="size-3" aria-hidden="true" />
                       ) : (
                         <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
                       )}
@@ -1728,9 +1795,11 @@ export default function DownloadsPage() {
                         ? "Saved"
                         : record.status === "failed"
                           ? "Failed"
-                          : record.progress === null
-                            ? "Working"
-                            : `${record.progress}%`}
+                          : record.status === "cancelled"
+                            ? "Cancelled"
+                            : record.progress === null
+                              ? "Working"
+                              : `${record.progress}%`}
                     </span>
                     {record.status === "done" && (
                       <span className="hidden items-center gap-1 text-[9px] font-medium text-muted-foreground sm:inline-flex">
@@ -1748,7 +1817,9 @@ export default function DownloadsPage() {
                         <Clapperboard className="size-3.5" aria-hidden="true" />
                       </a>
                     )}
-                    {(record.status === "done" || record.status === "failed") &&
+                    {(record.status === "done" ||
+                      record.status === "failed" ||
+                      record.status === "cancelled") &&
                       record.source !== "disk" && (
                         <ConfirmIconButton
                           onConfirm={() => removeDownload(record.id)}
