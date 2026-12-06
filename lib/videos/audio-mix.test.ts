@@ -119,6 +119,18 @@ describe("createAudioMix", () => {
     mix.stop();
   });
 
+  it("silences original audio when volume is 0", async () => {
+    const { context, gains } = makeContext();
+
+    const mix = await createAudioMix(context, {
+      video: makeVideo(),
+      originalVolume: 0,
+    });
+
+    expect(gains[0].gain.value).toBe(0);
+    mix.stop();
+  });
+
   it("rejects narration that cannot be decoded", async () => {
     const { context, decodeAudioData } = makeContext();
     decodeAudioData.mockRejectedValueOnce(new Error("decode failed"));

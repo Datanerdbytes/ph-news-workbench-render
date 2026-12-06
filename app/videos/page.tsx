@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Film, Play, TriangleAlert, Upload, Video } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Film, Play, TriangleAlert, Upload, Video, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { AssistantChat } from '@/components/assistant-chat';
 import { Button } from '@/components/ui/button';
@@ -48,6 +48,11 @@ import {
 } from '@/components/videos/video-narration-panel';
 import { useTtsNarration } from '@/components/tts/use-tts-narration';
 import { normalizeSpeechText } from '@/lib/tts/text';
+import { providerSupportsWordBoundaries } from '@/lib/tts/providers';
+import {
+  buildNarrationCaptionCues,
+  type NarrationCaptionStyleId,
+} from '@/lib/narration-captions';
 import { defaultVoiceForLanguage, type TtsVoiceId } from '@/lib/tts/voices';
 import {
   DEFAULT_AVATAR_ID,
@@ -164,6 +169,10 @@ export default function VideosPage() {
   // Narration: a voice-over generated from a script, or a talking avatar
   // video overlaid on the footage — baked into the clip when publishing.
   const [narrationMode, setNarrationMode] = useState<NarrationMode>('off');
+  const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [captionStyleId, setCaptionStyleId] =
+    useState<NarrationCaptionStyleId>('bounce');
   const narration = useTtsNarration({
     hasMedia: Boolean(file),
     mediaKind: 'video',
@@ -464,6 +473,68 @@ export default function VideosPage() {
     resetAnimations();
   }
 
+  const previewNarrationRef = useRef<HTMLAudioElement | null>(null);
+  const [previewNarration, setPreviewNarration] = useState<HTMLAudioElement | null>(
+    null
+  );
+  const captionCues = useMemo(
+    () =>
+      narration.audio?.wordBoundaries?.length
+        ? buildNarrationCaptionCues(narration.audio.wordBoundaries)
+        : [],
+    [narration.audio]
+  );
+  const previewSubtitles =
+    subtitlesEnabled &&
+    narrationMode === 'voice' &&
+    narration.ready &&
+    providerSupportsWordBoundaries(narration.provider) &&
+    captionCues.length > 0;
+  const previewNarrationUrl =
+    narration.ready && narrationMode === 'voice' ? narration.audio?.url : null;
+
+  useEffect(() => {
+    const video = previewVideoRef.current;
+    if (!video || !fileUrl) return;
+    video.volume = muteOriginalAudio ? 0 : 1;
+  }, [fileUrl, muteOriginalAudio, previewNarration]);
+
+  useEffect(() => {
+    const video = previewVideoRef.current;
+    const audio = previewNarration;
+    if (!video || !audio || !fileUrl) return;
+    const syncPlay = () => {
+      if (Number.isFinite(audio.duration) && video.currentTime >= audio.duration) {
+        return;
+      }
+      audio.currentTime = video.currentTime;
+      void audio.play().catch(() => {
+        // VoiceOverPanel's visible audio player remains available when browser
+        // autoplay policy blocks preview playback.
+      });
+    };
+    const syncSeek = () => {
+      audio.currentTime = Math.min(
+        video.currentTime,
+        Number.isFinite(audio.duration) ? audio.duration : Infinity
+      );
+    };
+    const pauseNarration = () => audio.pause();
+    video.addEventListener('play', syncPlay);
+    video.addEventListener('pause', pauseNarration);
+    video.addEventListener('seeked', syncSeek);
+    video.addEventListener('ended', syncSeek);
+    video.volume = muteOriginalAudio ? 0 : narration.originalVolume;
+    return () => {
+      video.removeEventListener('play', syncPlay);
+      video.removeEventListener('pause', pauseNarration);
+      video.removeEventListener('seeked', syncSeek);
+      video.removeEventListener('ended', syncSeek);
+      audio.pause();
+      video.volume = 1;
+    };
+  }, [previewNarration, fileUrl, narration.originalVolume, muteOriginalAudio]);
+
   const videoPreview = (
     <MediaPreviewCard
       statusLabel={file ? 'Ready to publish' : 'Upload preview'}
@@ -511,7 +582,23 @@ export default function VideosPage() {
               slots={animSlots}
               loops={animLoops}
               values={animValues}
+              audioRef={previewSubtitles ? previewNarrationRef : undefined}
+              captionCues={previewSubtitles ? captionCues : []}
+              captionStyleId={captionStyleId}
             />
+            {previewNarrationUrl ? (
+              <audio
+                key={previewNarrationUrl}
+                ref={(audio) => {
+                  previewNarrationRef.current = audio;
+                  setPreviewNarration(audio);
+                }}
+                src={previewNarrationUrl}
+                preload="metadata"
+                className="sr-only"
+                aria-label="Narration preview audio"
+              />
+            ) : null}
           </>
         ) : file && previewFailed ? (
           <div className="flex flex-col items-center gap-1.5 px-4 text-center">
@@ -654,23 +741,41 @@ export default function VideosPage() {
       // publishable MP4.
       const avatarBaking =
         narrationMode === 'avatar' && avatarReady && Boolean(avatarJob?.videoUrl);
+      const narrationBlob = narrating ? narration.audio?.blob : undefined;
+      const submitCaptionCues =
+        subtitlesEnabled &&
+        providerSupportsWordBoundaries(narration.provider) &&
+        narration.audio?.wordBoundaries?.length
+          ? buildNarrationCaptionCues(narration.audio.wordBoundaries)
+          : [];
       let uploadFile = file;
-      if ((animations.length || narrating || avatarBaking) && fileUrl) {
+      if (
+        (animations.length ||
+          narrating ||
+          avatarBaking ||
+          muteOriginalAudio ||
+          submitCaptionCues.length) &&
+        fileUrl
+      ) {
         setBakePct(0);
         try {
           const baked = await bakeAndFinalizeVideo({
             videoUrl: fileUrl,
             attachments: animations,
             values: animValues,
-            narration:
-              narrating && narration.audio ? narration.audio.blob : undefined,
+            narration: narrationBlob,
+            captionCues: submitCaptionCues,
+            captionStyleId,
             avatarUrl:
               avatarBaking && avatarJob
                 ? avatarMediaUrl(avatarJob.id)
                 : undefined,
             avatarPlacement: avatarBaking ? avatarPlacement : undefined,
-            originalAudioVolume:
-              narrating || avatarBaking ? narration.originalVolume : undefined,
+            originalAudioVolume: muteOriginalAudio
+              ? 0
+              : narrating || avatarBaking
+                ? narration.originalVolume
+                : undefined,
             onProgress: setBakePct,
           });
           // The route enforces the 1 GB cap after this fallback window; throw
@@ -689,7 +794,7 @@ export default function VideosPage() {
           // the user never asked for — while a bare animation failure only
           // warns and falls back to the original clip.
           if (generation === fileGeneration.current) {
-            if (narrating || avatarBaking) throw error;
+            if (narrating || avatarBaking || muteOriginalAudio) throw error;
             toast.warning('Posting without the animation', {
               description:
                 error instanceof Error
@@ -893,6 +998,7 @@ export default function VideosPage() {
       setThumbnail(null);
       setTitle('');
       setDescription('');
+      setMuteOriginalAudio(false);
       // Don't leak geo-targeting or the schedule toggle into the next video.
       setTargeting('');
       setScheduleOn(false);
@@ -937,6 +1043,28 @@ export default function VideosPage() {
           />
 
           {file && (
+            <div className="rounded-lg border border-border/80 bg-muted/20 p-3">
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-semibold">
+                <span className="flex items-center gap-2">
+                  <VolumeX className="size-4 text-muted-foreground" aria-hidden />
+                  Mute original audio
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={muteOriginalAudio}
+                  onChange={(event) => setMuteOriginalAudio(event.target.checked)}
+                  disabled={busy}
+                  className="size-4 accent-[var(--brand)]"
+                />
+              </label>
+              <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                Removes the attached video’s audio from the published video. Voice-over narration stays audible.
+              </p>
+            </div>
+          )}
+
+          {file && (
             <VideoAnimationPicker
               slots={animSlots}
               loops={animLoops}
@@ -967,7 +1095,15 @@ export default function VideosPage() {
                     disabled={busy}
                     generating={narration.generating}
                   />
-                  <VideoNarrationPanel narration={narration} disabled={busy} />
+                  <VideoNarrationPanel
+                    narration={narration}
+                    originalAudioMuted={muteOriginalAudio}
+                    subtitlesEnabled={subtitlesEnabled}
+                    onSubtitlesEnabledChange={setSubtitlesEnabled}
+                    captionStyleId={captionStyleId}
+                    onCaptionStyleIdChange={setCaptionStyleId}
+                    disabled={busy}
+                  />
                 </>
               ) : null}
               {narrationMode === 'avatar' ? (

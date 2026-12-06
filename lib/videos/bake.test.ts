@@ -9,8 +9,12 @@ import {
 } from "./bake";
 import { getVideoPreset, type PlannedVideoEffect } from "./presets";
 
-const { finalizeBakedVideoMock } = vi.hoisted(() => ({
+const { finalizeBakedVideoMock, drawNarrationCaptionsMock } = vi.hoisted(() => ({
   finalizeBakedVideoMock: vi.fn(),
+  drawNarrationCaptionsMock: vi.fn(),
+}));
+vi.mock("@/lib/narration-captions", () => ({
+  drawNarrationCaptions: drawNarrationCaptionsMock,
 }));
 
 // The finalizer runs a real ffmpeg transcode; the bake only owns the options
@@ -144,6 +148,24 @@ describe("composeVideoFrame", () => {
     );
     expect(calls).toEqual(["footage"]);
     expect(draws).toEqual([]);
+  });
+  it("draws narration captions after the overlays using the audio clock", () => {
+    drawNarrationCaptionsMock.mockClear();
+    const { ctx } = stubCtx();
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+    composeVideoFrame(ctx, [], 2, vi.fn(), BOX, captionCues, 1.25, "wave");
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(ctx, captionCues, 1250, {
+      width: 1920,
+      height: 1080,
+      fontSize: 67,
+      styleId: "wave",
+    });
   });
 });
 
@@ -652,6 +674,43 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     await expect(bake).resolves.toBeInstanceOf(Blob);
   });
 
+  it("accepts a mute-only bake with originalAudioVolume 0", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      originalAudioVolume: 0,
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    video.currentTime = 1;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    video.onended?.();
+
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("requires generated narration for animated subtitles", async () => {
+    await expect(
+      bakeVideoAnimation({
+        videoUrl: "blob:test",
+        attachments: [],
+        values: {},
+        captionCues: [
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ],
+      }),
+    ).rejects.toThrow("Generate a voice-over before adding animated subtitles.");
+    expect(recorders).toHaveLength(0);
+  });
+
   it("preserves the source aspect when finalizing an avatar composite", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -822,6 +881,22 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     });
     await vi.waitFor(() => expect(recorders).toHaveLength(1));
     expect(gains[0].gain.value).toBe(0.25);
+    expect(narrationSources).toHaveLength(1);
+    expect(narrationSources[0].start).toHaveBeenCalledTimes(1);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("mixes narration over muted original audio", async () => {
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      originalAudioVolume: 0,
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(gains[0].gain.value).toBe(0);
     expect(narrationSources).toHaveLength(1);
     expect(narrationSources[0].start).toHaveBeenCalledTimes(1);
     recorders[0].onerror?.();

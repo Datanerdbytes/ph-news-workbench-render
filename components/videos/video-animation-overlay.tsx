@@ -2,6 +2,11 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
+} from '@/lib/narration-captions';
+import {
   attachmentsFromSlots,
   planVideoEffects,
   plannedVideoFrames,
@@ -70,14 +75,23 @@ export function VideoAnimationOverlay({
   slots,
   loops,
   values,
+  audioRef,
+  captionCues = [],
+  captionStyleId = 'bounce',
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   slots: Record<PresetSlot, string | null>;
   loops: Record<PresetSlot, boolean>;
   values: Record<string, PresetValues>;
+  /** Generated voice-over; its clock drives the word-by-word animation. */
+  audioRef?: RefObject<HTMLAudioElement | null>;
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const active = attachmentsFromSlots(slots, loops).length > 0;
+  const hasCaptions = captionCues.length > 0;
+  const active =
+    attachmentsFromSlots(slots, loops).length > 0 || captionCues.length > 0;
 
   useEffect(() => {
     if (!active) return;
@@ -95,7 +109,7 @@ export function VideoAnimationOverlay({
       // Idle previews (paused, hidden tab) redraw once and then stay quiet;
       // seeking or late metadata changes the key and repaints the frame.
       if (document.hidden) return;
-      const key = frameKey(video);
+      const key = `${frameKey(video)}|${audioRef?.current?.currentTime ?? 0}`;
       if (!video.clientWidth || !video.clientHeight) return;
       if (key === lastKey) return;
       lastKey = key;
@@ -141,13 +155,24 @@ export function VideoAnimationOverlay({
         });
         ctx.restore();
       }
+      if (hasCaptions) {
+        const narrationTime = audioRef?.current?.currentTime ?? 0;
+        ctx.save();
+        drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
+          width: box.w,
+          height: box.h,
+          fontSize: Math.round(box.w * 0.035),
+          styleId: captionStyleId,
+        });
+        ctx.restore();
+      }
     };
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
       video.style.transform = '';
     };
-  }, [active, slots, loops, values, videoRef]);
+  }, [active, slots, loops, values, videoRef, audioRef, hasCaptions, captionCues, captionStyleId]);
 
   if (!active) return null;
   return (

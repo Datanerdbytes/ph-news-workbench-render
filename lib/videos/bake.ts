@@ -15,6 +15,11 @@ import {
   type AvatarPlacement,
 } from './composition';
 import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
+} from '@/lib/narration-captions';
+import {
   getVideoPreset,
   planVideoEffects,
   plannedVideoFrames,
@@ -77,6 +82,9 @@ export type BakeVideoOptions = {
   aspectRatio?: 'source' | '16:9';
   /** Generated speech mixed at full volume over the footage. */
   narration?: Blob;
+  /** Timed narration words drawn after the footage overlays. */
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
   /** Original footage volume while narration or an avatar is present. */
   originalAudioVolume?: number;
   /** Managed avatar MP4 composited above the footage. */
@@ -94,7 +102,10 @@ export function composeVideoFrame(
   effects: PlannedVideoEffect[],
   videoTime: number,
   draw: (zoom: number) => void,
-  box: AnimationBox
+  box: AnimationBox,
+  captionCues?: NarrationCaptionCue[],
+  narrationTime = 0,
+  captionStyleId?: NarrationCaptionStyleId,
 ): void {
   let zoom = 1;
   const frames = plannedVideoFrames(effects, videoTime);
@@ -107,6 +118,16 @@ export function composeVideoFrame(
     if (!render) continue;
     ctx.save();
     render(ctx, local, effect.preset.duration, effect.values, box);
+    ctx.restore();
+  }
+  if (captionCues?.length) {
+    ctx.save();
+    drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
+      width: box.w,
+      height: box.h,
+      fontSize: Math.round(box.w * 0.035),
+      styleId: captionStyleId,
+    });
     ctx.restore();
   }
 }
@@ -127,14 +148,20 @@ export async function bakeVideoAnimation(
     maxSide,
     aspectRatio = 'source',
     narration,
+    captionCues,
+    captionStyleId,
     originalAudioVolume,
     avatarUrl,
     avatarPlacement = DEFAULT_AVATAR_PLACEMENT,
   } = options;
   const hasAvatar = Boolean(avatarUrl);
   const hasNarration = Boolean(narration);
+  const mutesOriginalAudio = originalAudioVolume === 0;
   if (hasAvatar && hasNarration) {
     throw new Error('Choose either a voice-over or an avatar video for the bake.');
+  }
+  if (captionCues?.length && !hasNarration) {
+    throw new Error('Generate a voice-over before adding animated subtitles.');
   }
   const usable = attachments.some((attachment) => {
     const preset = getVideoPreset(attachment.presetId);
@@ -145,7 +172,7 @@ export async function bakeVideoAnimation(
       preset.slots.includes(attachment.slot)
     );
   });
-  if (!usable && !hasNarration && !hasAvatar) {
+  if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio) {
     throw new Error('Unknown animation preset.');
   }
 
@@ -282,6 +309,7 @@ export async function bakeVideoAnimation(
     // started. Starting the render loop before either promise settles keeps
     // the canvas fed while the two elements race to begin.
     let playbackStartedAt: number | null = null;
+    let narrationStartedAt: number | null = null;
     const renderControl: { stop: ((error: Error) => void) | null } = {
       stop: null,
     };
@@ -362,7 +390,12 @@ export async function bakeVideoAnimation(
             effects,
             timeline,
             (zoom) => drawFootage(ctx, video, box, zoom),
-            box
+            box,
+            captionCues,
+            narrationStartedAt === null
+              ? 0
+              : Math.max(0, audioCtx.currentTime - narrationStartedAt),
+            captionStyleId,
           );
           if (avatar && !avatarEnded) {
             drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
@@ -473,6 +506,7 @@ export async function bakeVideoAnimation(
     if (!playbackError) {
       playbackStartedAt ??= performance.now();
       if (!hasAvatar) audioMix.startNarration();
+      if (hasNarration) narrationStartedAt = audioCtx.currentTime;
       try {
         await rendered;
       } catch (error) {
@@ -525,7 +559,10 @@ export async function bakeAndFinalizeVideo(
     // narration — the scale-and-crop fallback would cut the overlay away.
     preserveAspect:
       aspectRatio === 'source' &&
-      (Boolean(options.narration) || Boolean(options.avatarUrl)),
+      (Boolean(options.narration) ||
+        Boolean(options.captionCues?.length) ||
+        options.originalAudioVolume === 0 ||
+        Boolean(options.avatarUrl)),
     aspectRatio: aspectRatio === '16:9' ? '16:9' : undefined,
     name: options.avatarUrl
       ? 'avatar-composite.mp4'

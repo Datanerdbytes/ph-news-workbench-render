@@ -3,10 +3,8 @@
 import { Button } from "@/components/ui/button";
 import { VoiceOverPanel } from "@/components/compose/voice-over-panel";
 import type { TtsNarrationController } from "@/components/tts/use-tts-narration";
-import {
-  NARRATION_CAPTION_STYLES,
-  type NarrationCaptionStyleId,
-} from "@/lib/narration-captions";
+import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import { NarrationCaptionControls } from "@/components/compose/narration-caption-controls";
 import { estimateSpeechSeconds, MAX_TTS_CHARACTERS } from "@/lib/tts/text";
 import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import { cn } from "@/lib/utils";
@@ -152,44 +150,14 @@ export function ReelNarrationPanel({
         </label>
         {providerSupportsWordBoundaries(narration.provider) ? (
           <>
-            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border/70 px-3 text-xs font-medium">
-              <span>
-                Animated subtitles
-                <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">
-                  Highlight each word in the preview and final Reel.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                aria-checked={subtitlesEnabled}
-                checked={subtitlesEnabled}
-                onChange={(event) => onSubtitlesEnabledChange(event.target.checked)}
-                disabled={disabled || narration.generating}
-                className="size-4 accent-[var(--brand)]"
-              />
-            </label>
-            {subtitlesEnabled ? (
-              <label className="block space-y-1.5 text-xs font-medium">
-                Subtitle animation
-                <select
-                  value={captionStyleId}
-                  onChange={(event) =>
-                    onCaptionStyleIdChange(
-                      event.target.value as NarrationCaptionStyleId,
-                    )
-                  }
-                  disabled={disabled || narration.generating}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-                >
-                  {NARRATION_CAPTION_STYLES.map((style) => (
-                    <option key={style.id} value={style.id}>
-                      {style.label} — {style.description}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
+            <NarrationCaptionControls
+              enabled={subtitlesEnabled}
+              onEnabledChange={onSubtitlesEnabledChange}
+              styleId={captionStyleId}
+              onStyleChange={onCaptionStyleIdChange}
+              mediaLabel="Reel"
+              disabled={disabled || narration.generating}
+            />
           </>
         ) : null}
         <p className="text-[11px] leading-4 text-muted-foreground">
