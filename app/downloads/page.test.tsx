@@ -243,6 +243,26 @@ describe("Downloads page", () => {
     expect(screen.queryByText("Video download failed")).toBeNull();
   });
 
+  it("does not show the completed download percentage during finalization", async () => {
+    history = [
+      videoJob({
+        status: "finalizing",
+        progress: 100,
+        statusMessage: "Converting to H.264 for Safari…",
+        fileName: null,
+        saveLocation: null,
+      }),
+    ];
+    await renderDownloads();
+
+    expect(screen.getAllByText("Finishing")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Download video" })).toBeDisabled();
+    expect(screen.queryByText("100%")).toBeNull();
+    expect(
+      screen.getByRole("progressbar", { name: "Video download progress" }),
+    ).not.toHaveAttribute("aria-valuenow");
+  });
+
   it("reports a failed cancellation without losing the active job", async () => {
     history = [videoJob({ status: "downloading", fileName: null, saveLocation: null })];
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -259,7 +279,7 @@ describe("Downloads page", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The downloader is unavailable."));
     expect(screen.getByRole("button", { name: "Stop download" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /Download video/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download video" })).toBeDisabled();
   });
 
   it("supports roving keyboard navigation between source tabs", async () => {

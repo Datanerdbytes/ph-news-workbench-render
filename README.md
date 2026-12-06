@@ -254,6 +254,8 @@ disposable database, unlike CI's branch — expect your dev data to be touched.
 
 ## Notes
 
+- **Local downloads not working?** See `DOWNLOAD-WORKER-HANDOFF.md`
+  for the current worker setup, applied fixes, and troubleshooting notes.
 - The GitHub Actions keep-alive cron auto-disables after 60 days without a
   commit to this repo — re-enable it from the Actions tab if that happens.
 - Free-tier trade-offs: 15-min idle spin-down (mitigated by the keep-alive),

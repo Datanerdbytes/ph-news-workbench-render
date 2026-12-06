@@ -4,10 +4,58 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn(), put: vi.fn(), del: vi.fn(), list: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  createMultipartUploader: vi.fn(),
+  del: vi.fn(),
+  list: vi.fn(),
+  uploadPart: vi.fn(),
+  complete: vi.fn(),
+}));
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
-vi.mock("@vercel/blob", () => ({ put: mocks.put, del: mocks.del, list: mocks.list }));
+vi.mock("@vercel/blob", () => ({
+  createMultipartUploader: mocks.createMultipartUploader,
+  del: mocks.del,
+  list: mocks.list,
+}));
 import { cancelIfRequested, runJob, type ClaimedJob, type Sql } from "./download-worker";
+
+/**
+ * Records the options the worker passed to the uploader, so a test can assert
+ * the abort signal it received and observe it flipping to aborted.
+ */
+const lastUploadOptions: { abortSignal?: AbortSignal } = {};
+
+/**
+ * Stands in for the SDK's uploader. `uploadPart`/`complete` resolve as the test
+ * directs, so an upload can be held open across a cancellation exactly as `put`
+ * was. Re-run per test: the per-test overrides below replace the defaults, and
+ * this restores them afterwards.
+ */
+function stubUploader() {
+  mocks.uploadPart.mockReset().mockImplementation(async (partNumber: number) => ({
+    etag: `etag-${partNumber}`,
+    partNumber,
+  }));
+  mocks.complete.mockReset().mockImplementation(
+    async (parts: Array<{ partNumber: number; etag: string }>) => ({
+      url: String(parts.at(-1)?.etag ?? ""),
+      pathname: "downloads/ws-1/job-1/attempt-1/clip.mp4",
+    }),
+  );
+  mocks.createMultipartUploader.mockReset().mockImplementation(
+    async (_pathname: string, options: { abortSignal?: AbortSignal }) => {
+      lastUploadOptions.abortSignal = options.abortSignal;
+      return {
+        key: "k",
+        uploadId: "u",
+        uploadPart: mocks.uploadPart,
+        complete: mocks.complete,
+        options,
+      };
+    },
+  );
+}
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
@@ -72,6 +120,7 @@ function friendlyProbe() {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  stubUploader();
 });
 
 it("kills yt-dlp and releases the active slot when its job is cancelled", async () => {
@@ -92,7 +141,7 @@ it("kills yt-dlp and releases the active slot when its job is cancelled", async 
     expect(download.kill).toHaveBeenCalledWith("SIGTERM");
     expect(active.size).toBe(0);
     expect(state.status).toBe("cancelled");
-    expect(mocks.put).not.toHaveBeenCalled();
+    expect(mocks.uploadPart).not.toHaveBeenCalled();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -111,25 +160,26 @@ it("aborts an in-flight upload and never publishes a cancelled download", async 
   mocks.spawn.mockImplementation((command: string) =>
     command === "ffprobe" ? friendlyProbe() : download,
   );
-  let uploadSignal: AbortSignal | undefined;
   let rejectUpload!: (error: Error) => void;
-  mocks.put.mockImplementation((_path: string, _body: unknown, options: { abortSignal?: AbortSignal }) => {
-    uploadSignal = options.abortSignal;
-    return new Promise((_resolve, reject) => {
-      rejectUpload = reject;
-    });
-  });
+  mocks.uploadPart.mockImplementation(
+    async () =>
+      new Promise((_resolve, reject) => {
+        rejectUpload = reject as (error: Error) => void;
+      }),
+  );
   const active = new Map();
 
   try {
     await runJob(fakeDb(state), job, active, () => false);
     download.stdout.emit("data", Buffer.from(`${file}\n`));
     download.emit("close", 0);
-    await vi.waitFor(() => expect(mocks.put).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.uploadPart).toHaveBeenCalled());
 
     state.status = "cancelled";
     await cancelIfRequested(fakeDb(state), job, active);
-    expect(uploadSignal?.aborted).toBe(true);
+    // The worker hands its upload controller's signal to the uploader, so the
+    // in-flight part observes the cancellation directly.
+    expect(lastUploadOptions.abortSignal?.aborted).toBe(true);
     rejectUpload(new Error("Upload aborted"));
     await vi.waitFor(() => expect(active.size).toBe(0));
 
@@ -153,18 +203,18 @@ it("removes a late upload that finishes after cancellation", async () => {
   mocks.spawn.mockImplementation((command: string) =>
     command === "ffprobe" ? friendlyProbe() : download,
   );
+  const lateUrl = "https://store.public.blob.vercel-storage.com/downloads/ws-1/job-1/attempt-1/clip.mp4";
   let resolveUpload!: (blob: { url: string; pathname: string }) => void;
-  mocks.put.mockImplementation(
+  mocks.complete.mockImplementation(
     () => new Promise<{ url: string; pathname: string }>((resolve) => { resolveUpload = resolve; }),
   );
   const active = new Map();
-  const lateUrl = "https://store.public.blob.vercel-storage.com/downloads/ws-1/job-1/attempt-1/clip.mp4";
 
   try {
     await runJob(fakeDb(state), job, active, () => false);
     download.stdout.emit("data", Buffer.from(`${file}\n`));
     download.emit("close", 0);
-    await vi.waitFor(() => expect(mocks.put).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.complete).toHaveBeenCalled());
 
     state.status = "cancelled";
     await cancelIfRequested(fakeDb(state), job, active);

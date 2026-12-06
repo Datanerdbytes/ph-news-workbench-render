@@ -10,6 +10,8 @@ import {
   buildYtdlpArgs,
   contentTypeFor,
   downloadRoot,
+  idlePollDelayMs,
+  isLocalDatabaseUrl,
   logLine,
   parseOutputLine,
   pythonExecutable,
@@ -44,6 +46,25 @@ describe("downloadRoot", () => {
   it("defaults to ~/Downloads/VideoDownloader", () => {
     vi.stubEnv("VIDEO_DOWNLOADER_ROOT", "");
     expect(downloadRoot()).toBe(path.join(process.env.HOME ?? "", "Downloads", "VideoDownloader"));
+  });
+});
+
+describe("idlePollDelayMs", () => {
+  it("uses the fast schedule only for local database hosts", () => {
+    expect(isLocalDatabaseUrl("postgresql://postgres:5432/phnews")).toBe(true);
+    expect(isLocalDatabaseUrl("postgresql://localhost:5432/phnews")).toBe(true);
+    expect(isLocalDatabaseUrl("postgresql://ep-example.neon.tech/phnews")).toBe(false);
+  });
+
+  it("polls local databases quickly without keeping remote databases awake", () => {
+    expect(idlePollDelayMs(0, true)).toBe(10_000);
+    expect(idlePollDelayMs(1, true)).toBe(30_000);
+    expect(idlePollDelayMs(100, true)).toBe(30_000);
+
+    expect(idlePollDelayMs(0, false)).toBe(30_000);
+    expect(idlePollDelayMs(1, false)).toBe(120_000);
+    expect(idlePollDelayMs(2, false)).toBe(600_000);
+    expect(idlePollDelayMs(100, false)).toBe(900_000);
   });
 });
 
@@ -123,6 +144,7 @@ describe("buildYtdlpArgs", () => {
     const args = buildYtdlpArgs(QUALITY_FORMATS["720"], "/dl/YouTube/job-1", "https://youtu.be/abc");
     expect(args.slice(0, 2)).toEqual(["-m", "yt_dlp"]);
     expect(args).toContain("--no-playlist");
+    expect(args).toContain("--progress");
     expect(args).toContain("--newline");
     expect(args[args.indexOf("--format") + 1]).toBe(QUALITY_FORMATS["720"]);
     expect(args[args.indexOf("--merge-output-format") + 1]).toBe("mp4");
@@ -171,7 +193,7 @@ describe("parseOutputLine", () => {
     expect(parseOutputLine("[info] Downloading m3u8 manifest", "YouTube", dir).statusMessage)
       .toBe("Preparing video streams…");
     expect(parseOutputLine("[download] Destination: /dl/YouTube/job-1/clip.mp4", "YouTube", dir))
-      .toMatchObject({ status: "downloading", statusMessage: "Preparing video file…" });
+      .toMatchObject({ status: "downloading", statusMessage: "Downloading video…" });
     expect(parseOutputLine("[Merger] Merging formats into clip.mp4", "YouTube", dir))
       .toMatchObject({ status: "finalizing", statusMessage: "Finishing video…" });
   });

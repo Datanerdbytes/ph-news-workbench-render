@@ -286,6 +286,8 @@ export default function DownloadsPage() {
       ) ?? null,
     [downloads, activeJobId],
   );
+  const activeProgress =
+    activeDownload?.status === "downloading" ? activeDownload.progress : null;
   const selectedTranscriptId =
     selectedRecord?.kind === "transcript" ? selectedRecord.id : null;
   const transcriptPreview =
@@ -988,17 +990,15 @@ export default function DownloadsPage() {
                 type="submit"
                 variant="brand"
                 disabled={busy || Boolean(activeJobId)}
-                aria-busy={busy || Boolean(activeJobId)}
+                aria-busy={busy}
                 className="h-11 w-full rounded-lg text-[12px] font-semibold"
               >
-                {busy || activeJobId ? (
+                {busy ? (
                   <RefreshCw className="size-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <ArrowDownToLine className="size-4" aria-hidden="true" />
                 )}
-                {busy
-                  ? "Starting download…"
-                  : activeDownload?.statusMessage ?? "Download video"}
+                {busy ? "Starting download…" : "Download video"}
                 <ArrowRight className="ml-auto size-4 opacity-75" aria-hidden="true" />
               </Button>
             </form>
@@ -1017,11 +1017,11 @@ export default function DownloadsPage() {
                         : `Downloading from ${activeDownload.platform}`)}
                   </p>
                   <span className="shrink-0 font-mono text-[10px] font-semibold text-brand">
-                    {activeDownload.progress === null
+                    {activeProgress === null
                       ? activeDownload.status === "finalizing"
                         ? "Finishing"
                         : "Working…"
-                      : `${activeDownload.progress}%`}
+                      : `${activeProgress}%`}
                   </span>
                 </div>
                 <div
@@ -1030,23 +1030,23 @@ export default function DownloadsPage() {
                   aria-label="Video download progress"
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-valuenow={activeDownload.progress ?? undefined}
+                  aria-valuenow={activeProgress ?? undefined}
                   aria-valuetext={
-                    activeDownload.progress === null
+                    activeProgress === null
                       ? activeDownload.statusMessage
-                      : `${activeDownload.progress}%`
+                      : `${activeProgress}%`
                   }
                 >
                   <div
                     className={cn(
                       "h-full rounded-full bg-brand transition-[width] duration-500",
-                      activeDownload.progress === null &&
+                      activeProgress === null &&
                         "w-1/3 animate-[download-sweep_1.2s_ease-in-out_infinite]"
                     )}
                     style={
-                      activeDownload.progress === null
+                      activeProgress === null
                         ? undefined
-                        : { width: `${activeDownload.progress}%` }
+                        : { width: `${activeProgress}%` }
                     }
                   />
                 </div>
@@ -1797,9 +1797,12 @@ export default function DownloadsPage() {
                           ? "Failed"
                           : record.status === "cancelled"
                             ? "Cancelled"
-                            : record.progress === null
-                              ? "Working"
-                              : `${record.progress}%`}
+                            : record.status === "finalizing"
+                              ? "Finishing"
+                              : record.status === "downloading" &&
+                                  record.progress !== null
+                                ? `${record.progress}%`
+                                : "Working"}
                     </span>
                     {record.status === "done" && (
                       <span className="hidden items-center gap-1 text-[9px] font-medium text-muted-foreground sm:inline-flex">
