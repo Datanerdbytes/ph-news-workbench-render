@@ -11,6 +11,7 @@ import {
   contentTypeFor,
   downloadRoot,
   idlePollDelayMs,
+  isLocalDatabaseUrl,
   logLine,
   parseOutputLine,
   pythonExecutable,
@@ -49,10 +50,21 @@ describe("downloadRoot", () => {
 });
 
 describe("idlePollDelayMs", () => {
-  it("keeps the idle queue poll interval at or below 30 seconds", () => {
-    expect(idlePollDelayMs(0)).toBe(10_000);
-    expect(idlePollDelayMs(1)).toBe(30_000);
-    expect(idlePollDelayMs(100)).toBe(30_000);
+  it("uses the fast schedule only for local database hosts", () => {
+    expect(isLocalDatabaseUrl("postgresql://postgres:5432/phnews")).toBe(true);
+    expect(isLocalDatabaseUrl("postgresql://localhost:5432/phnews")).toBe(true);
+    expect(isLocalDatabaseUrl("postgresql://ep-example.neon.tech/phnews")).toBe(false);
+  });
+
+  it("polls local databases quickly without keeping remote databases awake", () => {
+    expect(idlePollDelayMs(0, true)).toBe(10_000);
+    expect(idlePollDelayMs(1, true)).toBe(30_000);
+    expect(idlePollDelayMs(100, true)).toBe(30_000);
+
+    expect(idlePollDelayMs(0, false)).toBe(30_000);
+    expect(idlePollDelayMs(1, false)).toBe(120_000);
+    expect(idlePollDelayMs(2, false)).toBe(600_000);
+    expect(idlePollDelayMs(100, false)).toBe(900_000);
   });
 });
 

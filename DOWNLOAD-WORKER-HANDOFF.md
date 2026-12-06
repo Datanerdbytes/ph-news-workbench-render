@@ -338,10 +338,11 @@ This section supersedes earlier "blocked" and "not started" statuses above.
 - **Idle claim latency follow-up:** job
   `8ee95609-7fc7-4ef4-9a4f-facbb92910fe` waited 6m21s between being queued and
   claimed. The worker's previous idle poll schedule grew to 15 minutes. It now
-  polls after 10 seconds, then caps idle waits at 30 seconds; the separate
-  database-error backoff is unchanged. The focused regression test, typecheck,
-  and lint pass. The worker was restarted while the queue was empty to load
-  this change.
+  uses a 10-second then 30-second cap for local databases, while remote
+  databases retain the longer backoff that allows Neon to scale down. The
+  separate database-error backoff is unchanged. The focused regression test,
+  typecheck, and lint pass. The worker was restarted while the queue was empty
+  to load this change.
 - **Finalization progress follow-up:** yt-dlp's 100% download value remained
   stored while conversion and upload were still running, and the page displayed
   that percentage regardless of job stage. The worker now clears the download

@@ -587,11 +587,15 @@ export async function cancelIfRequested(
 
 // Fast poll while a job is active so extra queue slots fill immediately.
 const POLL_MS = 3000;
-// Keep idle claim latency under 30 seconds. When backed by Neon, this cadence
-// keeps compute active instead of allowing its five-minute idle scale-down.
-const IDLE_BACKOFF_MS = [10_000, 30_000];
-export function idlePollDelayMs(idleStep: number): number {
-  return IDLE_BACKOFF_MS[Math.min(idleStep, IDLE_BACKOFF_MS.length - 1)];
+const LOCAL_DATABASE_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "postgres"]);
+const LOCAL_IDLE_BACKOFF_MS = [10_000, 30_000];
+const REMOTE_IDLE_BACKOFF_MS = [30_000, 120_000, 600_000, 900_000];
+export function isLocalDatabaseUrl(databaseUrl: string): boolean {
+  return LOCAL_DATABASE_HOSTS.has(new URL(databaseUrl).hostname);
+}
+export function idlePollDelayMs(idleStep: number, isLocalDatabase: boolean): number {
+  const delays = isLocalDatabase ? LOCAL_IDLE_BACKOFF_MS : REMOTE_IDLE_BACKOFF_MS;
+  return delays[Math.min(idleStep, delays.length - 1)];
 }
 // While Neon is unreachable, back off exponentially (capped) instead of
 // hammering it every 3 s — a quota outage previously produced ~30k failed polls.
@@ -933,13 +937,15 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
     fail("DATABASE_URL is required. Run with: node --env-file=.env.local download-worker.ts");
   }
   if (!process.env.BLOB_READ_WRITE_TOKEN) {
     fail("BLOB_READ_WRITE_TOKEN is required so finished videos reach the live app's cloud library.");
   }
-  const sql = neon(process.env.DATABASE_URL);
+  const isLocalDatabase = isLocalDatabaseUrl(databaseUrl);
+  const sql = neon(databaseUrl);
   const workerId = `worker-${randomUUID()}`;
 
   let ytdlpReady = await canRunYtdlp();
@@ -1128,8 +1134,11 @@ async function main() {
       idleStep = 0;
       delay = POLL_MS;
     } else {
-      delay = idlePollDelayMs(idleStep);
-      idleStep = Math.min(idleStep + 1, IDLE_BACKOFF_MS.length);
+      delay = idlePollDelayMs(idleStep, isLocalDatabase);
+      const idleBackoffLength = isLocalDatabase
+        ? LOCAL_IDLE_BACKOFF_MS.length
+        : REMOTE_IDLE_BACKOFF_MS.length;
+      idleStep = Math.min(idleStep + 1, idleBackoffLength);
     }
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
