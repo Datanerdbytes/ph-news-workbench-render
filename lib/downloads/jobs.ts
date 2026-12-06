@@ -4,7 +4,8 @@ export type DownloadStatus =
   | "downloading"
   | "finalizing"
   | "done"
-  | "failed";
+  | "failed"
+  | "cancelled";
 
 export const ACTIVE_DOWNLOAD_STATUSES: DownloadStatus[] = [
   "queued",

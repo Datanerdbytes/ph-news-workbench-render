@@ -36,6 +36,7 @@ vi.mock("@/lib/downloads/disk-jobs", async (importOriginal) => ({
 }));
 
 import { DELETE, GET } from "./route";
+import { POST as cancelDownload } from "./cancel/route";
 
 const access = { user: { id: "u1" }, workspace: { id: "ws1" } };
 
@@ -187,5 +188,69 @@ describe("DELETE /api/downloads/[id]", () => {
     expect(response.status).toBe(204);
     expect(deleteStagedBlobsMock).not.toHaveBeenCalled();
     expect(deleteStagedBlobsInFolderMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/downloads/[id]/cancel", () => {
+  function cancel(id: string) {
+    return cancelDownload(
+      new Request(`http://localhost/api/downloads/${id}/cancel`, { method: "POST" }),
+      ctx(id),
+    );
+  }
+
+  it("rejects unauthenticated requests", async () => {
+    requireWorkspaceMock.mockResolvedValue(null);
+    expect((await cancel("job-1")).status).toBe(401);
+    expect(sqlMock).not.toHaveBeenCalled();
+  });
+
+  it("atomically cancels only the workspace's active job", async () => {
+    for (const status of ["queued", "fetching", "downloading", "finalizing"]) {
+      vi.clearAllMocks();
+      requireWorkspaceMock.mockResolvedValue(access);
+      const databaseRow: Record<string, unknown> = row({ status });
+      sqlMock.mockImplementation(async (...args: unknown[]) => {
+        if (queryText(args).includes("UPDATE download_jobs")) {
+          if (!["queued", "fetching", "downloading", "finalizing"].includes(databaseRow.status as string)) {
+            return [];
+          }
+          if (args[1] !== "job-1" || args[2] !== "ws1") return [];
+          databaseRow.status = "cancelled";
+          databaseRow.progress = null;
+          databaseRow.status_message = "Download cancelled.";
+          return [databaseRow];
+        }
+        return [databaseRow];
+      });
+
+      const response = await cancel("job-1");
+
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.job).toMatchObject({ id: "job-1", status: "cancelled", progress: null });
+      expect(body.job.error).toBeNull();
+    }
+    const call = sqlMock.mock.calls[0];
+    expect(queryText(call)).toContain("UPDATE download_jobs");
+    expect(queryText(call)).toContain("AND workspace_id =");
+    expect(queryText(call)).toContain("AND status IN ('queued', 'fetching', 'downloading', 'finalizing')");
+    expect(call.slice(1, 3)).toEqual(["job-1", "ws1"]);
+  });
+
+  it("returns 404 for unknown jobs", async () => {
+    expect((await cancel("nope")).status).toBe(404);
+  });
+
+  it("does not change an already finished download", async () => {
+    sqlMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row()]);
+    const response = await cancel("job-1");
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.error).toBe("This download has already finished.");
+    expect(body.job.status).toBe("done");
+    expect(sqlMock).toHaveBeenCalledTimes(2);
   });
 });
