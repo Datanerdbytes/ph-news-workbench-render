@@ -194,7 +194,7 @@ function RetryButton({
       onClick={handleRetry}
       disabled={pending}
       aria-busy={pending}
-      className="ml-2 h-8 rounded-[6px] px-2 text-[10.5px] border-muted-foreground/30 hover:bg-surface-2"
+      className="ml-2 h-8 rounded-[7px] px-2.5 text-[12px] font-medium border-muted-foreground/30 hover:bg-surface-2"
     >
       <RotateCcw className={`size-3.5 ${pending ? "animate-spin" : ""}`} aria-hidden />
       <span className="ml-1">{pending ? "Retrying…" : "Retry"}</span>
@@ -466,13 +466,13 @@ export default function DashboardPage() {
 
   return (
     <AppFrame>
-      <div className="mx-auto w-full max-w-[1240px] px-4 py-6 sm:px-6 lg:py-7">
+      <div className="mx-auto w-full max-w-[1240px] px-4 py-8 sm:px-6 lg:py-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-[9.5px] font-bold uppercase tracking-[0.15em] text-brand">
+            <p className="text-[13px] font-medium tabular-nums text-muted-foreground">
               {formatLongDate()}
             </p>
-            <h1 className="page-title mt-1.5">
+            <h1 className="mt-1.5 font-display text-[30px] font-[650] leading-[1.08] tracking-[-0.025em]">
               {greeting()}
               {firstName ? `, ${firstName}` : ""}
             </h1>
@@ -484,7 +484,7 @@ export default function DashboardPage() {
               onClick={refresh}
               disabled={refreshing}
               aria-busy={refreshing}
-              className="h-9 rounded-[7px] border-line-strong bg-card px-3 text-[12px]"
+              className="h-9 rounded-[8px] border-line-strong bg-card px-3.5 text-[13px] font-medium"
             >
               <RefreshCw
                 className={cn("size-3.5", refreshing && "animate-spin")}
@@ -496,7 +496,7 @@ export default function DashboardPage() {
               href="/sources"
               className={buttonVariants({
                 variant: "brand",
-                className: "h-9 rounded-[7px] px-3 text-[12px]",
+                className: "h-9 rounded-[8px] px-3.5 text-[13px] font-medium",
               })}
             >
               Open sources
@@ -506,7 +506,7 @@ export default function DashboardPage() {
         </div>
 
         <div
-          className="mt-5 flex flex-wrap items-center gap-2"
+          className="mt-7 flex flex-wrap items-center gap-2"
           role="group"
           aria-label="Publishing platform"
         >
@@ -519,7 +519,7 @@ export default function DashboardPage() {
                 onClick={() => setPlatform(pill.platform)}
                 aria-pressed={active}
                 className={cn(
-                  "inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors",
+                  "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors",
                   active
                     ? "border-transparent bg-ink text-paper"
                     : "border-border bg-card text-muted-foreground hover:bg-surface-2 hover:text-foreground"
@@ -527,7 +527,7 @@ export default function DashboardPage() {
               >
                 <PlatformMark
                   platform={pill.platform}
-                  className="size-4 rounded-[5px]"
+                  className="size-4 rounded-[4px]"
                 />
                 {pill.name}
               </button>
@@ -535,7 +535,7 @@ export default function DashboardPage() {
           })}
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2.5 xl:grid-cols-6">
+        <div className="mt-3.5 grid grid-cols-2 gap-3 xl:grid-cols-6">
           {statCards.map((card) => (
             <StatCard
               key={card.label}
@@ -546,21 +546,21 @@ export default function DashboardPage() {
               loading={loading || loadError || statsFailed}
             />
           ))}
-          <article className="panel col-span-2 p-4 xl:col-span-1">
+          <article className="col-span-2 rounded-[10px] border border-border bg-surface-2 p-5 xl:col-span-1">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-[0.13em] text-muted-foreground">
+              <span className="text-[13px] font-medium text-muted-foreground">
                 Publishing
               </span>
               <FacebookMark className="size-4" />
             </div>
-            <p className="mt-3 truncate font-heading text-[24px] leading-none">
+            <p className="mt-3 truncate font-heading text-[22px] font-semibold leading-none tracking-[-0.01em]">
               {connection.loading
                 ? "Checking…"
                 : connection.connected
                   ? connection.page?.name ?? "Connected"
                   : "Not connected"}
             </p>
-            <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <p className="mt-2.5 flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <span
                 className={cn(
                   "size-1.5 rounded-full",
@@ -585,13 +585,13 @@ export default function DashboardPage() {
           </article>
         </div>
 
-        <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="mt-8 grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-              <h2 className="text-[12.5px] font-semibold">Activity log</h2>
+            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+              <h2 className="text-[14px] font-semibold">Activity log</h2>
               <Link
                 href="/status"
-                className="text-[11px] font-semibold text-brand hover:text-brand-strong"
+                className="text-[12.5px] font-medium text-brand hover:text-brand-strong"
               >
                 View all
               </Link>
@@ -600,7 +600,7 @@ export default function DashboardPage() {
             {loading ? (
               <div className="divide-y divide-border">
                 {Array.from({ length: 5 }).map((_, index) => (
-                  <div key={index} className="animate-pulse px-4 py-3.5">
+                  <div key={index} className="animate-pulse px-5 py-4">
                     <div className="h-2 w-20 rounded bg-muted" />
                     <div className="mt-2.5 h-3.5 w-2/3 rounded bg-muted" />
                     <div className="mt-2 h-2.5 w-1/3 rounded bg-muted" />
@@ -641,31 +641,31 @@ export default function DashboardPage() {
                               ? (activity.link ?? "/dashboard")
                               : `/drafts/${activity.id}`
                         }
-                        className="group flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                        className="group flex items-start gap-3 px-5 py-3.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusPill status={pillStatus} />
                             <TimeAgo
                               date={activity.displayTime}
-                              className="text-[10.5px] tabular-nums text-muted-foreground"
+                              className="text-[11px] tabular-nums text-muted-foreground"
                             />
                             {kind && (
-                              <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground px-1.5 py-0.5 rounded bg-surface-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground px-1.5 py-0.5 rounded bg-surface-2">
                                 {kind.toUpperCase()}
                               </span>
                             )}
                             {isSchedule && scheduleSource === "facebook" && (
-                              <span className="text-[9px] font-medium text-brand px-1.5 py-0.5 rounded bg-brand-soft">
+                              <span className="text-[10px] font-semibold text-brand px-1.5 py-0.5 rounded bg-brand-soft">
                                 FB
                               </span>
                             )}
                           </div>
-                          <p className="mt-1.5 line-clamp-2 font-heading text-[15.5px] leading-snug">
+                          <p className="mt-1.5 line-clamp-2 text-[14px] font-medium leading-snug">
                             {activity.displayTitle}
                           </p>
                           {(activity.errorMessage || (isDraft && activity.status === "failed")) && (
-                            <p className="mt-1.5 line-clamp-2 text-xs text-destructive">
+                            <p className="mt-1.5 line-clamp-2 text-[12.5px] text-destructive">
                               {activity.errorMessage ?? "Failed to publish"}
                             </p>
                           )}
@@ -691,15 +691,15 @@ export default function DashboardPage() {
             ) : loadError ? (
               <ErrorState
                 compact
-                className="m-4"
+                className="m-5"
                 title="Couldn't load recent activity"
                 onRetry={load}
               />
             ) : (
-              <div className="px-4 py-12 text-center">
+              <div className="px-5 py-14 text-center">
                 <Clock className="mx-auto size-5 text-faint" aria-hidden />
-                <p className="mt-2 text-[12.5px] font-semibold">No activity yet</p>
-                <p className="mx-auto mt-1 max-w-[260px] text-[11px] leading-relaxed text-muted-foreground">
+                <p className="mt-3 text-[13.5px] font-semibold">No activity yet</p>
+                <p className="mx-auto mt-1.5 max-w-[280px] text-[12px] leading-relaxed text-muted-foreground">
                   Scheduled posts, published content, and drafts will appear here.
                 </p>
                 <Link
@@ -707,7 +707,7 @@ export default function DashboardPage() {
                   className={buttonVariants({
                     variant: "brand",
                     size: "sm",
-                    className: "mt-4 h-8 rounded-[7px] px-3 text-[11.5px]",
+                    className: "mt-5 h-8 rounded-[7px] px-3 text-[12px] font-medium",
                   })}
                 >
                   Open sources
@@ -716,7 +716,7 @@ export default function DashboardPage() {
             )}
 
             {!loading && activities.length > 0 && (
-              <footer className="border-t border-border bg-card/60 px-3 py-2.5">
+              <footer className="border-t border-border bg-surface-2 px-4 py-3">
                 {hasMore ? (
                   <Button
                     variant="outline"
@@ -737,7 +737,7 @@ export default function DashboardPage() {
                     {loadingMore ? "Loading…" : "Load more activity"}
                   </Button>
                 ) : (
-                  <p className="py-1 text-center text-[10.5px] text-muted-foreground">
+                  <p className="py-1 text-center text-[11.5px] text-muted-foreground">
                     All activity loaded
                   </p>
                 )}
@@ -745,26 +745,26 @@ export default function DashboardPage() {
             )}
           </section>
 
-          <div className="flex flex-col gap-4">
-            <section className="panel p-4">
+          <div className="flex flex-col gap-5">
+            <section className="panel p-5">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="text-[12.5px] font-semibold">Channels</h2>
+                <h2 className="text-[14px] font-semibold">Channels</h2>
                 <Link
                   href="/accounts"
-                  className="text-[11px] font-semibold text-brand hover:text-brand-strong"
+                  className="text-[12.5px] font-medium text-brand hover:text-brand-strong"
                 >
                   Manage
                 </Link>
               </div>
 
-              <div className="mt-3 flex flex-col gap-2">
-                <div className="flex items-center gap-2.5 rounded-lg border border-border bg-surface-2 px-2.5 py-2">
+              <div className="mt-4 flex flex-col gap-2">
+                <div className="flex items-center gap-3 rounded-[10px] border border-border bg-surface-2 px-3 py-2.5">
                   <PlatformMark platform="facebook" className="size-7 rounded-md" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[11.5px] font-semibold">
+                    <p className="truncate text-[12.5px] font-semibold">
                       Facebook
                     </p>
-                    <p className="truncate text-[10px] text-muted-foreground">
+                    <p className="truncate text-[11.5px] text-muted-foreground">
                       {connection.loading
                         ? "Checking…"
                         : connection.connected
@@ -774,7 +774,7 @@ export default function DashboardPage() {
                   </div>
                   <span
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider",
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
                       connection.loading
                         ? "bg-surface-3 text-muted-foreground"
                         : connection.connected
@@ -790,7 +790,7 @@ export default function DashboardPage() {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5">
+                <div className="flex items-center gap-3 rounded-[10px] px-3 py-2">
                   <PlatformMark
                     platform="instagram"
                     className={cn(
@@ -799,10 +799,10 @@ export default function DashboardPage() {
                     )}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-[11.5px] font-medium text-muted-foreground">
+                    <p className="text-[12.5px] font-medium text-muted-foreground">
                       Instagram
                     </p>
-                    <p className="truncate text-[10px] text-muted-foreground">
+                    <p className="truncate text-[11.5px] text-muted-foreground">
                       {instagram.loading
                         ? "Checking Instagram…"
                         : instagram.unreachable
@@ -814,7 +814,7 @@ export default function DashboardPage() {
                   </div>
                   <span
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider",
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
                       instagram.loading
                         ? "bg-surface-3 text-muted-foreground"
                         : instagram.unreachable
@@ -837,21 +837,21 @@ export default function DashboardPage() {
                 {PLANNED.map((channel) => (
                   <div
                     key={channel.platform}
-                    className="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5"
+                    className="flex items-center gap-3 rounded-[10px] px-3 py-2"
                   >
                     <PlatformMark
                       platform={channel.platform}
                       className="size-7 rounded-md opacity-45"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-[11.5px] font-medium text-muted-foreground">
+                      <p className="text-[12.5px] font-medium text-muted-foreground">
                         {channel.name}
                       </p>
-                      <p className="truncate text-[10px] text-muted-foreground">
+                      <p className="truncate text-[11.5px] text-muted-foreground">
                         {channel.gate}
                       </p>
                     </div>
-                    <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                    <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                       Designed
                     </span>
                   </div>
@@ -859,32 +859,32 @@ export default function DashboardPage() {
               </div>
             </section>
 
-            <section className="panel p-4">
-              <h2 className="text-[12.5px] font-semibold">Next steps</h2>
-              <ul className="mt-3 flex flex-col gap-2.5">
+            <section className="panel p-5">
+              <h2 className="text-[14px] font-semibold">Next steps</h2>
+              <ul className="mt-4 flex flex-col gap-3">
                 {steps.map((step) => (
-                  <li key={step.label} className="flex items-start gap-2">
+                  <li key={step.label} className="flex items-start gap-2.5">
                     {step.done ? (
                       <CheckCircle2
-                        className="mt-0.5 size-3.5 shrink-0 text-success"
+                        className="mt-0.5 size-4 shrink-0 text-success"
                         aria-hidden
                       />
                     ) : (
                       <Circle
-                        className="mt-0.5 size-3.5 shrink-0 text-faint"
+                        className="mt-0.5 size-4 shrink-0 text-faint"
                         aria-hidden
                       />
                     )}
                     <div className="min-w-0">
                       <p
                         className={cn(
-                          "text-[11.5px] font-medium leading-tight",
+                          "text-[12.5px] font-medium leading-tight",
                           step.done && "text-muted-foreground"
                         )}
                       >
                         {step.label}
                       </p>
-                      <p className="mt-0.5 text-[10px] leading-snug text-muted-foreground">
+                      <p className="mt-0.5 text-[11.5px] leading-snug text-muted-foreground">
                         {step.hint}
                       </p>
                     </div>
@@ -915,17 +915,20 @@ function StatCard({
   tone?: string;
 }) {
   return (
-    <article className="panel p-4">
+    <article className="rounded-[10px] border border-border bg-surface-2 p-5">
       <div className="flex items-center justify-between">
-        <span className="text-[10px] font-bold uppercase tracking-[0.13em] text-muted-foreground">
+        <span className="text-[13px] font-medium text-muted-foreground">
           {label}
         </span>
-        <Icon className={cn("size-4 text-muted-foreground", tone)} aria-hidden />
+        <Icon
+          className={cn("size-4 text-muted-foreground", tone)}
+          aria-hidden
+        />
       </div>
-      <p className="mt-3 font-heading text-[30px] leading-none tabular-nums">
+      <p className="mt-3 font-heading text-[30px] font-semibold leading-none tracking-[-0.01em] tabular-nums">
         {loading ? "—" : value}
       </p>
-      <p className="mt-2 text-[11px] text-muted-foreground">{hint}</p>
+      <p className="mt-2.5 text-[12px] text-muted-foreground">{hint}</p>
     </article>
   );
 }

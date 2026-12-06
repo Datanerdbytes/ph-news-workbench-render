@@ -97,7 +97,7 @@ export const THEMES: ThemeDef[] = [
     border: "#e3e8ee",
     input: "#cdd5de",
     foreground: "#1c2532",
-    mutedForeground: "#68758a",
+    mutedForeground: "#636f83",
   },
   {
     id: "forest-amber",
