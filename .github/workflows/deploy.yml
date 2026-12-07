@@ -11,6 +11,9 @@ name: Deploy
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.gitignore'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
       commit:
