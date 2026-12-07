@@ -218,8 +218,8 @@ async function flush() {
   await act(async () => {});
 }
 
-function pickVideo() {
-  const file = new File(["bytes"], "clip.mp4", { type: "video/mp4" });
+function pickVideo(name = "clip.mp4") {
+  const file = new File(["bytes"], name, { type: "video/mp4" });
   Object.defineProperty(file, "size", { value: 1024 });
   const input = document.querySelector<HTMLInputElement>("#video-file")!;
   fireEvent.change(input, { target: { files: [file] } });
@@ -605,6 +605,23 @@ describe("VideosPage composer", () => {
 });
 
 describe("VideosPage narration", () => {
+  async function generateVoiceOver() {
+    render(<VideosPage />);
+    await flush();
+    pickVideo();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello world" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByText("Voice-over ready.")).toBeInTheDocument(),
+    );
+  }
   it("bakes the generated voice-over into the published video", async () => {
     const baked = new File(["baked"], "narrated-video.mp4", {
       type: "video/mp4",
@@ -663,6 +680,99 @@ describe("VideosPage narration", () => {
     // The baked file is what gets uploaded, not the original clip.
     expect((sentForms[0].video as File).name).toBe("narrated-video.mp4");
     expect(toast.success).toHaveBeenCalledWith("Video published", expect.anything());
+  });
+
+  it("clears the old narration and captions when the clip is replaced", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/tts") {
+        const form = new FormData();
+        form.append("audio", new Blob(["speech"], { type: "audio/mpeg" }));
+        form.append(
+          "metadata",
+          JSON.stringify({
+            wordBoundaries: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+          }),
+        );
+        return {
+          ok: true,
+          headers: new Headers({ "Content-Type": "multipart/form-data" }),
+          formData: async () => form,
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    await generateVoiceOver();
+    expect(
+      screen.getByLabelText("Narration preview audio"),
+    ).toBeInTheDocument();
+
+    pickVideo("replacement.mp4");
+    await flush();
+
+    expect(
+      screen.queryByLabelText("Narration preview audio"),
+    ).not.toBeInTheDocument();
+    expect(overlayProps.at(-1)).toMatchObject({
+      captionCues: [],
+      audioRef: undefined,
+    });
+    expect(
+      screen.getByRole("button", { name: "Voice-over" }),
+    ).toBeInTheDocument();
+  });
+
+  it("resumes synced narration after seeking during preview playback", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/tts") {
+        return {
+          ok: true,
+          headers: new Headers({ "Content-Type": "audio/mpeg" }),
+          blob: async () => new Blob(["speech"], { type: "audio/mpeg" }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    await generateVoiceOver();
+    const audio = screen.getByLabelText<HTMLAudioElement>(
+      "Narration preview audio",
+    );
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const audioCurrentTime = vi.spyOn(audio, "currentTime", "set");
+    const video = document.querySelector("video")!;
+    const videoCurrentTime = vi.spyOn(video, "currentTime", "get").mockReturnValue(3);
+    const paused = vi.spyOn(video, "paused", "get").mockReturnValue(false);
+
+    fireEvent.seeked(video);
+
+    expect(audioCurrentTime).toHaveBeenCalledWith(3);
+    expect(play).toHaveBeenCalledTimes(1);
+    paused.mockRestore();
+    videoCurrentTime.mockRestore();
+    audioCurrentTime.mockRestore();
   });
 
   it("previews and bakes timed subtitles with the selected style", async () => {

@@ -310,6 +310,14 @@ export async function bakeVideoAnimation(
     // the canvas fed while the two elements race to begin.
     let playbackStartedAt: number | null = null;
     let narrationStartedAt: number | null = null;
+    // Narration drives captions and overlays from one clock. The source audio
+    // is captured from the same media element that draws the footage, so a
+    // buffering pause freezes overlays alongside it instead of letting words
+    // run ahead on a wall clock.
+    const narrationElapsed = () =>
+      narrationStartedAt === null
+        ? 0
+        : Math.max(0, audioCtx.currentTime - narrationStartedAt);
     const renderControl: { stop: ((error: Error) => void) | null } = {
       stop: null,
     };
@@ -348,9 +356,11 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (performance.now() - playbackStartedAt) / 1000;
-        const timelineDone = holdForAudio
-          ? elapsed >= audioMix.duration - 0.02
-          : videoEnded;
+        const timelineDone = hasNarration
+          ? narrationElapsed() >= audioMix.duration - 0.02
+          : holdForAudio
+            ? elapsed >= audioMix.duration - 0.02
+            : videoEnded;
         if (timelineDone && (!avatar || avatarEnded)) finish();
       }
       function onVisibility() {
@@ -379,7 +389,11 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (now - playbackStartedAt) / 1000;
-        const timeline = holdForAudio ? elapsed : playhead;
+        const timeline = hasNarration
+          ? narrationElapsed()
+          : holdForAudio
+            ? elapsed
+            : playhead;
         if (now - lastFrameTime >= minFrameMs) {
           do {
             lastFrameTime += minFrameMs;
@@ -392,9 +406,7 @@ export async function bakeVideoAnimation(
             (zoom) => drawFootage(ctx, video, box, zoom),
             box,
             captionCues,
-            narrationStartedAt === null
-              ? 0
-              : Math.max(0, audioCtx.currentTime - narrationStartedAt),
+            narrationElapsed(),
             captionStyleId,
           );
           if (avatar && !avatarEnded) {

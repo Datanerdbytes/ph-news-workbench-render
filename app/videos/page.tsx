@@ -454,6 +454,13 @@ export default function VideosPage() {
     onError: handleAvatarPollError,
   });
 
+  function clearPreviewNarration() {
+    previewNarrationRef.current = null;
+    setPreviewNarration(null);
+    setPreviewFailed(false);
+    narration.remove();
+  }
+
   function applyVideoFile(next: File | null) {
     // Every pick or clear invalidates an in-flight publish: it must not retry
     // under a replaced clip, nor clear fields the user has since re-filled.
@@ -469,7 +476,7 @@ export default function VideosPage() {
     if (fileUrl) URL.revokeObjectURL(fileUrl);
     setFile(next);
     setFileUrl(next ? URL.createObjectURL(next) : null);
-    setPreviewFailed(false);
+    clearPreviewNarration();
     resetAnimations();
   }
 
@@ -518,6 +525,9 @@ export default function VideosPage() {
         video.currentTime,
         Number.isFinite(audio.duration) ? audio.duration : Infinity
       );
+      // Seeking while playing fires `seeked`, not another `play`: resume the
+      // narration too, otherwise the video advances with frozen captions.
+      if (!video.paused && !video.ended) syncPlay();
     };
     const pauseNarration = () => audio.pause();
     video.addEventListener('play', syncPlay);
@@ -743,6 +753,7 @@ export default function VideosPage() {
         narrationMode === 'avatar' && avatarReady && Boolean(avatarJob?.videoUrl);
       const narrationBlob = narrating ? narration.audio?.blob : undefined;
       const submitCaptionCues =
+        narrating &&
         subtitlesEnabled &&
         providerSupportsWordBoundaries(narration.provider) &&
         narration.audio?.wordBoundaries?.length
@@ -794,7 +805,14 @@ export default function VideosPage() {
           // the user never asked for — while a bare animation failure only
           // warns and falls back to the original clip.
           if (generation === fileGeneration.current) {
-            if (narrating || avatarBaking || muteOriginalAudio) throw error;
+            if (
+              narrating ||
+              avatarBaking ||
+              muteOriginalAudio ||
+              submitCaptionCues.length
+            ) {
+              throw error;
+            }
             toast.warning('Posting without the animation', {
               description:
                 error instanceof Error
