@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sqlMock, requireWorkspaceMock, discoverDiskDownloadsMock, listTranscriptsMock } = vi.hoisted(() => {
+const { sqlMock, requireWorkspaceMock, discoverDiskDownloadsMock, listTranscriptsMock, listVoiceoversMock } = vi.hoisted(() => {
   const sql = Object.assign(vi.fn(), { unsafe: (fragment: string) => fragment });
   return {
     sqlMock: sql,
     requireWorkspaceMock: vi.fn(),
     discoverDiskDownloadsMock: vi.fn(),
     listTranscriptsMock: vi.fn(),
+    listVoiceoversMock: vi.fn(),
   };
 });
 
@@ -25,6 +26,9 @@ vi.mock("@/lib/downloads/disk-jobs", async (importOriginal) => ({
 }));
 vi.mock("@/lib/transcripts/store", () => ({
   listYouTubeTranscripts: listTranscriptsMock,
+}));
+vi.mock("@/lib/voiceovers/store", () => ({
+  listVoiceovers: listVoiceoversMock,
 }));
 
 import { GET, POST } from "./route";
@@ -57,6 +61,7 @@ beforeEach(() => {
   requireWorkspaceMock.mockResolvedValue(access);
   discoverDiskDownloadsMock.mockResolvedValue([]);
   listTranscriptsMock.mockResolvedValue([]);
+  listVoiceoversMock.mockResolvedValue([]);
   vi.stubEnv("YOUTUBE_TRANSCRIPTS_ENABLED", "false");
   sqlMock.mockImplementation(async (...args: unknown[]) => {
     const text = queryText(args);
@@ -138,6 +143,41 @@ describe("GET /api/downloads", () => {
   it("does not query transcript history while the feature is disabled", async () => {
     await GET(new Request("http://localhost/api/downloads"));
     expect(listTranscriptsMock).not.toHaveBeenCalled();
+  });
+
+  it("merges saved voiceovers newest-first", async () => {
+    sqlMock.mockResolvedValue([
+      row({ id: "video-old", status: "done", file_name: "old.mp4", created_at_ms: 100 }),
+    ]);
+    listVoiceoversMock.mockResolvedValue([
+      {
+        id: "voiceover-new",
+        kind: "voiceover",
+        title: "Hello from the newsroom",
+        provider: "azure",
+        voiceId: "en-PH-RosaNeural",
+        language: "en",
+        durationSeconds: 4.2,
+        status: "done",
+        fileName: "voiceover.mp3",
+        error: null,
+        createdAt: 200,
+      },
+    ]);
+
+    const response = await GET(new Request("http://localhost/api/downloads"));
+    const body = await response.json();
+
+    expect(body.jobs.map((job: { id: string }) => job.id)).toEqual([
+      "voiceover-new",
+      "video-old",
+    ]);
+    expect(body.jobs[0]).toMatchObject({
+      kind: "voiceover",
+      title: "Hello from the newsroom",
+      fileName: "voiceover.mp3",
+    });
+    expect(listVoiceoversMock).toHaveBeenCalledWith("ws1", 20);
   });
 
   it("merges local disk jobs only in development, deduped by save location", async () => {

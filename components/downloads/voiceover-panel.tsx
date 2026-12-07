@@ -1,11 +1,32 @@
 "use client";
 
-import { AudioLines, Check, FileAudio } from "lucide-react";
+import { useState } from "react";
+import {
+  AudioLines,
+  Check,
+  FileAudio,
+  FolderPlus,
+  Loader2,
+} from "lucide-react";
+import { toast } from "sonner";
 import { ReelNarrationPanel } from "@/components/reels/reel-narration-panel";
 import { useTtsNarration } from "@/components/tts/use-tts-narration";
 import { ttsProviderLabel } from "@/lib/tts/providers";
+import { stageUpload } from "@/lib/stage-client";
 
-export function DownloadVoiceoverPanel() {
+type DownloadVoiceoverPanelProps = {
+  onSaved?: () => void;
+};
+
+/** Derive the saved title from the script text — first line, capped. */
+function savedTitle(text: string): string {
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim()) ?? "";
+  const cleaned = firstLine.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Voiceover";
+  return cleaned.length <= 60 ? cleaned : `${cleaned.slice(0, 57).trimEnd()}…`;
+}
+
+export function DownloadVoiceoverPanel({ onSaved }: DownloadVoiceoverPanelProps) {
   const narration = useTtsNarration({
     hasMedia: false,
     initiallyEnabled: true,
@@ -13,6 +34,53 @@ export function DownloadVoiceoverPanel() {
     requiresRecordingSupport: false,
     includeWordBoundaries: false,
   });
+  const [saving, setSaving] = useState(false);
+
+  async function saveToLibrary() {
+    const audio = narration.audio;
+    if (!audio || saving) return;
+    setSaving(true);
+    try {
+      // 1. Stage the MP3 to the workspace's storage (works on every driver).
+      const pathname = `voiceovers/${Date.now()}-voiceover.mp3`;
+      const staged = await stageUpload(pathname, audio.blob, {
+        contentType: "audio/mpeg",
+      });
+      // 2. Record the voiceover row with the staged blob URL.
+      const response = await fetch("/api/voiceovers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: savedTitle(audio.text),
+          scriptText: audio.text,
+          provider: audio.provider,
+          voiceId: audio.voiceId,
+          language: audio.language,
+          speed: audio.speed,
+          durationSeconds: audio.duration > 0 ? audio.duration : null,
+          blobUrl: staged.url,
+          fileName: "voiceover.mp3",
+          fileSize: audio.blob.size,
+        }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      if (!response.ok) {
+        throw new Error(data?.error ?? "Could not save the voiceover.");
+      }
+      toast.success("Voiceover saved to your library", {
+        description: "Find it under Recent activity to download the MP3.",
+      });
+      onSaved?.();
+    } catch (error) {
+      toast.error("Could not save the voiceover", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.42fr)_minmax(330px,0.78fr)]">
@@ -77,6 +145,20 @@ export function DownloadVoiceoverPanel() {
               aria-label="Voiceover card preview"
               className="mt-6 h-11 w-full"
             />
+            <button
+              type="button"
+              onClick={() => void saveToLibrary()}
+              disabled={saving}
+              aria-busy={saving}
+              className="mt-4 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.08] px-3 text-[11px] font-semibold text-white/85 transition-colors hover:bg-white/[0.14] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {saving ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <FolderPlus className="size-3.5" aria-hidden="true" />
+              )}
+              {saving ? "Saving…" : "Save to library"}
+            </button>
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
