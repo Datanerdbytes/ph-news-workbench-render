@@ -127,7 +127,22 @@ beforeEach(() => {
       return jsonResponse({
         youtubeTranscriptsEnabled: true,
         transcriptApiKeyConfigured: true,
+        ttsProvider: "azure",
+        ttsConfigured: true,
+        assemblyAiVoiceIds: [],
+        elevenLabsVoiceIds: [],
       });
+    }
+    if (url === "/api/tts" && init?.method === "POST") {
+      return {
+        ok: true,
+        headers: new Headers({
+          "Content-Type": "audio/mpeg",
+          "X-TTS-Provider": "azure",
+          "X-TTS-Voice": "en-PH-RosaNeural",
+        }),
+        blob: async () => new Blob(["mp3 speech"], { type: "audio/mpeg" }),
+      } as Response;
     }
     if (url === "/api/downloads" && (!init?.method || init.method === "GET")) {
       return jsonResponse({ jobs: history });
@@ -185,11 +200,14 @@ beforeEach(() => {
     throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:voiceover");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function renderDownloads() {
@@ -296,9 +314,60 @@ describe("Downloads page", () => {
     expect(screen.getByText("Auto-detected")).toBeVisible();
     expect(screen.getByText("TXT · SRT · WebVTT")).toBeVisible();
 
-    fireEvent.keyDown(transcriptTab, { key: "ArrowLeft" });
+    const voiceoverTab = screen.getByRole("tab", { name: "Voiceover" });
+    fireEvent.keyDown(transcriptTab, { key: "ArrowRight" });
+    expect(voiceoverTab).toHaveAttribute("aria-selected", "true");
+    expect(voiceoverTab).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Voiceover" })).toBeVisible();
+
+    fireEvent.keyDown(voiceoverTab, { key: "ArrowRight" });
     expect(videoTab).toHaveAttribute("aria-selected", "true");
     expect(videoTab).toHaveFocus();
+  });
+
+  it("reuses the Reels voiceover flow and downloads the generated MP3", async () => {
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "Voiceover" }));
+
+    expect(screen.getByRole("tabpanel", { name: "Voiceover" })).toBeVisible();
+    expect(screen.queryByRole("switch", { name: /Voice-over/ })).toBeNull();
+    expect(screen.queryByLabelText("Original video volume")).toBeNull();
+    expect(screen.queryByRole("switch", { name: /Animated subtitles/ })).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("Voice")).toBeEnabled());
+    expect(screen.getByLabelText("Voice")).toHaveValue("en-PH-RosaNeural");
+    expect(screen.getByText("Provider:").parentElement).toHaveTextContent("Azure Speech");
+
+    fireEvent.change(screen.getByLabelText("Voiceover script"), {
+      target: { value: "Hello from the **newsroom**" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+
+    expect(await screen.findByLabelText("Voice-over preview")).toHaveAttribute(
+      "src",
+      "blob:voiceover",
+    );
+    const request = fetchMock.mock.calls.find(([url]) => url === "/api/tts");
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      text: "Hello from the newsroom",
+      voiceId: "en-PH-RosaNeural",
+      speed: 1,
+      language: "en",
+      includeWordBoundaries: false,
+    });
+    const download = screen.getByRole("link", { name: "Download MP3" });
+    expect(download).toHaveAttribute("href", "blob:voiceover");
+    expect(download).toHaveAttribute("download", "voiceover.mp3");
+    expect(download).toHaveAttribute("type", "audio/mpeg");
+    expect(URL.createObjectURL).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "audio/mpeg" }),
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "YouTube Transcript" }));
+    expect(screen.getByLabelText("YouTube video link")).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "Video downloads" }));
+    expect(screen.getByLabelText("Video link")).toBeVisible();
   });
 
   it("validates transcript URLs and shows busy and error states", async () => {

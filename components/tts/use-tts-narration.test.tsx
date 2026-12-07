@@ -97,6 +97,37 @@ describe("useTtsNarration", () => {
     expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
   });
 
+  it("generates standalone MP3 narration without media or recording APIs", async () => {
+    vi.stubGlobal("AudioContext", undefined);
+    vi.stubGlobal("MediaRecorder", undefined);
+    vi.stubGlobal("HTMLCanvasElement", undefined);
+    const hook = renderHook(() =>
+      useTtsNarration({
+        hasMedia: false,
+        initiallyEnabled: true,
+        requiresMedia: false,
+        requiresRecordingSupport: false,
+        includeWordBoundaries: false,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current.providerLoading).toBe(false));
+    act(() => hook.result.current.setText("Standalone voiceover"));
+    await waitFor(() => expect(hook.result.current.canGenerate).toBe(true));
+    expect(hook.result.current.browserSupported).toBe(true);
+
+    await act(async () => {
+      await hook.result.current.generate();
+    });
+
+    const request = fetchMock.mock.calls.find(([url]) => url === "/api/tts");
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      text: "Standalone voiceover",
+      includeWordBoundaries: false,
+    });
+    expect(hook.result.current.audio?.blob.type).toBe("audio/mpeg");
+    expect(hook.result.current.ready).toBe(true);
+  });
+
   it("stores multipart word boundaries with the generated audio", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url === "/api/workspace") return workspaceResponse();

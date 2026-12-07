@@ -76,6 +76,23 @@ describe("ReelNarrationPanel", () => {
     );
   });
 
+  it("reuses the same controls for standalone voiceover export", () => {
+    render(
+      <ReelNarrationPanel
+        caption="A reel-only caption"
+        narration={controller({ enabled: false, hasMedia: false })}
+        standalone
+        disabled={false}
+      />,
+    );
+
+    expect(screen.queryByRole("switch", { name: /Voice-over/ })).toBeNull();
+    expect(screen.getByLabelText("Voiceover script")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Use caption" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /Animated subtitles/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Generate voice-over" })).toBeEnabled();
+  });
+
   it("wires language changes and voice generation", () => {
     const narration = controller();
     render(

@@ -12,6 +12,7 @@ import {
   ArrowDown,
   ArrowDownToLine,
   ArrowRight,
+  AudioLines,
   Check,
   ChevronDown,
   CircleX,
@@ -38,13 +39,20 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppFrame } from "@/components/app-frame";
+import { DownloadVoiceoverPanel } from "@/components/downloads/voiceover-panel";
 import { Button } from "@/components/ui/button";
 import { ConfirmIconButton } from "@/components/ui/confirm-button";
 import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "cn";
 import { parseYouTubeVideoUrl } from "@/lib/transcripts/youtube-url";
 
-type SourceTab = "video" | "transcript";
+const SOURCE_TABS = [
+  ["video", "Video downloads", Video],
+  ["transcript", "YouTube Transcript", FileText],
+  ["voiceover", "Voiceover", AudioLines],
+] as const;
+
+type SourceTab = (typeof SOURCE_TABS)[number][0];
 type PlatformId = "youtube" | "facebook" | "instagram" | "x" | "reddit" | "tiktok";
 
 type Platform = {
@@ -805,20 +813,20 @@ export default function DownloadsPage() {
   function selectSourceTab(tab: SourceTab, focus = false) {
     setSourceTab(tab);
     if (focus) {
-      const index = tab === "video" ? 0 : 1;
+      const index = SOURCE_TABS.findIndex(([id]) => id === tab);
       tabRefs.current[index]?.focus();
     }
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next = index;
-    if (event.key === "ArrowRight") next = (index + 1) % 2;
-    else if (event.key === "ArrowLeft") next = (index + 1) % 2;
+    if (event.key === "ArrowRight") next = (index + 1) % SOURCE_TABS.length;
+    else if (event.key === "ArrowLeft") next = (index + SOURCE_TABS.length - 1) % SOURCE_TABS.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = 1;
+    else if (event.key === "End") next = SOURCE_TABS.length - 1;
     else return;
     event.preventDefault();
-    selectSourceTab(next === 0 ? "video" : "transcript", true);
+    selectSourceTab(SOURCE_TABS[next][0], true);
   }
 
   return (
@@ -837,12 +845,7 @@ export default function DownloadsPage() {
         </header>
 
         <div className="mb-5 flex w-full gap-1 overflow-x-auto rounded-xl border border-border bg-surface-2 p-1 sm:w-fit">
-          {(
-            [
-              ["video", "Video downloads", Video],
-              ["transcript", "YouTube Transcript", FileText],
-            ] as const
-          ).map(([tab, label, Icon], index) => (
+          {SOURCE_TABS.map(([tab, label, Icon], index) => (
             <button
               key={tab}
               ref={(node) => {
@@ -1544,6 +1547,16 @@ export default function DownloadsPage() {
                 </div>
               )}
             </aside>
+          </section>
+        )}
+
+        {sourceTab === "voiceover" && (
+          <section
+            id="source-panel-voiceover"
+            role="tabpanel"
+            aria-labelledby="source-tab-voiceover"
+          >
+            <DownloadVoiceoverPanel />
           </section>
         )}
 
