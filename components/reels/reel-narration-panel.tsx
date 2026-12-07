@@ -21,6 +21,7 @@ export function ReelNarrationPanel({
   onCaptionStyleIdChange = () => {},
   showWaveform = true,
   onShowWaveformChange = () => {},
+  standalone = false,
   disabled,
 }: {
   caption: string;
@@ -35,14 +36,17 @@ export function ReelNarrationPanel({
   onCaptionStyleIdChange?: (styleId: NarrationCaptionStyleId) => void;
   showWaveform?: boolean;
   onShowWaveformChange?: (show: boolean) => void;
+  /** Use the same script, voice, generation, and preview UI for audio export. */
+  standalone?: boolean;
   disabled: boolean;
 }) {
   const length = narration.normalizedText.length;
 
   return (
     <VoiceOverPanel
-      enabled={narration.enabled}
+      enabled={standalone || narration.enabled}
       onEnabledChange={narration.setEnabled}
+      showToggle={!standalone}
       provider={narration.provider}
       providerConfigured={narration.providerConfigured}
       providerLoading={narration.providerLoading}
@@ -62,8 +66,8 @@ export function ReelNarrationPanel({
       generating={narration.generating}
       error={narration.error || narration.validationError}
       stale={narration.stale}
-      hasMedia={narration.hasMedia}
-      hasPhotos={mediaKind === "photos"}
+      hasMedia={standalone || narration.hasMedia}
+      hasPhotos={!standalone && mediaKind === "photos"}
       showWaveform={showWaveform}
       onShowWaveformChange={onShowWaveformChange}
       hasText={
@@ -71,60 +75,88 @@ export function ReelNarrationPanel({
         !narration.textTooLong &&
         narration.browserSupported
       }
-      estimatedSpeechSeconds={estimateSpeechSeconds(
-        narration.normalizedText,
-        narration.effectiveSpeed,
-      )}
-      footageSeconds={footageDuration}
+      estimatedSpeechSeconds={
+        standalone
+          ? 0
+          : estimateSpeechSeconds(
+              narration.normalizedText,
+              narration.effectiveSpeed,
+            )
+      }
+      footageSeconds={standalone ? 0 : footageDuration}
       disabled={disabled}
       onGenerate={() => void narration.generate()}
       onRemove={narration.remove}
       onCancel={narration.cancel}
       onDurationChange={narration.setDuration}
       description={
-        mediaKind === "photos"
-          ? "Narrate this photo slideshow and bake the voice-over into the final Reel."
-          : "Narrate this reel and bake the voice-over into the final video."
+        standalone
+          ? "Turn your script into speech using your saved provider and voice."
+          : mediaKind === "photos"
+            ? "Narrate this photo slideshow and bake the voice-over into the final Reel."
+            : "Narrate this reel and bake the voice-over into the final video."
       }
       missingMediaMessage={
         mediaKind === "photos"
           ? "Add at least one photo to attach the voice-over to a Reel."
           : "Choose a video to attach the voice-over to a reel."
       }
-      unsupportedLanguageMessage="AssemblyAI supports English voice-over only. Switch the reel to English or choose Azure Speech in Settings for Filipino or Tagalog."
-      staleMessage="The script, provider, or voice settings changed. Regenerate the voice-over before publishing."
-      idleMessage="Generate a voice-over from the narration script."
+      unsupportedLanguageMessage={
+        standalone
+          ? "AssemblyAI supports English voice-over only. Switch to English or choose Azure Speech or ElevenLabs in Settings for Filipino or Tagalog."
+          : "AssemblyAI supports English voice-over only. Switch the reel to English or choose Azure Speech in Settings for Filipino or Tagalog."
+      }
+      staleMessage={
+        standalone
+          ? "The script, provider, or voice settings changed. Regenerate to update the downloadable MP3."
+          : "The script, provider, or voice settings changed. Regenerate the voice-over before publishing."
+      }
+      idleMessage={
+        standalone
+          ? "Generate a voice-over, preview it, and download the MP3."
+          : "Generate a voice-over from the narration script."
+      }
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <label
-            htmlFor="reel-narration-script"
+            htmlFor={standalone ? "voiceover-script" : "reel-narration-script"}
             className="text-xs font-medium"
           >
-            Narration script
+            {standalone ? "Voiceover script" : "Narration script"}
           </label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => narration.setText(caption)}
-            disabled={disabled || !caption.trim()}
-            className="min-h-11"
-          >
-            Use caption
-          </Button>
+          {!standalone ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => narration.setText(caption)}
+              disabled={disabled || !caption.trim()}
+              className="min-h-11"
+            >
+              Use caption
+            </Button>
+          ) : null}
         </div>
         <textarea
-          id="reel-narration-script"
+          id={standalone ? "voiceover-script" : "reel-narration-script"}
           value={narration.text}
           onChange={(event) => narration.setText(event.target.value)}
           disabled={disabled}
           rows={4}
-          placeholder="Write the words that should be spoken in the reel…"
+          placeholder={
+            standalone
+              ? "Write the words you want to turn into speech…"
+              : "Write the words that should be spoken in the reel…"
+          }
           className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
         />
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span>Review hashtags and handles before generating.</span>
+          <span>
+            {standalone
+              ? "Links and Markdown formatting are removed before speech generation."
+              : "Review hashtags and handles before generating."}
+          </span>
           <span
             className={cn(
               "tabular-nums",
@@ -148,7 +180,7 @@ export function ReelNarrationPanel({
             <option value="tl">Filipino / Tagalog</option>
           </select>
         </label>
-        {providerSupportsWordBoundaries(narration.provider) ? (
+        {!standalone && providerSupportsWordBoundaries(narration.provider) ? (
           <>
             <NarrationCaptionControls
               enabled={subtitlesEnabled}

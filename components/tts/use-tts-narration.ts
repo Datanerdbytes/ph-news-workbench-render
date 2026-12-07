@@ -32,6 +32,14 @@ type TtsNarrationOptions = {
   hasMedia: boolean;
   mediaKind?: "video" | "photos";
   disabled?: boolean;
+  /** A dedicated text-to-speech surface starts enabled instead of using a toggle. */
+  initiallyEnabled?: boolean;
+  /** Standalone speech generation does not need footage attached. */
+  requiresMedia?: boolean;
+  /** Reels need recording support to bake narration; an MP3 preview does not. */
+  requiresRecordingSupport?: boolean;
+  /** Disable word timings when the audio will not be used for subtitles. */
+  includeWordBoundaries?: boolean;
 };
 
 function supportsNarratedReel() {
@@ -49,8 +57,12 @@ export function useTtsNarration({
   hasMedia,
   mediaKind = "video",
   disabled = false,
+  initiallyEnabled = false,
+  requiresMedia = true,
+  requiresRecordingSupport = true,
+  includeWordBoundaries = true,
 }: TtsNarrationOptions) {
-  const [enabled, setEnabledState] = useState(false);
+  const [enabled, setEnabledState] = useState(initiallyEnabled);
   const [text, setText] = useState("");
   const [language, setLanguageState] = useState<"en" | "tl">("en");
   const [provider, setProvider] = useState<TtsProviderId>(DEFAULT_TTS_PROVIDER);
@@ -72,7 +84,7 @@ export function useTtsNarration({
 
   const browserSupported = useSyncExternalStore(
     subscribeBrowserSupport,
-    supportsNarratedReel,
+    () => !requiresRecordingSupport || supportsNarratedReel(),
     serverBrowserSupport,
   );
 
@@ -103,7 +115,7 @@ export function useTtsNarration({
   );
   const ready = Boolean(
     enabled &&
-      hasMedia &&
+      (!requiresMedia || hasMedia) &&
       audio &&
       settingsAvailable &&
       !stale &&
@@ -236,7 +248,7 @@ export function useTtsNarration({
     setAudio((current) => (current ? { ...current, duration } : current));
   }, []);
 
-  const validationError = !browserSupported
+  const validationError = requiresRecordingSupport && !browserSupported
     ? "This browser cannot record narrated reels. Use a browser with AudioContext, Canvas, and MediaRecorder support."
     : textTooLong
       ? `Narration is limited to ${MAX_TTS_CHARACTERS} characters.`
@@ -252,9 +264,9 @@ export function useTtsNarration({
           ? "Configure the voice-over provider in Settings"
           : !languageSupported
             ? "AssemblyAI supports English only; choose Azure Speech for Filipino or Tagalog"
-            : !browserSupported
+            : requiresRecordingSupport && !browserSupported
               ? "This browser cannot record narrated reels"
-              : !hasMedia
+              : requiresMedia && !hasMedia
                 ? mediaKind === "photos"
                   ? "Add at least one photo for the voice-over"
                   : "Choose a video for the voice-over"
@@ -276,7 +288,7 @@ export function useTtsNarration({
       !generating &&
       !validationError &&
       normalizedText &&
-      hasMedia &&
+      (!requiresMedia || hasMedia) &&
       settingsAvailable,
   );
 
@@ -302,7 +314,8 @@ export function useTtsNarration({
           voiceId: requestVoiceId,
           speed: requestSpeed,
           language: requestLanguage,
-          includeWordBoundaries: providerSupportsWordBoundaries(requestProvider),
+          includeWordBoundaries:
+            includeWordBoundaries && providerSupportsWordBoundaries(requestProvider),
         }),
         signal: controller.signal,
       });
@@ -376,7 +389,15 @@ export function useTtsNarration({
         setGenerating(false);
       }
     }
-  }, [canGenerate, effectiveSpeed, language, normalizedText, provider, voiceId]);
+  }, [
+    canGenerate,
+    effectiveSpeed,
+    includeWordBoundaries,
+    language,
+    normalizedText,
+    provider,
+    voiceId,
+  ]);
 
   return {
     enabled,
