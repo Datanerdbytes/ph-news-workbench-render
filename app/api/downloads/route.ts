@@ -15,6 +15,7 @@ import {
 import { requireWorkspace, unauthorized } from "@/lib/session";
 import { listYouTubeTranscripts } from "@/lib/transcripts/store";
 import { youtubeTranscriptsEnabled } from "@/lib/transcripts/config";
+import { listVoiceovers } from "@/lib/voiceovers/store";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -114,7 +115,8 @@ export async function GET(request: Request) {
   const transcripts = youtubeTranscriptsEnabled()
     ? await listYouTubeTranscripts(access.workspace.id, 20)
     : [];
-  const allJobs = [...jobs, ...transcripts]
+  const voiceovers = await listVoiceovers(access.workspace.id, 20);
+  const allJobs = [...jobs, ...transcripts, ...voiceovers]
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 20);
 

@@ -7,10 +7,13 @@ export const runtime = 'nodejs';
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime'];
+// Voiceover MP3s generated on the Downloads page stage through here too.
+const AUDIO_TYPES = ['audio/mpeg'];
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 // Long reels stage through here too — aligned with the chunked Video API's
 // 45-minute / 1.75 GB envelope the publish route enforces (1 GB own cap).
 const VIDEO_MAX_BYTES = 1024 * 1024 * 1024;
+const AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 
 /**
  * Mints short-lived client upload tokens so the browser can push media
@@ -33,9 +36,18 @@ export async function POST(request: Request): Promise<NextResponse> {
       request,
       onBeforeGenerateToken: async (pathname) => {
         const isVideo = /\.(mp4|mov)$/i.test(pathname);
+        const isAudio = /\.mp3$/i.test(pathname);
         return {
-          allowedContentTypes: isVideo ? VIDEO_TYPES : IMAGE_TYPES,
-          maximumSizeInBytes: isVideo ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES,
+          allowedContentTypes: isVideo
+            ? VIDEO_TYPES
+            : isAudio
+              ? AUDIO_TYPES
+              : IMAGE_TYPES,
+          maximumSizeInBytes: isVideo
+            ? VIDEO_MAX_BYTES
+            : isAudio
+              ? AUDIO_MAX_BYTES
+              : IMAGE_MAX_BYTES,
           addRandomSuffix: true,
         };
       },

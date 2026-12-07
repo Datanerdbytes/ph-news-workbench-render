@@ -15,10 +15,13 @@ const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 // WebM joins the video list because browser-baked reels record to it — the
 // same superset /api/reels/prepare accepts.
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'];
+// Voiceover MP3s generated on the Downloads page stage through here too.
+const AUDIO_TYPES = ['audio/mpeg'];
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 // Aligned with the chunked Video API's 45-minute / 1.75 GB envelope the
 // publish route enforces (1 GB own cap).
 const VIDEO_MAX_BYTES = 1024 * 1024 * 1024;
+const AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 
 export async function GET(request: Request): Promise<NextResponse> {
   const user = await requireUser(request);
@@ -125,10 +128,16 @@ export async function POST(request: Request): Promise<NextResponse> {
 function assertMediaType(contentType: string, sizeBytes: number): string | null {
   const isVideo = VIDEO_TYPES.includes(contentType);
   const isImage = IMAGE_TYPES.includes(contentType);
-  if (!isVideo && !isImage) {
-    return 'Only JPEG, PNG and WebP images or MP4, MOV and WebM videos can be staged.';
+  const isAudio = AUDIO_TYPES.includes(contentType);
+  if (!isVideo && !isImage && !isAudio) {
+    return 'Only JPEG, PNG and WebP images, MP4, MOV and WebM videos, or MP3 audio can be staged.';
   }
-  if (sizeBytes > (isVideo ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES)) {
+  const maxBytes = isVideo
+    ? VIDEO_MAX_BYTES
+    : isAudio
+      ? AUDIO_MAX_BYTES
+      : IMAGE_MAX_BYTES;
+  if (sizeBytes > maxBytes) {
     return 'The file is too large to stage.';
   }
   return null;

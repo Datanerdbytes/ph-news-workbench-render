@@ -383,3 +383,27 @@ CREATE TABLE IF NOT EXISTS youtube_transcript_usage_daily (
   credits_reserved INTEGER NOT NULL DEFAULT 0 CHECK (credits_reserved >= 0),
   PRIMARY KEY (day, workspace_id)
 );
+
+CREATE TABLE IF NOT EXISTS voiceovers (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  title TEXT,
+  script_text TEXT,
+  provider TEXT,
+  voice_id TEXT,
+  language TEXT,
+  speed REAL,
+  duration_seconds REAL,
+  status TEXT NOT NULL DEFAULT 'done'
+    CHECK (status IN ('uploading', 'done', 'failed')),
+  blob_url TEXT,
+  file_name TEXT,
+  file_size BIGINT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS voiceovers_workspace_idx
+  ON voiceovers (workspace_id, created_at DESC);

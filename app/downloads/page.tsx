@@ -100,7 +100,21 @@ type TranscriptSummary = {
   createdAt: number;
 };
 
-type HistoryRecord = DownloadRecord | TranscriptSummary;
+type VoiceoverSummary = {
+  id: string;
+  kind: "voiceover";
+  title: string | null;
+  provider: string | null;
+  voiceId: string | null;
+  language: string | null;
+  durationSeconds: number | null;
+  status: "uploading" | "done" | "failed";
+  fileName: string | null;
+  error: string | null;
+  createdAt: number;
+};
+
+type HistoryRecord = DownloadRecord | TranscriptSummary | VoiceoverSummary;
 
 type TranscriptSegment = {
   text: string;
@@ -201,6 +215,10 @@ function durationLabel(value: number | null) {
 
 function transcriptTitle(record: Pick<TranscriptSummary, "title" | "videoId">) {
   return record.title || `YouTube transcript · ${record.videoId}`;
+}
+
+function voiceoverTitle(record: Pick<VoiceoverSummary, "title">) {
+  return record.title || "Voiceover";
 }
 
 function transcriptSummary(detail: TranscriptDetail): TranscriptSummary {
@@ -349,6 +367,7 @@ export default function DownloadsPage() {
           if (runningTranscript) setActiveTranscriptId(runningTranscript.id);
           const latestDone = jobs.find(
             (job) =>
+              job.kind !== "voiceover" &&
               job.status === "done" &&
               (job.kind === "video" ? Boolean(job.fileName) : true)
           );
@@ -774,7 +793,9 @@ export default function DownloadsPage() {
       const endpoint =
         record.kind === "video"
           ? `/api/downloads/${id}`
-          : `/api/youtube-transcripts/${id}`;
+          : record.kind === "voiceover"
+            ? `/api/voiceovers/${id}`
+            : `/api/youtube-transcripts/${id}`;
       const response = await fetch(endpoint, { method: "DELETE" });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
@@ -782,7 +803,9 @@ export default function DownloadsPage() {
           data?.error ??
             (record.kind === "video"
               ? "Could not remove this download record."
-              : "Could not delete this transcript."),
+              : record.kind === "voiceover"
+                ? "Could not delete this voiceover."
+                : "Could not delete this transcript."),
         );
       }
       const remaining = downloads.filter((item) => item.id !== id);
@@ -790,6 +813,7 @@ export default function DownloadsPage() {
       if (previewId === id) {
         const next = remaining.find(
           (item) =>
+            item.kind !== "voiceover" &&
             item.status === "done" &&
             (item.kind === "video" ? Boolean(item.fileName) : true),
         );
@@ -798,13 +822,17 @@ export default function DownloadsPage() {
       toast.success(
         record.kind === "video"
           ? "Removed from recent downloads"
-          : "Transcript deleted",
+          : record.kind === "voiceover"
+            ? "Voiceover deleted"
+            : "Transcript deleted",
       );
     } catch (error) {
       toast.error(
         record.kind === "video"
           ? "Could not remove download history"
-          : "Could not delete transcript",
+          : record.kind === "voiceover"
+            ? "Could not delete voiceover"
+            : "Could not delete transcript",
         { description: error instanceof Error ? error.message : undefined },
       );
     }
@@ -1556,7 +1584,9 @@ export default function DownloadsPage() {
             role="tabpanel"
             aria-labelledby="source-tab-voiceover"
           >
-            <DownloadVoiceoverPanel />
+            <DownloadVoiceoverPanel
+              onSaved={() => setReloadKey((key) => key + 1)}
+            />
           </section>
         )}
 
@@ -1645,7 +1675,82 @@ export default function DownloadsPage() {
           ) : downloads.length ? (
             <ul className="divide-y divide-border">
               {downloads.map((record) =>
-                record.kind === "transcript" ? (
+                record.kind === "voiceover" ? (
+                  <li
+                    key={record.id}
+                    aria-current={previewId === record.id ? "true" : undefined}
+                    className={cn(
+                      "flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5",
+                      previewId === record.id && "bg-brand-soft/40"
+                    )}
+                  >
+                    <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-success-soft text-success">
+                      <AudioLines className="size-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11px] font-semibold text-foreground">
+                        {voiceoverTitle(record)}
+                      </p>
+                      <p className="mt-1 truncate text-[9.5px] text-muted-foreground">
+                        {record.provider ?? "Voice provider"}
+                        {" · "}
+                        {record.voiceId ?? "Voice"}
+                        {record.durationSeconds !== null &&
+                        Number.isFinite(record.durationSeconds)
+                          ? ` · ${record.durationSeconds.toFixed(1)}s`
+                          : ""}
+                        {" · "}
+                        {new Date(record.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold",
+                        record.status === "done" && "bg-success-soft text-success",
+                        record.status === "failed" && "bg-danger-soft text-destructive",
+                        record.status === "uploading" && "bg-info-soft text-info"
+                      )}
+                    >
+                      {record.status === "done" ? (
+                        <Check className="size-3" aria-hidden="true" />
+                      ) : record.status === "failed" ? (
+                        <TriangleAlert className="size-3" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+                      )}
+                      {record.status === "done"
+                        ? "Saved"
+                        : record.status === "failed"
+                          ? "Failed"
+                          : "Saving"}
+                    </span>
+                    {record.status === "done" && (
+                      <a
+                        href={`/api/voiceovers/${record.id}/file`}
+                        download={record.fileName ?? "voiceover.mp3"}
+                        type="audio/mpeg"
+                        aria-label={`Download MP3 ${voiceoverTitle(record)}`}
+                        title="Download the MP3"
+                        className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <Download className="size-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                    {(record.status === "done" || record.status === "failed") && (
+                      <ConfirmIconButton
+                        onConfirm={() => removeDownload(record.id)}
+                        idleLabel={`Delete voiceover ${voiceoverTitle(record)}`}
+                        armedLabel="Click again to delete this voiceover"
+                        title="Delete saved voiceover"
+                        busyIcon={
+                          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        }
+                        className="tap-target grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                        icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+                      />
+                    )}
+                  </li>
+                ) : record.kind === "transcript" ? (
                   <li
                     key={record.id}
                     aria-current={previewId === record.id ? "true" : undefined}

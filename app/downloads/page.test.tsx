@@ -10,12 +10,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { toastMock } = vi.hoisted(() => ({
+const { toastMock, stageUploadMock } = vi.hoisted(() => ({
   toastMock: {
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
   },
+  stageUploadMock: vi.fn(),
 }));
 
 vi.mock("next/link", () => ({
@@ -44,6 +45,9 @@ vi.mock("@/components/ui/confirm-button", () => ({
   ),
 }));
 vi.mock("sonner", () => ({ toast: toastMock }));
+vi.mock("@/lib/stage-client", () => ({
+  stageUpload: stageUploadMock,
+}));
 
 import DownloadsPage from "./page";
 
@@ -86,6 +90,23 @@ function transcriptSummary(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function voiceoverSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "voiceover-1",
+    kind: "voiceover",
+    title: "Hello from the newsroom",
+    provider: "azure",
+    voiceId: "en-PH-RosaNeural",
+    language: "en",
+    durationSeconds: 4.2,
+    status: "done",
+    fileName: "voiceover.mp3",
+    error: null,
+    createdAt: 300,
+    ...overrides,
+  };
+}
+
 function transcriptDetail(overrides: Record<string, unknown> = {}) {
   return {
     ...transcriptSummary(),
@@ -121,6 +142,11 @@ beforeEach(() => {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined), readText: vi.fn() },
   });
+  stageUploadMock.mockResolvedValue({
+    url: "https://blob.example.com/voiceovers/staged-voiceover.mp3",
+    pathname: "voiceovers/staged-voiceover.mp3",
+    contentType: "audio/mpeg",
+  });
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/workspace") {
@@ -149,6 +175,23 @@ beforeEach(() => {
     }
     if (url === "/api/downloads" && init?.method === "POST") {
       return jsonResponse({ job: videoJob({ id: "video-2", status: "queued", fileName: null }) }, true, 202);
+    }
+    if (url === "/api/voiceovers" && init?.method === "POST") {
+      const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return jsonResponse(
+        {
+          voiceover: voiceoverSummary({
+            title: payload.title,
+            durationSeconds: payload.durationSeconds,
+          }),
+        },
+        true,
+        201,
+      );
+    }
+    if (url === "/api/voiceovers/voiceover-1" && init?.method === "DELETE") {
+      history = history.filter((item) => (item as { id: string }).id !== "voiceover-1");
+      return jsonResponse({ deleted: true });
     }
     if (url === "/api/youtube-transcripts" && init?.method === "POST") {
       return postTranscriptResponse();
@@ -377,10 +420,153 @@ describe("Downloads page", () => {
       expect.objectContaining({ type: "audio/mpeg" }),
     );
 
+    // Saving stages the MP3, records it, toasts, and refreshes Recent activity.
+    fireEvent.click(
+      within(previewCard as HTMLElement).getByRole("button", {
+        name: "Save to library",
+      }),
+    );
+    await waitFor(() => expect(stageUploadMock).toHaveBeenCalled());
+    expect(stageUploadMock).toHaveBeenCalledWith(
+      expect.stringMatching(/^voiceovers\/\d+-voiceover\.mp3$/),
+      expect.objectContaining({ type: "audio/mpeg" }),
+      { contentType: "audio/mpeg" },
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/voiceovers",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const saveRequest = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/voiceovers" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(saveRequest?.[1]?.body))).toEqual(
+      expect.objectContaining({
+        title: "Hello from the newsroom",
+        scriptText: "Hello from the newsroom",
+        provider: "azure",
+        voiceId: "en-PH-RosaNeural",
+        language: "en",
+        speed: 1,
+        blobUrl: "https://blob.example.com/voiceovers/staged-voiceover.mp3",
+        fileName: "voiceover.mp3",
+        fileSize: new Blob(["mp3 speech"]).size,
+      }),
+    );
+    expect(toastMock.success).toHaveBeenCalledWith(
+      "Voiceover saved to your library",
+      expect.anything(),
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/downloads", { cache: "no-store" }),
+    );
+    expect(
+      within(previewCard as HTMLElement).getByRole("button", {
+        name: "Save to library",
+      }),
+    ).toBeEnabled();
+
     fireEvent.click(screen.getByRole("tab", { name: "YouTube Transcript" }));
     expect(screen.getByLabelText("YouTube video link")).toBeVisible();
     fireEvent.click(screen.getByRole("tab", { name: "Video downloads" }));
     expect(screen.getByLabelText("Video link")).toBeVisible();
+  });
+
+  it("shows an error toast when saving the voiceover fails", async () => {
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "Voiceover" }));
+    fireEvent.change(screen.getByLabelText("Voiceover script"), {
+      target: { value: "Hello from the newsroom" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await screen.findByLabelText("Voice-over preview");
+
+    stageUploadMock.mockRejectedValue(new Error("The upload failed."));
+    fireEvent.click(screen.getByRole("button", { name: "Save to library" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Could not save the voiceover",
+        expect.objectContaining({ description: "The upload failed." }),
+      ),
+    );
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/voiceovers")).toBe(false);
+  });
+
+  it("lists a saved voiceover in recent activity with a Download MP3 link beside delete", async () => {
+    history = [voiceoverSummary()];
+    await renderDownloads();
+
+    const row = screen
+      .getByRole("link", { name: "Download MP3 Hello from the newsroom" })
+      .closest("li");
+    expect(row).not.toBeNull();
+
+    const downloadLink = within(row as HTMLElement).getByRole("link", {
+      name: "Download MP3 Hello from the newsroom",
+    });
+    expect(downloadLink).toHaveAttribute(
+      "href",
+      "/api/voiceovers/voiceover-1/file",
+    );
+    expect(downloadLink).toHaveAttribute("download", "voiceover.mp3");
+    expect(downloadLink).toHaveAttribute("type", "audio/mpeg");
+
+    expect(within(row as HTMLElement).getByText("Saved")).toBeVisible();
+    expect(row as HTMLElement).toHaveTextContent("azure · en-PH-RosaNeural · 4.2s");
+
+    const deleteButton = within(row as HTMLElement).getByRole("button", {
+      name: "Delete voiceover Hello from the newsroom",
+    });
+    // The download link sits immediately before the trash icon.
+    expect(downloadLink.nextElementSibling).toBe(deleteButton);
+
+    fireEvent.click(deleteButton);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/voiceovers/voiceover-1", {
+        method: "DELETE",
+      }),
+    );
+    expect(toastMock.success).toHaveBeenCalledWith("Voiceover deleted");
+    // The only record is gone, so the recent-activity empty state shows.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("link", { name: "Download MP3 Hello from the newsroom" }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText("Your downloads and transcripts will show up here"),
+    ).toBeVisible();
+  });
+
+  it("routes voiceover deletion errors to an error toast", async () => {
+    history = [voiceoverSummary()];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/workspace") return jsonResponse({});
+      if (url === "/api/downloads" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ jobs: history });
+      }
+      if (url === "/api/voiceovers/voiceover-1" && init?.method === "DELETE") {
+        return jsonResponse({ error: "Voiceover not found." }, false, 404);
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
+    });
+    await renderDownloads();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete voiceover Hello from the newsroom" }),
+    );
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Could not delete voiceover",
+        expect.objectContaining({ description: "Voiceover not found." }),
+      ),
+    );
+    expect(screen.getByText("Hello from the newsroom")).toBeVisible();
   });
 
   it("validates transcript URLs and shows busy and error states", async () => {
