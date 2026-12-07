@@ -198,6 +198,7 @@ const requiredColumns = [
   ["live_streams", "pump_status"],
   ["live_streams", "pump_started_at"],
   ["live_streams", "pump_error"],
+  ["download_jobs", "log_lines"],
 ];
 for (const [table, column] of requiredColumns) {
   const rows = await sql`

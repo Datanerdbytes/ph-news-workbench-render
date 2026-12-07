@@ -40,6 +40,7 @@ import {
 import { toast } from "sonner";
 import { AppFrame } from "@/components/app-frame";
 import { DownloadVoiceoverPanel } from "@/components/downloads/voiceover-panel";
+import { LiveLog } from "@/components/downloads/live-log";
 import { Button } from "@/components/ui/button";
 import { ConfirmIconButton } from "@/components/ui/confirm-button";
 import { ErrorState } from "@/components/ui/error-state";
@@ -78,6 +79,7 @@ type DownloadRecord = {
     | "cancelled";
   progress: number | null;
   statusMessage: string;
+  logs: string[];
   fileName: string | null;
   saveLocation: string | null;
   source?: "cloud" | "disk";
@@ -1114,6 +1116,15 @@ export default function DownloadsPage() {
                   )}
                   {cancellingJobId ? "Stopping download…" : "Stop download"}
                 </button>
+                <LiveLog
+                  logs={activeDownload.logs ?? []}
+                  live={
+                    activeDownload.status !== "done" &&
+                    activeDownload.status !== "failed" &&
+                    activeDownload.status !== "cancelled"
+                  }
+                  className="mt-3"
+                />
               </div>
             )}
           </div>

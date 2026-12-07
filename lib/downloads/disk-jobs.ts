@@ -154,6 +154,7 @@ export function publicDiskDownload(disk: DiskDownload) {
     status: "done" as const,
     progress: null,
     statusMessage: "",
+    logs: [] as string[],
     fileName: disk.fileName,
     saveLocation: disk.filePath,
     error: null,

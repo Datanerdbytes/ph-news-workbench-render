@@ -32,7 +32,7 @@ const PLATFORM_HOSTS = [
 const QUALITIES = new Set(["best", "1080", "720", "480"]);
 
 const JOB_COLUMNS = `id, platform, quality, status, progress, status_message,
-  file_name, blob_url, save_location, error,
+  file_name, blob_url, save_location, error, log_lines,
   extract(epoch from created_at) * 1000 AS created_at_ms`;
 
 function platformForUrl(value: unknown) {

@@ -17,6 +17,7 @@ function row(overrides: Partial<DownloadJobRow> = {}): DownloadJobRow {
     blob_url: null,
     save_location: null,
     error: null,
+    log_lines: [],
     created_at_ms: 1_700_000_000_000,
     ...overrides,
   };
@@ -32,12 +33,20 @@ describe("publicDownloadRow", () => {
       status: "downloading",
       progress: 42,
       statusMessage: "Downloading video…",
+      logs: [],
       fileName: null,
       saveLocation: null,
       source: "cloud",
       error: null,
       createdAt: 1_700_000_000_000,
     });
+  });
+
+  it("surfaces the download log lines", () => {
+    expect(publicDownloadRow(row({ log_lines: ["line 1", "line 2"] })).logs).toEqual([
+      "line 1",
+      "line 2",
+    ]);
   });
 
   it("keeps the worker's local save path when present", () => {

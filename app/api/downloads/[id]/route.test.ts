@@ -98,6 +98,18 @@ describe("GET /api/downloads/[id]", () => {
     expect(call.slice(2)).toEqual(["job-1", "ws1"]);
   });
 
+  it("surfaces the worker's live log lines", async () => {
+    sqlMock.mockResolvedValue([row({ log_lines: ["[download] 12.3% of 10.00MiB", "[download] 45.6% of 10.00MiB"] })]);
+    const response = await GET(new Request("http://localhost/api/downloads/job-1"), ctx("job-1"));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.job.logs).toEqual(["[download] 12.3% of 10.00MiB", "[download] 45.6% of 10.00MiB"]);
+    // JOB_COLUMNS is interpolated via sql.unsafe, so the column list arrives
+    // as the first value after the template parts, not in queryText itself.
+    const call = sqlMock.mock.calls[0];
+    expect(call[1]).toContain("log_lines");
+  });
+
   it("returns 404 for unknown jobs", async () => {
     const response = await GET(new Request("http://localhost/api/downloads/nope"), ctx("nope"));
     expect(response.status).toBe(404);
