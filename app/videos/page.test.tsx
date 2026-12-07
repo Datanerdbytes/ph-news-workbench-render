@@ -18,7 +18,10 @@ vi.mock("@/components/publishing/media-preview-card", () => ({
   ),
 }));
 vi.mock("@/components/videos/video-animation-overlay", () => ({
-  VideoAnimationOverlay: () => null,
+  VideoAnimationOverlay: (props: Record<string, unknown>) => {
+    overlayProps.push(props);
+    return null;
+  },
 }));
 // One-click attachment so the bake path runs without the real picker.
 vi.mock("@/components/videos/video-animation-picker", () => ({
@@ -130,6 +133,7 @@ import { toast } from "sonner";
 import VideosPage from "./page";
 
 const bakeMock = bakeAndFinalizeVideo as unknown as Mock;
+const overlayProps: Record<string, unknown>[] = [];
 const fetchMock = vi.fn();
 
 type SentForm = Record<string, unknown>;
@@ -234,6 +238,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "performance"] });
   vi.setSystemTime(new Date("2026-11-14T08:00:00"));
   sentForms = [];
+  overlayProps.length = 0;
   script = [];
   serverMin = null;
   serverOffsetMs = null;
@@ -658,6 +663,176 @@ describe("VideosPage narration", () => {
     // The baked file is what gets uploaded, not the original clip.
     expect((sentForms[0].video as File).name).toBe("narrated-video.mp4");
     expect(toast.success).toHaveBeenCalledWith("Video published", expect.anything());
+  });
+
+  it("previews and bakes timed subtitles with the selected style", async () => {
+    bakeMock.mockResolvedValue(
+      new File(["baked"], "narrated-video.mp4", { type: "video/mp4" }),
+    );
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/tts") {
+        const form = new FormData();
+        form.append("audio", new Blob(["speech"], { type: "audio/mpeg" }));
+        form.append(
+          "metadata",
+          JSON.stringify({
+            wordBoundaries: [
+              { text: "Hello", offsetMs: 0, durationMs: 300 },
+              { text: "world", offsetMs: 300, durationMs: 400 },
+              { text: "everyone", offsetMs: 700, durationMs: 400 },
+              { text: "today", offsetMs: 1100, durationMs: 400 },
+            ],
+          }),
+        );
+        return {
+          ok: true,
+          headers: new Headers({ "Content-Type": "multipart/form-data" }),
+          formData: async () => form,
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(<VideosPage />);
+    await flush();
+    pickVideo();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello world everyone today" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByText("Voice-over ready.")).toBeInTheDocument(),
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "wave" },
+    });
+    expect(
+      screen.getByLabelText("Narration preview audio"),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      const last = overlayProps.at(-1)!;
+      expect(last.captionStyleId).toBe("wave");
+      expect((last.audioRef as { current: unknown }).current).toBeInstanceOf(
+        HTMLAudioElement,
+      );
+      expect(last.captionCues).toHaveLength(2);
+      expect((last.captionCues as { startMs: number; endMs: number }[])[0]).toMatchObject({ startMs: 0, endMs: 1100 });
+      expect((last.captionCues as { startMs: number; endMs: number }[])[1]).toMatchObject({ startMs: 1100, endMs: 1500 });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish video/ }));
+    await waitFor(() => expect(sentForms).toHaveLength(1));
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.any(Blob),
+        captionStyleId: "wave",
+        captionCues: [
+          expect.objectContaining({ startMs: 0, endMs: 1100 }),
+          expect.objectContaining({ startMs: 1100, endMs: 1500 }),
+        ],
+      }),
+    );
+  });
+
+  it("omits subtitle cues from the bake when subtitles are off", async () => {
+    bakeMock.mockResolvedValue(
+      new File(["baked"], "narrated-video.mp4", { type: "video/mp4" }),
+    );
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          json: async () => ({
+            ttsProvider: "azure",
+            ttsConfigured: true,
+            assemblyAiVoiceIds: [],
+            elevenLabsVoiceIds: [],
+          }),
+        };
+      }
+      if (url === "/api/tts") {
+        const form = new FormData();
+        form.append("audio", new Blob(["speech"], { type: "audio/mpeg" }));
+        form.append(
+          "metadata",
+          JSON.stringify({
+            wordBoundaries: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+          }),
+        );
+        return {
+          ok: true,
+          headers: new Headers({ "Content-Type": "multipart/form-data" }),
+          formData: async () => form,
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(<VideosPage />);
+    await flush();
+    pickVideo();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    fireEvent.change(screen.getByLabelText("Narration script"), {
+      target: { value: "Hello" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(screen.getByText("Voice-over ready.")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("switch", { name: /Animated subtitles/ }));
+    expect(overlayProps.at(-1)).toMatchObject({
+      captionCues: [],
+      audioRef: undefined,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish video/ }));
+    await waitFor(() => expect(sentForms).toHaveLength(1));
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ captionCues: [] }),
+    );
+  });
+
+  it("bakes a muted original audio video without narration", async () => {
+    bakeMock.mockResolvedValue(
+      new File(["baked"], "muted-video.mp4", { type: "video/mp4" }),
+    );
+    render(<VideosPage />);
+    await flush();
+    pickVideo();
+    await flush();
+
+    fireEvent.click(screen.getByRole("switch", { name: /Mute original audio/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Publish video/ }));
+    await waitFor(() => expect(sentForms).toHaveLength(1));
+    expect(bakeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        originalAudioVolume: 0,
+        narration: undefined,
+        captionCues: [],
+      }),
+    );
+    expect((sentForms[0].video as File).name).toBe("muted-video.mp4");
   });
 
   it("bakes the talking avatar into the published video", async () => {

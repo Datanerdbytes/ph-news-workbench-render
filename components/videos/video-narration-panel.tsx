@@ -2,6 +2,9 @@
 
 import { Button } from "@/components/ui/button";
 import { VoiceOverPanel } from "@/components/compose/voice-over-panel";
+import { NarrationCaptionControls } from "@/components/compose/narration-caption-controls";
+import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import type { TtsNarrationController } from "@/components/tts/use-tts-narration";
 import {
   MAX_TTS_CHARACTERS,
@@ -81,6 +84,11 @@ export function VideoNarrationPanel({
   footageDuration = 0,
   showWaveform = true,
   onShowWaveformChange = () => {},
+  subtitlesEnabled = true,
+  onSubtitlesEnabledChange = () => {},
+  captionStyleId = 'bounce',
+  onCaptionStyleIdChange = () => {},
+  originalAudioMuted = false,
   disabled,
 }: {
   narration: TtsNarrationController;
@@ -88,6 +96,11 @@ export function VideoNarrationPanel({
   footageDuration?: number;
   showWaveform?: boolean;
   onShowWaveformChange?: (show: boolean) => void;
+  subtitlesEnabled?: boolean;
+  onSubtitlesEnabledChange?: (enabled: boolean) => void;
+  captionStyleId?: NarrationCaptionStyleId;
+  onCaptionStyleIdChange?: (styleId: NarrationCaptionStyleId) => void;
+  originalAudioMuted?: boolean;
   disabled: boolean;
 }) {
   return (
@@ -108,7 +121,7 @@ export function VideoNarrationPanel({
       onSpeedChange={narration.setSpeed}
       originalVolume={narration.originalVolume}
       onOriginalVolumeChange={narration.setOriginalVolume}
-      showOriginalVolume
+      showOriginalVolume={!originalAudioMuted}
       audio={narration.audio}
       generating={narration.generating}
       error={narration.error || narration.validationError}
@@ -136,6 +149,17 @@ export function VideoNarrationPanel({
       unsupportedLanguageMessage="AssemblyAI supports English voice-over only. Choose Azure Speech in Settings for Filipino or Tagalog."
       staleMessage="The script, provider, or voice settings changed. Regenerate the voice-over before publishing."
       idleMessage="Generate a voice-over from the narration script."
-    />
+    >
+      {providerSupportsWordBoundaries(narration.provider) ? (
+        <NarrationCaptionControls
+          enabled={subtitlesEnabled}
+          onEnabledChange={onSubtitlesEnabledChange}
+          styleId={captionStyleId}
+          onStyleChange={onCaptionStyleIdChange}
+          mediaLabel="video"
+          disabled={disabled || narration.generating}
+        />
+      ) : null}
+    </VoiceOverPanel>
   );
 }
