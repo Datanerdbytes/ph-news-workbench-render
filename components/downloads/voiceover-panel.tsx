@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioLines, Check, Download, FileAudio } from "lucide-react";
+import { AudioLines, Check, FileAudio } from "lucide-react";
 import { ReelNarrationPanel } from "@/components/reels/reel-narration-panel";
 import { useTtsNarration } from "@/components/tts/use-tts-narration";
 import { ttsProviderLabel } from "@/lib/tts/providers";
@@ -28,8 +28,7 @@ export function DownloadVoiceoverPanel() {
                 Turn your script into a voiceover
               </h2>
               <p className="mt-1 max-w-lg text-[11px] leading-relaxed text-muted-foreground">
-                Choose a voice, generate speech, listen to the preview, and save
-                the audio as an MP3.
+                Choose a voice, generate speech, and listen to the preview.
               </p>
             </div>
             <span className="hidden size-[76px] rotate-[-8deg] place-items-center rounded-[22px] border border-white bg-white/75 text-brand shadow-[0_12px_30px_-18px_rgba(27,30,39,.32)] sm:grid">
@@ -47,14 +46,14 @@ export function DownloadVoiceoverPanel() {
         </div>
       </div>
 
-      <aside className="relative isolate flex min-h-[420px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6">
+      <aside className="relative isolate flex h-[560px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
         />
         <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
           <FileAudio className="size-3" aria-hidden="true" />
-          MP3 export
+          Voiceover preview
         </span>
 
         {narration.audio ? (
@@ -68,22 +67,16 @@ export function DownloadVoiceoverPanel() {
             <p className="mt-2 text-[11px] leading-relaxed text-white/60">
               {ttsProviderLabel(narration.audio.provider)} · {narration.audio.voiceId}
               {narration.audio.duration > 0
-                ? ` · ${narration.audio.duration.toFixed(1)} seconds`
+                ? ` · ${narration.audio.duration.toFixed(1)}s`
                 : ""}
             </p>
-            <a
-              href={narration.audio.url}
-              download="voiceover.mp3"
-              type="audio/mpeg"
-              className="mt-6 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-white px-4 text-[12px] font-semibold text-ink transition-colors hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
-            >
-              <Download className="size-4" aria-hidden="true" />
-              Download MP3
-            </a>
-            <p className="mt-3 text-center text-[10px] leading-relaxed text-white/50">
-              Saves the generated audio as voiceover.mp3. No video or media file
-              is required.
-            </p>
+            <audio
+              controls
+              src={narration.audio.url}
+              preload="metadata"
+              aria-label="Voiceover card preview"
+              className="mt-6 h-11 w-full"
+            />
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
@@ -91,11 +84,11 @@ export function DownloadVoiceoverPanel() {
               <FileAudio className="size-6" aria-hidden="true" />
             </span>
             <h2 className="text-[12px] font-semibold text-white/85">
-              Your MP3 download will appear here
+              Your voiceover preview will appear here
             </h2>
             <p className="max-w-xs text-[10.5px] leading-relaxed text-white/55">
-              Write a script and generate a voiceover to preview and export it.
-              Your saved text-to-speech settings are used automatically.
+              Write a script and generate a voiceover to listen to it here. Your
+              saved text-to-speech settings are used automatically.
             </p>
           </div>
         )}

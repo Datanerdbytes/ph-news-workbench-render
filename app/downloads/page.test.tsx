@@ -325,7 +325,7 @@ describe("Downloads page", () => {
     expect(videoTab).toHaveFocus();
   });
 
-  it("reuses the Reels voiceover flow and downloads the generated MP3", async () => {
+  it("reuses the Reels voiceover flow and previews the generated audio in the card", async () => {
     await renderDownloads();
     fireEvent.click(screen.getByRole("tab", { name: "Voiceover" }));
 
@@ -356,10 +356,23 @@ describe("Downloads page", () => {
       language: "en",
       includeWordBoundaries: false,
     });
-    const download = screen.getByRole("link", { name: "Download MP3" });
-    expect(download).toHaveAttribute("href", "blob:voiceover");
-    expect(download).toHaveAttribute("download", "voiceover.mp3");
-    expect(download).toHaveAttribute("type", "audio/mpeg");
+    const readyHeading = screen.getByRole("heading", {
+      name: "Your voiceover is ready",
+    });
+    const previewCard = readyHeading.closest("aside");
+    expect(previewCard).not.toBeNull();
+    const cardPreview = within(previewCard as HTMLElement).getByLabelText(
+      "Voiceover card preview",
+    );
+    expect(cardPreview).toHaveAttribute("src", "blob:voiceover");
+    expect(cardPreview).toHaveAttribute("controls");
+    expect(cardPreview).toHaveAttribute("preload", "metadata");
+    expect(cardPreview).toHaveClass("h-11", "w-full");
+    expect(
+      within(previewCard as HTMLElement).queryByRole("link", {
+        name: "Download MP3",
+      }),
+    ).toBeNull();
     expect(URL.createObjectURL).toHaveBeenCalledWith(
       expect.objectContaining({ type: "audio/mpeg" }),
     );
