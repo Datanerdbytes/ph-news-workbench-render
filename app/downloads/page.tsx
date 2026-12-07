@@ -1091,7 +1091,7 @@ export default function DownloadsPage() {
           </div>
 
           <aside
-            className="relative isolate flex min-h-[380px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6"
+            className="relative isolate flex h-[560px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6"
           >
             <div
               aria-hidden="true"
@@ -1393,7 +1393,7 @@ export default function DownloadsPage() {
               </form>
             </div>
 
-            <aside className="relative isolate flex min-h-[520px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6">
+            <aside className="relative isolate flex h-[560px] flex-col overflow-hidden rounded-xl bg-ink p-5 text-white shadow-[0_12px_34px_-22px_rgba(16,24,40,.5)] sm:p-6">
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
