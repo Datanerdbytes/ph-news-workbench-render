@@ -203,6 +203,7 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     stop: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
   }>;
+  let audioClock: { currentTime: number };
   let audioDuration = 2;
   let avatarDuration = 2;
   let gainEvents: string[];
@@ -235,7 +236,9 @@ describe("bakeVideoAnimation playback lifecycle", () => {
 
   class FakeAudioContext {
     state = "running";
-    currentTime = 0;
+    get currentTime() {
+      return audioClock.currentTime;
+    }
     destination = {};
     createMediaElementSource(element: unknown) {
       mediaSources.push(element);
@@ -352,6 +355,7 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     gains = [];
     mediaSources = [];
     narrationSources = [];
+    audioClock = { currentTime: 0 };
     finalizeBakedVideoMock.mockReset();
     finalizeBakedVideoMock.mockResolvedValue(
       new File(["mp4"], "baked.mp4", { type: "video/mp4" }),
@@ -869,6 +873,45 @@ describe("bakeVideoAnimation playback lifecycle", () => {
       }),
     ).rejects.toThrow("Avatar composite videos are limited to 10 minutes.");
     expect(recorders).toHaveLength(0);
+  });
+
+  it("keeps caption timing on the narration clock through playback stalls", async () => {
+    drawNarrationCaptionsMock.mockClear();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    audioClock.currentTime = 10;
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      captionCues,
+      captionStyleId: "wave",
+    });
+    await vi.waitFor(() => expect(narrationSources[0]?.start).toHaveBeenCalled());
+
+    // The wall clock and video playhead advance while decoding stalls the
+    // narration clock. Captions must follow the spoken audio, not the wall.
+    now = 1_000;
+    video.currentTime = 0.8;
+    audioClock.currentTime = 10.25;
+    frames.shift()?.(1_000);
+
+    expect(drawNarrationCaptionsMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      captionCues,
+      250,
+      expect.objectContaining({ styleId: "wave" }),
+    );
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
   });
 
   it("mixes narration over lowered original audio without requiring animations", async () => {
