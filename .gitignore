@@ -13,6 +13,9 @@
 /.next/
 /out/
 
+# local Git worktrees
+/ph-news-workbench-hf/
+
 # local HyperFrames projects and renders
 
 # production
