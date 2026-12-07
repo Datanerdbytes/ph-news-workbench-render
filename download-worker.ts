@@ -720,7 +720,9 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
       await sql`
         UPDATE download_jobs
         SET status = ${state.status}, progress = ${state.progress},
-            status_message = ${state.statusMessage}, updated_at = now()
+            status_message = ${state.statusMessage},
+            log_lines = ${JSON.stringify(state.logs)}::jsonb,
+            updated_at = now()
         WHERE id = ${job.id} AND attempts = ${job.attemptNumber}
           AND status IN ('fetching', 'downloading', 'finalizing')
       `;

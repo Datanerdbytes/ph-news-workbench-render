@@ -334,6 +334,7 @@ CREATE TABLE IF NOT EXISTS download_jobs (
   file_size BIGINT,
   save_location TEXT,
   error TEXT,
+  log_lines JSONB NOT NULL DEFAULT '[]'::jsonb,
   worker_id TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   claimed_at TIMESTAMPTZ,
