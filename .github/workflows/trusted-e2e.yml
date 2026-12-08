@@ -65,19 +65,46 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
         run: |
+          # Retry transient GitHub transport/HTTP errors and empty, truncated, or
+          # otherwise invalid JSON three times before yielding to the outer poll.
+          # Parse raw responses only after validation so neither gh nor jq aborts
+          # this bash -e step; definitive CI failures still fail closed below.
+          gh_json() {
+            local filter=. response retry
+            local -a api_args=()
+            while (( $# )); do
+              if [[ $1 == --jq ]]; then
+                filter=$2
+                shift 2
+              else
+                api_args+=("$1")
+                shift
+              fi
+            done
+            for retry in 1 2 3; do
+              if response=$(gh api "${api_args[@]}" 2>/dev/null) && jq -e . >/dev/null 2>&1 <<< "$response"; then
+                jq -r "$filter" <<< "$response"
+                return 0
+              fi
+              echo "::warning::GitHub API read failed or returned invalid JSON; retry $retry/3." >&2
+              sleep "$retry"
+            done
+            return 1
+          }
+
           image="ghcr.io/${REPO,,}/app"
           for attempt in $(seq 1 185); do
             # A mid-review push supersedes this revision — a newer Trusted E2E
             # run covers it, and provisioning a database for a stale sha is
             # pure waste. Fail within seconds instead of after the queue.
-            head_now=$(gh api "repos/$REPO/git/ref/pull/$PR/head" --jq .object.sha) || head_now=$HEAD_SHA
+            head_now=$(gh_json "repos/$REPO/git/ref/pull/$PR/head" --jq .object.sha) || head_now=$HEAD_SHA
             if [[ $head_now != "$HEAD_SHA" ]]; then
               echo "::error::The pull request head moved — this revision is superseded; a newer Trusted E2E run covers it."
               exit 1
             fi
-            sha=$(gh api "repos/$REPO/git/ref/pull/$PR/merge" --jq .object.sha) || sha=
+            sha=$(gh_json "repos/$REPO/git/ref/pull/$PR/merge" --jq .object.sha) || sha=
             if [[ $sha =~ ^[a-f0-9]{40}$ ]]; then
-              parents=$(gh api "repos/$REPO/git/commits/$sha" --jq '[.parents[].sha] | join(" ")')
+              parents=$(gh_json "repos/$REPO/git/commits/$sha" --jq '[.parents[].sha] | join(" ")') || parents=
               # The base may advance while this run waits on the database
               # lock: GitHub then recomputes the merge ref against the new
               # main tip, so the other parent drifts ahead of the captured
@@ -104,22 +131,22 @@ jobs:
               base_drift=""
               on_main_lineage=""
               if [[ -n $other ]]; then
-                base_drift=$(gh api "repos/$REPO/compare/$BASE_SHA...$other" --jq .status 2>/dev/null) || base_drift=""
-                on_main_lineage=$(gh api "repos/$REPO/compare/$other...main" --jq .status 2>/dev/null) || on_main_lineage=""
+                base_drift=$(gh_json "repos/$REPO/compare/$BASE_SHA...$other" --jq .status) || base_drift=""
+                on_main_lineage=$(gh_json "repos/$REPO/compare/$other...main" --jq .status) || on_main_lineage=""
               fi
               if [[ $parents == "$BASE_SHA $HEAD_SHA" || $parents == "$HEAD_SHA $BASE_SHA" ]] ||
                  [[ -n $other && ( $base_drift == ahead || $base_drift == identical ) &&
                     ( $on_main_lineage == ahead || $on_main_lineage == identical ) ]]; then
-                runs=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" -f event=pull_request -f head_sha="$HEAD_SHA")
+                runs=$(gh_json --method GET "repos/$REPO/actions/workflows/ci.yml/runs" -f event=pull_request -f head_sha="$HEAD_SHA") || runs=
                 # No base.sha filter: the runs API keeps the PR base as it was
                 # at event time, which goes stale when main advances. The
                 # head_sha filter plus the PR association already pin the run.
                 id=$(jq -r --argjson pr "$PR" '
                   [.workflow_runs[] | select(any(.pull_requests[]; .number == $pr))] | first.id // empty
-                ' <<< "$runs")
+                ' <<< "$runs" 2>/dev/null) || id=
                 if [[ -n $id ]]; then
-                  jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs")
-                  conclusion=$(jq -r 'first(.jobs[] | select(.name == "Docker build & scan")).conclusion // empty' <<< "$jobs")
+                  jobs=$(gh_json "repos/$REPO/actions/runs/$id/jobs") || jobs=
+                  conclusion=$(jq -r 'first(.jobs[] | select(.name == "Docker build & scan")).conclusion // empty' <<< "$jobs" 2>/dev/null) || conclusion=
                   if [[ -n $conclusion && $conclusion != success ]]; then
                     echo "::error::Docker build & scan in CI run $id concluded with $conclusion."
                     exit 1
