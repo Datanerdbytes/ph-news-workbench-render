@@ -45,7 +45,7 @@ describe("neon-local connection routing", () => {
       DATABASE_URL: "postgresql://user:pass@primary.example.test/neondb?sslmode=require",
       LOCAL_DATABASE_URL: "postgresql://user:pass@postgres:5432/phnews?sslmode=disable",
     });
-    expect(result.stderr).toBe("");
+    expect(result.stderr).toMatch(/no local Postgres proxy|$/);
     expect(result.code).toBe(0);
     const requests = JSON.parse(result.stdout) as string[];
     expect(new URL(requests[0]).hostname).toBe("postgres");

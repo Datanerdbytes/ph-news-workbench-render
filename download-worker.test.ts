@@ -61,10 +61,10 @@ describe("idlePollDelayMs", () => {
     expect(idlePollDelayMs(1, true)).toBe(30_000);
     expect(idlePollDelayMs(100, true)).toBe(30_000);
 
-    expect(idlePollDelayMs(0, false)).toBe(30_000);
-    expect(idlePollDelayMs(1, false)).toBe(120_000);
-    expect(idlePollDelayMs(2, false)).toBe(600_000);
-    expect(idlePollDelayMs(100, false)).toBe(900_000);
+    expect(idlePollDelayMs(0, false)).toBe(10_000);
+    expect(idlePollDelayMs(1, false)).toBe(30_000);
+    expect(idlePollDelayMs(2, false)).toBe(120_000);
+    expect(idlePollDelayMs(100, false)).toBe(300_000);
   });
 });
 
