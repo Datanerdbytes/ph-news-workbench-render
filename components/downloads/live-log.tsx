@@ -37,7 +37,7 @@ export function LiveLog({ logs, live = false, className }: Props) {
   return (
     <div
       className={cn(
-        "rounded-lg border border-white/10 bg-black/15 p-3 font-mono text-[10px] leading-[1.55] text-white/75",
+        "flex flex-col rounded-lg border border-white/10 bg-black/15 p-3 font-mono text-[10px] leading-[1.55] text-white/75",
         className
       )}
     >
@@ -60,7 +60,7 @@ export function LiveLog({ logs, live = false, className }: Props) {
         aria-live="polite"
         aria-label="Download log"
         onScroll={handleScroll}
-        className="h-[180px] overflow-y-auto whitespace-pre-wrap break-all"
+        className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all"
       >
         {logs.length === 0 ? (
           <span className="text-white/35">Waiting for yt-dlp output…</span>

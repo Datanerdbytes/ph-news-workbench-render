@@ -32,6 +32,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Square,
+  Terminal,
   Trash2,
   TriangleAlert,
   Video,
@@ -262,6 +263,16 @@ export default function DownloadsPage() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  // Remember the last active download so its log stays visible after the job
+  // reaches a terminal state (done/failed/cancelled), when activeJobId is
+  // cleared and polling stops. Updated via render-phase state adjustment
+  // (the "derived state from props" pattern) — no effect, no ref-in-render.
+  const [lastActiveJobId, setLastActiveJobId] = useState<string | null>(null);
+  const [prevActiveJobId, setPrevActiveJobId] = useState<string | null>(null);
+  if (activeJobId !== prevActiveJobId) {
+    setPrevActiveJobId(activeJobId);
+    if (activeJobId) setLastActiveJobId(activeJobId);
+  }
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [downloads, setDownloads] = useState<HistoryRecord[]>([]);
@@ -314,6 +325,23 @@ export default function DownloadsPage() {
       ) ?? null,
     [downloads, activeJobId],
   );
+  // The download whose log to show in the dark preview card: the currently
+  // selected Recent-activity video (if it has logs), else the active or most
+  // recently finished download. This keeps the log on screen after the job ends.
+  const logDownload = useMemo(() => {
+    const isVideoWithLogs = (r: DownloadRecord | null) =>
+      r && r.kind === "video" && (r.logs?.length ?? 0) > 0;
+    if (isVideoWithLogs(selectedRecord as DownloadRecord | null))
+      return selectedRecord as DownloadRecord;
+    const fallbackId = activeJobId ?? lastActiveJobId;
+    if (!fallbackId) return null;
+    return (
+      downloads.find(
+        (record): record is DownloadRecord =>
+          record.kind === "video" && record.id === fallbackId,
+      ) ?? null
+    );
+  }, [selectedRecord, downloads, activeJobId, lastActiveJobId]);
   const activeProgress =
     activeDownload?.status === "downloading" ? activeDownload.progress : null;
   const selectedTranscriptId =
@@ -1116,15 +1144,6 @@ export default function DownloadsPage() {
                   )}
                   {cancellingJobId ? "Stopping download…" : "Stop download"}
                 </button>
-                <LiveLog
-                  logs={activeDownload.logs ?? []}
-                  live={
-                    activeDownload.status !== "done" &&
-                    activeDownload.status !== "failed" &&
-                    activeDownload.status !== "cancelled"
-                  }
-                  className="mt-3"
-                />
               </div>
             )}
           </div>
@@ -1136,7 +1155,29 @@ export default function DownloadsPage() {
               aria-hidden="true"
               className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
             />
-            {previewJob ? (
+            {logDownload && (logDownload.logs?.length ?? 0) > 0 ? (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                    <Terminal className="size-3" aria-hidden="true" />
+                    Live log
+                  </span>
+                  <span className="truncate font-mono text-[9px] uppercase text-white/60">
+                    {logDownload.platform}
+                    {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
+                  </span>
+                </div>
+                <LiveLog
+                  logs={logDownload.logs ?? []}
+                  live={
+                    logDownload.status !== "done" &&
+                    logDownload.status !== "failed" &&
+                    logDownload.status !== "cancelled"
+                  }
+                  className="mt-4 min-h-0 flex-1"
+                />
+              </>
+            ) : previewJob ? (
               <>
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
