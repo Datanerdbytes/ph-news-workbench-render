@@ -256,6 +256,10 @@ disposable database, unlike CI's branch — expect your dev data to be touched.
 
 - **Local downloads not working?** See `DOWNLOAD-WORKER-HANDOFF.md`
   for the current worker setup, applied fixes, and troubleshooting notes.
+- The worker polls production (`DATABASE_URL`) and, when `LOCAL_DATABASE_URL`
+  is set, the local Docker queue at the same time — each queue keeps its own
+  connection, timing, and active-job map, so one being offline never delays
+  the other.
 - The GitHub Actions keep-alive cron auto-disables after 60 days without a
   commit to this repo — re-enable it from the Actions tab if that happens.
 - Free-tier trade-offs: 15-min idle spin-down (mitigated by the keep-alive),
