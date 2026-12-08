@@ -29,23 +29,60 @@ test.describe("Downloads → Reels handoff", () => {
     await clearSeededDownloadJobs();
   });
 
-  test("loads a finished download into the Reels composer", async ({ page }) => {
+  test("streams the preview while importing a finished download", async ({ page }) => {
     const jobId = await seedDownloadJob("e2e-handoff-clip.mp4", absolute(CLIP_URL));
 
     await page.goto("/downloads");
-    const link = page.getByLabel("Use e2e-handoff-clip.mp4 as a reel").first();
-    await expect(link).toBeVisible();
-    await link.click();
-
-    await expect(page).toHaveURL(new RegExp(`/reels\\?video=${jobId}`));
-    // The composer holds the handed-off video: the file card shows the
-    // download's file name and publishing unlocks.
-    await expect(page.getByText("e2e-handoff-clip.mp4").first()).toBeVisible({
-      timeout: 30_000,
+    let resumeFileFetch = () => {};
+    let fileFetchGate = Promise.resolve();
+    await page.route(`**/api/downloads/${jobId}/file`, async (route) => {
+      if (route.request().resourceType() === "fetch") {
+        await fileFetchGate;
+      }
+      await route.continue();
     });
-    await expect(
-      page.getByRole("button", { name: /Publish reel/ })
-    ).toBeEnabled();
+
+    for (let linkIndex = 0; linkIndex < 2; linkIndex++) {
+      if (linkIndex > 0) await page.goto("/downloads");
+      const links = page.locator(`a[href="/reels?video=${jobId}"]`);
+      await expect(links).toHaveCount(2);
+      fileFetchGate = new Promise<void>((resolve) => {
+        resumeFileFetch = resolve;
+      });
+      const fileFetchStarted = page.waitForRequest(
+        (request) =>
+          request.url().endsWith(`/api/downloads/${jobId}/file`) &&
+          request.resourceType() === "fetch",
+      );
+      await links.nth(linkIndex).click();
+
+      await expect(page).toHaveURL(new RegExp(`/reels\\?video=${jobId}`));
+      await fileFetchStarted;
+
+      // The user should see the playable source while the full File is still
+      // downloading for normalization and publishing.
+      const preview = page.getByLabel("Reel preview");
+      try {
+        await expect(preview).toBeVisible();
+        await expect
+          .poll(() =>
+            preview.evaluate((video: HTMLVideoElement) => video.readyState)
+          )
+          .toBeGreaterThanOrEqual(1);
+        await expect(
+          page.getByRole("button", { name: /Publish reel/ })
+        ).toBeDisabled();
+      } finally {
+        resumeFileFetch();
+      }
+
+      await expect(page.getByText("e2e-handoff-clip.mp4").first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(
+        page.getByRole("button", { name: /Publish reel/ })
+      ).toBeEnabled();
+    }
   });
 
   test("says the stored video is gone when the blob 404s", async ({ page }) => {

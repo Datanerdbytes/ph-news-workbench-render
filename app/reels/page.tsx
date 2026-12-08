@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Images, RotateCw, TriangleAlert, Video, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { stageUpload } from '@/lib/stage-client';
@@ -89,9 +89,32 @@ function videoFileError(file: File): string | null {
   });
 }
 
+function subscribeToLocationChange(callback: () => void) {
+  window.addEventListener('popstate', callback);
+  return () => window.removeEventListener('popstate', callback);
+}
+
+function getDownloadHandoffJobId() {
+  return parseVideoParam(window.location.search);
+}
+
+function getServerDownloadHandoffJobId() {
+  return null;
+}
+
 export default function ReelsPage() {
   const pages = useManagedPages();
   const [file, setFile] = useState<File | null>(null);
+  const downloadJobId = useSyncExternalStore(
+    subscribeToLocationChange,
+    getDownloadHandoffJobId,
+    getServerDownloadHandoffJobId,
+  );
+  const [failedHandoffJobId, setFailedHandoffJobId] = useState<string | null>(null);
+  const handoffPreviewUrl =
+    downloadJobId && failedHandoffJobId !== downloadJobId
+      ? `/api/downloads/${encodeURIComponent(downloadJobId)}/file`
+      : null;
   const [normalizing, setNormalizing] = useState(false);
   const [sourceMode, setSourceMode] = useState<'video' | 'photos'>('video');
   const [photos, setPhotos] = useState<ReelPhoto[]>([]);
@@ -553,7 +576,7 @@ export default function ReelsPage() {
 
   // A download handed over from the Downloads page arrives as ?video=<jobId>.
   useEffect(() => {
-    const jobId = parseVideoParam(window.location.search);
+    const jobId = downloadJobId;
     if (!jobId) return;
 
     let cancelled = false;
@@ -572,6 +595,7 @@ export default function ReelsPage() {
         );
       } catch (error) {
         if (cancelled) return;
+        setFailedHandoffJobId(jobId);
         toast.error('Could not open the download', {
           description:
             error instanceof Error ? error.message : 'The download is unavailable.',
@@ -582,11 +606,10 @@ export default function ReelsPage() {
     return () => {
       cancelled = true;
     };
-    // cancelRetry, handlePick and clearPhotos are all stable useCallbacks, so
-    // this runs once per mount. The deps must not read window.location.search
-    // inline: the array is evaluated during prerender too, where window does
-    // not exist, and the production build fails on /reels.
-  }, [cancelRetry, handlePick, clearPhotos]);
+    // The callbacks are stable, so the effect reruns only for a different job.
+    // Read browser location through the external store snapshot above, not
+    // inline in the dependency list.
+  }, [downloadJobId, cancelRetry, handlePick, clearPhotos]);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   // Loaded footage length from the preview <video>; feeds the pre-generation
   // narration over-run warning (photos stretch to the narration, so only the
@@ -1336,7 +1359,7 @@ export default function ReelsPage() {
 
         <div className="self-start xl:sticky xl:top-[70px]">
           <FinalReelPreview
-            videoUrl={fileUrl}
+            videoUrl={fileUrl ?? handoffPreviewUrl}
             caption={caption}
             pageName={
               pages.pages.find((page) => page.id === pages.selected[0])?.name
