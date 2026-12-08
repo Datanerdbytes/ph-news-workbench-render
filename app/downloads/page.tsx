@@ -1147,11 +1147,11 @@ export default function DownloadsPage() {
                 {logDownload && logDownload.status !== "done" && (logDownload.logs?.length ?? 0) > 0 && (
                   <div className="mt-3">
                     <div className="mb-2 flex items-center justify-between gap-3">
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-700/30 bg-neutral-800 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-neutral-200">
                         <Terminal className="size-3" aria-hidden="true" />
                         Live log
                       </span>
-                      <span className="truncate font-mono text-[9px] uppercase text-white/60">
+                      <span className="truncate font-mono text-[9px] uppercase text-neutral-500">
                         {logDownload.platform}
                         {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
                       </span>
@@ -1162,7 +1162,7 @@ export default function DownloadsPage() {
                         logDownload.status !== "failed" &&
                         logDownload.status !== "cancelled"
                       }
-                      className="h-40 rounded-lg border border-white/10 bg-black/15 p-3 font-mono text-[10px] leading-[1.55] text-white/75"
+                      className="h-40 rounded-lg border border-neutral-700/40 bg-neutral-900 p-3 font-mono text-[10px] leading-[1.55] text-neutral-100"
                     />
                   </div>
                 )}
@@ -1177,25 +1177,7 @@ export default function DownloadsPage() {
               aria-hidden="true"
               className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
             />
-            {logDownload && logDownload.status === "done" && (logDownload.logs?.length ?? 0) > 0 ? (
-              <>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
-                    <Terminal className="size-3" aria-hidden="true" />
-                    Live log
-                  </span>
-                  <span className="truncate font-mono text-[9px] uppercase text-white/60">
-                    {logDownload.platform}
-                    {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
-                  </span>
-                </div>
-                <LiveLog
-                  logs={logDownload.logs ?? []}
-                  live={false}
-                  className="mt-4 min-h-0 flex-1"
-                />
-              </>
-            ) : previewJob ? (
+            {previewJob ? (
               <>
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
@@ -1207,7 +1189,7 @@ export default function DownloadsPage() {
                   </span>
                 </div>
 
-                <div className="relative mt-5 flex h-[280px] w-full shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-black sm:h-[320px]">
+                <div className="relative mt-5 flex h-[200px] w-full shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-black sm:h-[240px]">
                   {previewErrorId === previewJob.id ? (
                     <div className="flex flex-col items-center gap-1.5 px-6 text-center">
                       <TriangleAlert className="size-5 text-warning" aria-hidden="true" />
@@ -1281,6 +1263,48 @@ export default function DownloadsPage() {
                     </div>
                   </div>
                 </div>
+
+                {logDownload &&
+                  logDownload.status === "done" &&
+                  (logDownload.logs?.length ?? 0) > 0 && (
+                    <div className="mt-4">
+                      <div className="mb-2 flex items-center justify-between gap-3">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                          <Terminal className="size-3" aria-hidden="true" />
+                          Download log
+                        </span>
+                        <span className="truncate font-mono text-[9px] uppercase text-white/60">
+                          {logDownload.platform}
+                          {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
+                        </span>
+                      </div>
+                      <LiveLog
+                        logs={logDownload.logs ?? []}
+                        live={false}
+                        className="h-32 min-h-0"
+                      />
+                    </div>
+                  )}
+              </>
+            ) : logDownload &&
+              logDownload.status === "done" &&
+              (logDownload.logs?.length ?? 0) > 0 ? (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                    <Terminal className="size-3" aria-hidden="true" />
+                    Live log
+                  </span>
+                  <span className="truncate font-mono text-[9px] uppercase text-white/60">
+                    {logDownload.platform}
+                    {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
+                  </span>
+                </div>
+                <LiveLog
+                  logs={logDownload.logs ?? []}
+                  live={false}
+                  className="mt-4 min-h-0 flex-1"
+                />
               </>
             ) : (
               <>
