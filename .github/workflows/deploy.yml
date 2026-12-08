@@ -156,3 +156,15 @@ jobs:
           RENDER_HEALTH_URL: ${{ vars.RENDER_HEALTH_URL }}
           RENDER_HEALTH_TIMEOUT_MINUTES: ${{ vars.RENDER_HEALTH_TIMEOUT_MINUTES }}
         run: node scripts/verify-production.mjs
+
+      # Post-deploy schema check: queries information_schema on the production
+      # database and fails the pipeline if any table or column the app expects
+      # is missing — the exact failure mode that caused the Dec 2026 outage
+      # (code selected a column its migration had never created). The migration
+      # job ran earlier, but a manual rollback, a Neon branch reset, or a race
+      # with an older deploy could still leave the schema behind; this step
+      # makes that visible instead of silently serving 500s.
+      - name: Verify the production database schema
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: node scripts/verify-production-schema.mjs

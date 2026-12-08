@@ -23,7 +23,7 @@ CI (ci.yml)  +  CodeRabbit review  ──►  human approval  ──►  merge
 | Merge to `main` | `deploy.yml` | `resolve` | Picks the one commit the whole pipeline works on |
 | Merge to `main` | `deploy.yml` | `ci` | The same CI, run as a reusable workflow |
 | Merge to `main` | `deploy.yml` | `migrate` | Runs pending `migrate-*.mjs` against the production database, each exactly once (tracked in `schema_migrations`) |
-| Merge to `main` | `deploy.yml` | `deploy` | Triggers the Render deploy, waits for it to go live, checks the health endpoint |
+| Merge to `main` | `deploy.yml` | `deploy` | Triggers the Render deploy, waits for it to go live, checks the health endpoint, then verifies the production schema (tables + columns) |
 
 The `deploy` job depends on `ci` and `migrate` with `needs:`, so a red CI run
 stops the deploy before Render is ever told to build anything, and a failed
@@ -35,6 +35,15 @@ the code already serving, while new code needs its schema in place. A new
 `migrate-*.mjs` file committed to the repo is picked up automatically on the
 next deploy — a migration can no longer be forgotten. Legacy `migrate-*.js`
 (CommonJS one-offs) are tracked but never executed automatically.
+
+After the health check passes, the deploy job runs a **post-deploy schema
+check** (`scripts/verify-production-schema.mjs`) that queries
+`information_schema` on the production database and fails the pipeline if any
+table or column the app expects is missing. This catches drift introduced by
+manual rollbacks, Neon branch resets, or races between concurrent deploys —
+any situation where the migration job ran but the schema ended up behind.
+When a new migration adds a table or a column the app reads or writes, add it
+to `REQUIRED_TABLES` / `REQUIRED_COLUMNS` in the script.
 
 The deploy job also runs a preflight (`scripts/verify-render-env.mjs`) that
 fetches the service's environment from the Render API and fails if any key in
