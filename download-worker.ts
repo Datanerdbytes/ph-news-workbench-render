@@ -630,7 +630,7 @@ export async function cancelIfRequested(
 const POLL_MS = 3000;
 const LOCAL_DATABASE_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "postgres"]);
 const LOCAL_IDLE_BACKOFF_MS = [10_000, 30_000];
-const REMOTE_IDLE_BACKOFF_MS = [30_000, 120_000, 600_000, 900_000];
+const REMOTE_IDLE_BACKOFF_MS = [10_000, 30_000, 120_000, 300_000];
 export function isLocalDatabaseUrl(databaseUrl: string): boolean {
   return LOCAL_DATABASE_HOSTS.has(new URL(databaseUrl).hostname);
 }

@@ -127,9 +127,9 @@ describe("independent polling", () => {
     const sql = (() => Promise.resolve([])) as unknown as Sql;
     const primary = database("primary", sql);
     const local = database("local", sql);
-    expect((await pollWorkerDatabase(primary, () => false)).delay).toBe(30_000);
+    expect((await pollWorkerDatabase(primary, () => false)).delay).toBe(10_000);
     expect((await pollWorkerDatabase(local, () => false)).delay).toBe(10_000);
-    expect((await pollWorkerDatabase(primary, () => false)).delay).toBe(120_000);
+    expect((await pollWorkerDatabase(primary, () => false)).delay).toBe(30_000);
     expect((await pollWorkerDatabase(local, () => false)).delay).toBe(30_000);
   });
 
