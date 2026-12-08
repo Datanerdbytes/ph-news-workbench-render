@@ -510,6 +510,47 @@ export async function attemptStillOwnsJob(
 
 export type Sql = ReturnType<typeof neon<false, false>>;
 
+export type WorkerDatabase = {
+  name: string;
+  sql: Sql;
+  isLocal: boolean;
+  workerId: string;
+  active: Map<string, ActiveJob>;
+  idleStep: number;
+  errorStep: number;
+  lastError: string | null;
+  announcedYtdlpOutage: boolean;
+};
+
+export function workerDatabaseUrls(env: NodeJS.ProcessEnv = process.env): string[] {
+  const localUrl = env.LOCAL_DATABASE_URL?.trim();
+  if (localUrl && !isLocalDatabaseUrl(localUrl)) {
+    throw new Error("LOCAL_DATABASE_URL must use localhost, 127.0.0.1, [::1], or postgres.");
+  }
+  return [...new Set([env.DATABASE_URL, localUrl]
+    .filter((url): url is string => Boolean(url?.trim()))
+    .map((url) => url.trim()))];
+}
+
+export function createWorkerDatabases(env: NodeJS.ProcessEnv = process.env): WorkerDatabase[] {
+  const workerId = `worker-${randomUUID()}`;
+  return workerDatabaseUrls(env).map((databaseUrl) => {
+    const isLocal = isLocalDatabaseUrl(databaseUrl);
+    return {
+      name: isLocal ? "local" : "primary",
+      sql: neon(databaseUrl),
+      isLocal,
+      // A second worker gets its own id even when both URLs target one database.
+      workerId: `${workerId}-${isLocal ? "local" : "primary"}`,
+      active: new Map<string, ActiveJob>(),
+      idleStep: 0,
+      errorStep: 0,
+      lastError: null,
+      announcedYtdlpOutage: false,
+    };
+  });
+}
+
 export type ClaimedJob = {
   id: string;
   workspace_id: string;
@@ -624,7 +665,11 @@ export function errText(error: unknown): string {
 }
 
 export function logError(message: string, error?: unknown): void {
-  logLine("error", error === undefined ? message : `${message}: ${errText(error)}`);
+  const cause = error instanceof Error ? error.cause : undefined;
+  const detail = cause instanceof Error && cause.message && cause.message !== errText(error)
+    ? ` (${cause.message})`
+    : "";
+  logLine("error", error === undefined ? message : `${message}: ${errText(error)}${detail}`);
 }
 
 const WAITING_MESSAGE = "Waiting for the local downloader…";
@@ -938,17 +983,169 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
   }
 }
 
+type PollResult = {
+  delay: number;
+  holdAwake: boolean;
+};
+
+/**
+ * Poll one database independently of every other queue. All reads and writes
+ * for a claimed job use this database's own connection and active-job map, so
+ * identical UUIDs in two databases can never update each other's rows.
+ */
+export async function pollWorkerDatabase(
+  database: WorkerDatabase,
+  isShuttingDown: () => boolean,
+  canClaim = true,
+): Promise<PollResult> {
+  const { sql, workerId, active } = database;
+  let busy = active.size > 0;
+  let hasQueuedJobs = false;
+  let claimedThisLoop = false;
+  // A broken fetch/Pool implementation can leave a promise pending forever.
+  // Always return control to the per-database scheduler so a later poll can
+  // recover instead of silently abandoning this queue.
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    watchdog = setTimeout(() => reject(new Error("Database poll timed out after 25 seconds")), 25_000);
+  });
+  try {
+    await Promise.race([
+      (async () => {
+    if (!canClaim) {
+      // yt-dlp is down; tell the queue why instead of silently waiting, and
+      // only hold the Mac awake when the outage is actually holding work back.
+      if (!database.announcedYtdlpOutage) {
+        database.announcedYtdlpOutage = true;
+        await sql`
+          UPDATE download_jobs
+          SET status_message = ${YT_DLP_OUTAGE_MESSAGE}, updated_at = now()
+          WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+        `;
+      }
+      const queued = await sql`
+        SELECT EXISTS (
+          SELECT 1 FROM download_jobs WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+        ) AS has_queued
+      `;
+      hasQueuedJobs = Boolean(queued[0]?.has_queued);
+    } else {
+      if (database.announcedYtdlpOutage) {
+        database.announcedYtdlpOutage = false;
+        await sql`
+          UPDATE download_jobs
+          SET status_message = ${WAITING_MESSAGE}, updated_at = now()
+          WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
+            AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
+        `;
+      }
+      await sql`
+        UPDATE download_jobs
+        SET status = CASE WHEN attempts < ${MAX_ATTEMPTS} THEN 'queued' ELSE 'failed' END,
+            worker_id = NULL, claimed_at = NULL,
+            status_message = CASE WHEN attempts < ${MAX_ATTEMPTS}
+              THEN 'Waiting for the local downloader…' ELSE 'Download failed.' END,
+            error = CASE WHEN attempts < ${MAX_ATTEMPTS}
+              THEN NULL ELSE 'The local downloader stopped responding.' END,
+            updated_at = now()
+        WHERE status IN ('fetching', 'downloading', 'finalizing')
+          AND updated_at < now() - ${STALE_MINUTES} * interval '1 minute'
+      `;
+    }
+    // Check cancellation before every claim so stopping a download never
+    // waits for a long idle poll interval. Each active job checks itself;
+    // a cancelled queued row is already excluded by claimNextJob.
+    for (const [id, entry] of [...active]) {
+      if (entry.cancelled) {
+        active.delete(id);
+        continue;
+      }
+      await cancelIfRequested(
+        sql,
+        { id, attemptNumber: entry.attemptNumber } as ClaimedJob,
+        active,
+      );
+    }
+    if (canClaim) {
+      while (!isShuttingDown() && active.size < MAX_CONCURRENT) {
+        const job = await claimNextJob(sql, workerId);
+        if (!job) break;
+        claimedThisLoop = true;
+        busy = true;
+        void runJob(sql, job, active, isShuttingDown);
+      }
+    }
+    database.errorStep = 0;
+    database.lastError = null;
+      })(),
+      deadline,
+    ]);
+  } catch (error) {
+    // Log once per distinct failure so a long outage doesn't flood the log.
+    // One offline database must never back off or suppress the other queue.
+    const message = errText(error);
+    if (message !== database.lastError) {
+      logError(`[${database.name}] Queue poll failed`, error);
+      database.lastError = message;
+    }
+    database.errorStep = Math.min(database.errorStep + 1, 10);
+    busy = true;
+  } finally {
+    if (watchdog) clearTimeout(watchdog);
+  }
+
+  let delay: number;
+  if (!canClaim) {
+    delay = YTDLP_RETRY_MS;
+  } else if (database.errorStep > 0) {
+    delay = Math.min(
+      ERROR_BACKOFF_MS * 2 ** (database.errorStep - 1),
+      MAX_ERROR_BACKOFF_MS,
+    );
+  } else if (busy) {
+    database.idleStep = 0;
+    delay = POLL_MS;
+  } else {
+    delay = idlePollDelayMs(database.idleStep, database.isLocal);
+    const idleBackoffLength = database.isLocal
+      ? LOCAL_IDLE_BACKOFF_MS.length
+      : REMOTE_IDLE_BACKOFF_MS.length;
+    database.idleStep = Math.min(database.idleStep + 1, idleBackoffLength);
+  }
+  return {
+    delay,
+    holdAwake: shouldHoldSleepGuard({
+      activeJobs: active.size,
+      claimedThisLoop,
+      ytdlpReady: canClaim,
+      hasQueuedJobs,
+    }),
+  };
+}
+
+export async function requeueWorkerDatabase(database: WorkerDatabase): Promise<void> {
+  for (const entry of database.active.values()) stopActiveJob(entry);
+  try {
+    await database.sql`
+      UPDATE download_jobs
+      SET status = 'queued', worker_id = NULL, claimed_at = NULL,
+          status_message = 'Waiting for the local downloader…', updated_at = now()
+      WHERE worker_id = ${database.workerId}
+        AND status IN ('fetching', 'downloading', 'finalizing')
+    `;
+  } catch (error) {
+    logError(`[${database.name}] Could not requeue active jobs`, error);
+  }
+}
+
 async function main() {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) {
+  if (workerDatabaseUrls().length === 0) {
     fail("DATABASE_URL is required. Run with: node --env-file=.env.local download-worker.ts");
   }
   if (!process.env.BLOB_READ_WRITE_TOKEN) {
     fail("BLOB_READ_WRITE_TOKEN is required so finished videos reach the live app's cloud library.");
   }
-  const isLocalDatabase = isLocalDatabaseUrl(databaseUrl);
-  const sql = neon(databaseUrl);
-  const workerId = `worker-${randomUUID()}`;
+  const databases = createWorkerDatabases();
 
   let ytdlpReady = await canRunYtdlp();
   if (!ytdlpReady) {
@@ -957,20 +1154,7 @@ async function main() {
         `${YTDLP_RETRY_MS / 1000}s and rebuilds the venv if it can; queued downloads wait until ` +
         "it works. Install it in that Python environment or point YTDLP_PYTHON at one that has it."
     );
-  } else {
-    // A previous run may have announced an outage that has since resolved on
-    // its own; queued jobs must not keep carrying that stale message.
-    try {
-      await sql`
-        UPDATE download_jobs
-        SET status_message = ${WAITING_MESSAGE}, updated_at = now()
-        WHERE status = 'queued' AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
-      `;
-    } catch (error) {
-      logError("Could not clear stale outage messages", error);
-    }
   }
-  let announcedYtdlpOutage = false;
 
   let sleepGuard: { child: ChildProcess; expiresAt: number } | null = null;
 
@@ -994,27 +1178,19 @@ async function main() {
   }
 
   let shuttingDown = false;
-  const active = new Map<string, ActiveJob>();
+  const sleepGuardNeeded = new Set<WorkerDatabase>();
+  const pollWaits = new Map<WorkerDatabase, { timer: ReturnType<typeof setTimeout>; wake: () => void }>();
 
   async function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
     releaseSleepGuard();
+    for (const wait of pollWaits.values()) {
+      clearTimeout(wait.timer);
+      wait.wake();
+    }
     logLine("info", "Shutting down; requeueing active downloads…");
-    for (const entry of active.values()) {
-      stopActiveJob(entry);
-    }
-    try {
-      await sql`
-        UPDATE download_jobs
-        SET status = 'queued', worker_id = NULL, claimed_at = NULL,
-            status_message = 'Waiting for the local downloader…', updated_at = now()
-        WHERE worker_id = ${workerId}
-          AND status IN ('fetching', 'downloading', 'finalizing')
-      `;
-    } catch (error) {
-      logError("Could not requeue active jobs", error);
-    }
+    await Promise.all(databases.map(requeueWorkerDatabase));
     process.exit(0);
   }
   process.once("SIGINT", () => void shutdown());
@@ -1022,128 +1198,40 @@ async function main() {
 
   logLine(
     "info",
-    `Download worker ready (${workerId}). Videos save to ${downloadRoot()} and sync to the cloud library.`
+    `Download worker ready (${databases.map((database) => database.workerId).join(", ")}). ` +
+      `Polling ${databases.map((database) => database.name).join(" + ")}. ` +
+      `Videos save to ${downloadRoot()} and sync to the cloud library.`,
   );
 
-  let idleStep = 0;
-  let errorStep = 0;
-  let lastError: string | null = null;
-
-  while (!shuttingDown) {
-    let busy = active.size > 0;
-    try {
-      await sql`
-        UPDATE download_jobs
-        SET status = CASE WHEN attempts < ${MAX_ATTEMPTS} THEN 'queued' ELSE 'failed' END,
-            worker_id = NULL, claimed_at = NULL,
-            status_message = CASE WHEN attempts < ${MAX_ATTEMPTS}
-              THEN 'Waiting for the local downloader…' ELSE 'Download failed.' END,
-            error = CASE WHEN attempts < ${MAX_ATTEMPTS}
-              THEN NULL ELSE 'The local downloader stopped responding.' END,
-            updated_at = now()
-        WHERE status IN ('fetching', 'downloading', 'finalizing')
-          AND updated_at < now() - ${STALE_MINUTES} * interval '1 minute'
-      `;
-      let hasQueuedJobs = false;
+  // Each database owns its clock. A 15-minute Neon idle delay or a stopped
+  // Docker stack therefore cannot postpone polling the other queue.
+  await Promise.all(databases.map(async (database) => {
+    while (!shuttingDown) {
       if (!ytdlpReady) {
         await bootstrapYtdlp();
         ytdlpReady = await canRunYtdlp();
-        if (ytdlpReady) {
-          logLine("info", "yt-dlp is available again; picking up downloads.");
-          if (announcedYtdlpOutage) {
-            announcedYtdlpOutage = false;
-            await sql`
-              UPDATE download_jobs
-              SET status_message = ${WAITING_MESSAGE}, updated_at = now()
-              WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
-                AND status_message = ${YT_DLP_OUTAGE_MESSAGE}
-            `;
-          }
-        } else {
-          if (!announcedYtdlpOutage) {
-            announcedYtdlpOutage = true;
-            await sql`
-              UPDATE download_jobs
-              SET status_message = ${YT_DLP_OUTAGE_MESSAGE}, updated_at = now()
-              WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
-            `;
-          }
-          // Only hold the Mac awake when the outage is actually holding work
-          // back; an idle machine with nothing queued may sleep.
-          const queued = await sql`
-            SELECT EXISTS (
-              SELECT 1 FROM download_jobs WHERE status = 'queued' AND attempts < ${MAX_ATTEMPTS}
-            ) AS has_queued
-          `;
-          hasQueuedJobs = Boolean(queued[0]?.has_queued);
-        }
+        if (ytdlpReady) logLine("info", "yt-dlp is available again; picking up downloads.");
       }
-      let claimedThisLoop = false;
-      // Check cancellation before every claim so stopping a download never
-      // waits for a long idle poll interval. Each active job checks itself;
-      // a cancelled queued row is already excluded by claimNextJob.
-      for (const [id, entry] of [...active]) {
-        if (entry.cancelled) {
-          active.delete(id);
-          continue;
-        }
-        // Only the job id/attempt are needed for the cancellation query.
-        await cancelIfRequested(
-          sql,
-          { id, attemptNumber: entry.attemptNumber } as ClaimedJob,
-          active
-        );
-      }
-      if (ytdlpReady) {
-        while (!shuttingDown && active.size < MAX_CONCURRENT) {
-          const job = await claimNextJob(sql, workerId);
-          if (!job) break;
-          claimedThisLoop = true;
-          busy = true;
-          void runJob(sql, job, active, () => shuttingDown);
-        }
-      }
-      if (
-        shouldHoldSleepGuard({ activeJobs: active.size, claimedThisLoop, ytdlpReady, hasQueuedJobs })
-      ) {
-        holdSleepGuard();
-      } else {
-        releaseSleepGuard();
-      }
-      errorStep = 0;
-      lastError = null;
-    } catch (error) {
-      // Log once per distinct failure so a long outage doesn't flood the log,
-      // then let the backoff below stretch the retry interval.
-      const message = error instanceof Error ? error.message : String(error);
-      if (message !== lastError) {
-        logError("Queue poll failed", error);
-        lastError = message;
-      }
-      errorStep = Math.min(errorStep + 1, 10);
-      busy = true;
+      const result = await pollWorkerDatabase(database, () => shuttingDown, ytdlpReady);
+      // The guard is the union of all queues: one idle database must not
+      // release the lease while another still has work in flight.
+      if (result.holdAwake) sleepGuardNeeded.add(database);
+      else sleepGuardNeeded.delete(database);
+      if (sleepGuardNeeded.size > 0) holdSleepGuard();
+      else releaseSleepGuard();
+      if (shuttingDown) break;
+      await new Promise<void>((resolve) => {
+        const wait = {
+          timer: setTimeout(() => {
+            pollWaits.delete(database);
+            resolve();
+          }, result.delay),
+          wake: resolve,
+        };
+        pollWaits.set(database, wait);
+      });
     }
-
-    let delay: number;
-    if (!ytdlpReady) {
-      delay = YTDLP_RETRY_MS;
-    } else if (errorStep > 0) {
-      delay = Math.min(
-        ERROR_BACKOFF_MS * 2 ** (errorStep - 1),
-        MAX_ERROR_BACKOFF_MS
-      );
-    } else if (busy) {
-      idleStep = 0;
-      delay = POLL_MS;
-    } else {
-      delay = idlePollDelayMs(idleStep, isLocalDatabase);
-      const idleBackoffLength = isLocalDatabase
-        ? LOCAL_IDLE_BACKOFF_MS.length
-        : REMOTE_IDLE_BACKOFF_MS.length;
-      idleStep = Math.min(idleStep + 1, idleBackoffLength);
-    }
-    await new Promise((resolve) => setTimeout(resolve, delay));
-  }
+  }));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
