@@ -261,6 +261,24 @@ async function renderDownloads() {
 }
 
 describe("Downloads page", () => {
+  it("keeps a finished download's log visible in the dark preview card", async () => {
+    // Regression for QUA-46: the log must remain visible after the job ends
+    // (previously the panel was torn down the instant the download finished).
+    history = [
+      videoJob({
+        id: "video-done",
+        status: "done",
+        logs: ["JOB STARTED: 1 URL(s)", "downloading: file.f398.mp4 100%", "Done: news clip.mp4"],
+      }),
+    ];
+    await renderDownloads();
+
+    // The stored log lines render inside a log region (the dark preview card).
+    const log = await screen.findByRole("log");
+    expect(log).toHaveTextContent("downloading: file.f398.mp4 100%");
+    expect(log).toHaveTextContent("Done: news clip.mp4");
+  });
+
   it("keeps the existing video download flow inside its tab", async () => {
     await renderDownloads();
 
