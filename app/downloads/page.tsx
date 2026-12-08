@@ -1144,6 +1144,28 @@ export default function DownloadsPage() {
                   )}
                   {cancellingJobId ? "Stopping download…" : "Stop download"}
                 </button>
+                {logDownload && logDownload.status !== "done" && (logDownload.logs?.length ?? 0) > 0 && (
+                  <div className="mt-3">
+                    <div className="mb-2 flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
+                        <Terminal className="size-3" aria-hidden="true" />
+                        Live log
+                      </span>
+                      <span className="truncate font-mono text-[9px] uppercase text-white/60">
+                        {logDownload.platform}
+                        {logDownload.fileName ? ` · ${logDownload.fileName}` : ""}
+                      </span>
+                    </div>
+                    <LiveLog
+                      logs={logDownload.logs ?? []}
+                      live={
+                        logDownload.status !== "failed" &&
+                        logDownload.status !== "cancelled"
+                      }
+                      className="h-40 rounded-lg border border-white/10 bg-black/15 p-3 font-mono text-[10px] leading-[1.55] text-white/75"
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1155,7 +1177,7 @@ export default function DownloadsPage() {
               aria-hidden="true"
               className="pointer-events-none absolute -right-24 -top-28 -z-10 size-[310px] rounded-full bg-[radial-gradient(circle,rgba(154,161,171,.25),transparent_68%)]"
             />
-            {logDownload && (logDownload.logs?.length ?? 0) > 0 ? (
+            {logDownload && logDownload.status === "done" && (logDownload.logs?.length ?? 0) > 0 ? (
               <>
                 <div className="flex items-center justify-between gap-3">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.13em] text-white/65">
@@ -1169,11 +1191,7 @@ export default function DownloadsPage() {
                 </div>
                 <LiveLog
                   logs={logDownload.logs ?? []}
-                  live={
-                    logDownload.status !== "done" &&
-                    logDownload.status !== "failed" &&
-                    logDownload.status !== "cancelled"
-                  }
+                  live={false}
                   className="mt-4 min-h-0 flex-1"
                 />
               </>
