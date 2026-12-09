@@ -47,6 +47,26 @@ export const TTS_VOICES = [
     name: "Christopher",
     gender: "Male",
   },
+  {
+    id: "en-US-Alloy:DragonHDLatestNeural",
+    locale: "en-US",
+    language: "en",
+    label: "English (US)",
+    name: "Alloy Dragon HD Latest",
+    gender: "Neutral",
+    supportsSpeed: false,
+    supportsWordBoundaries: false,
+  },
+  {
+    id: "en-US-Adam:DragonHDLatestNeural",
+    locale: "en-US",
+    language: "en",
+    label: "English (US)",
+    name: "Adam Dragon HD Latest",
+    gender: "Male",
+    supportsSpeed: false,
+    supportsWordBoundaries: false,
+  },
 ] as const;
 
 export type TtsVoice = (typeof TTS_VOICES)[number];
@@ -61,6 +81,11 @@ export function isTtsVoiceId(value: unknown): value is TtsVoiceId {
 
 export function getTtsVoice(voiceId: TtsVoiceId): TtsVoice {
   return TTS_VOICES.find((voice) => voice.id === voiceId)!;
+}
+
+export function ttsVoiceSupportsSpeed(voiceId: TtsVoiceId): boolean {
+  const voice = getTtsVoice(voiceId);
+  return !("supportsSpeed" in voice) || voice.supportsSpeed;
 }
 
 export function defaultVoiceForLanguage(language: "en" | "tl"): TtsVoiceId {

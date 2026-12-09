@@ -15,6 +15,7 @@ import {
   getTtsVoice,
   MAX_TTS_SPEED,
   MIN_TTS_SPEED,
+  ttsVoiceSupportsSpeed,
   type TtsVoiceId,
 } from "./voices";
 
@@ -87,7 +88,11 @@ export function buildTtsSsml(
     : text;
   const escaped = escapeXml(preparedText);
   const content = isFilipino ? addFilipinoSpeechPauses(escaped) : escaped;
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.id}"><prosody rate="${rateValue}">${content}</prosody></voice></speak>`;
+  const spokenContent =
+    !ttsVoiceSupportsSpeed(voiceId)
+      ? content
+      : `<prosody rate="${rateValue}">${content}</prosody>`;
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.id}">${spokenContent}</voice></speak>`;
 }
 
 function providerError(status: number): TtsError {

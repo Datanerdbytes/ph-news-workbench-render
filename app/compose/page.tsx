@@ -498,7 +498,9 @@ function ComposeWorkspace() {
     }
     const requestProvider = ttsProvider;
     const requestVoiceId = voiceOverVoiceId;
-    const requestSpeed = providerSupportsSpeed(ttsProvider) ? speechSpeed : 1;
+    const requestSpeed = providerSupportsSpeed(ttsProvider, voiceOverVoiceId)
+      ? speechSpeed
+      : 1;
     const requestId = ++ttsSequence.current;
     ttsAbortRef.current?.abort();
     const controller = new AbortController();
@@ -1572,7 +1574,9 @@ function ComposeWorkspace() {
 
   const words = wordCount(draft);
   const speechText = normalizeSpeechText(draft);
-  const voiceOverSpeed = providerSupportsSpeed(ttsProvider) ? speechSpeed : 1;
+  const voiceOverSpeed = providerSupportsSpeed(ttsProvider, voiceOverVoiceId)
+    ? speechSpeed
+    : 1;
   const voiceOverAvailable =
     ttsSettingsLoaded &&
     !ttsSettingsLoading &&

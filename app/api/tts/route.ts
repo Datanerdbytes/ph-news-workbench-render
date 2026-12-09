@@ -78,11 +78,16 @@ export async function POST(request: Request) {
     );
   }
   const includeWordBoundaries = payload.includeWordBoundaries === true;
-  if (includeWordBoundaries && !providerSupportsWordBoundaries(provider)) {
+  const voiceId =
+    typeof payload.voiceId === "string" ? payload.voiceId : undefined;
+  if (
+    includeWordBoundaries &&
+    !providerSupportsWordBoundaries(provider, voiceId)
+  ) {
     return errorResponse(
       400,
       "word_boundaries_unsupported",
-      "Animated subtitles with exact word timing require Azure Speech or ElevenLabs.",
+      "This voice does not support animated subtitles with exact word timing.",
       correlationId,
     );
   }
@@ -90,19 +95,22 @@ export async function POST(request: Request) {
     return errorResponse(400, "invalid_voice", "Choose a supported voice.", correlationId);
   }
   const speed = payload.speed === undefined ? 1 : payload.speed;
+  const supportsSpeed = providerSupportsSpeed(provider, voiceId);
   if (
     typeof speed !== "number" ||
     !Number.isFinite(speed) ||
     speed < MIN_TTS_SPEED ||
     speed > MAX_TTS_SPEED ||
-    (!providerSupportsSpeed(provider) && speed !== 1)
+    (!supportsSpeed && speed !== 1)
   ) {
     return errorResponse(
       400,
-      providerSupportsSpeed(provider) ? "invalid_speed" : "fixed_speed",
-      providerSupportsSpeed(provider)
+      supportsSpeed ? "invalid_speed" : "fixed_speed",
+      supportsSpeed
         ? "Speaking speed must be between 0.75 and 1.25."
-        : provider === "elevenlabs"
+        : provider === "azure"
+          ? "This Azure HD voice uses natural speaking speed."
+          : provider === "elevenlabs"
           ? "ElevenLabs voice-over uses natural speaking speed."
           : "AssemblyAI voice-over uses natural speaking speed.",
       correlationId,

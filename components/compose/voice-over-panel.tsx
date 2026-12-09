@@ -246,7 +246,7 @@ export function VoiceOverPanel({
               </select>
             </label>
 
-            {providerSupportsSpeed(provider) ? (
+            {providerSupportsSpeed(provider, voiceId) ? (
               <label className="space-y-1.5 text-xs font-medium">
                 <span className="flex items-center justify-between gap-2">
                   Speaking speed
@@ -272,7 +272,9 @@ export function VoiceOverPanel({
                   Natural (1.00×)
                 </div>
                 <p className="text-[11px] font-normal leading-relaxed text-muted-foreground">
-                  AssemblyAI and ElevenLabs use a fixed natural speaking speed.
+                  {provider === "azure"
+                    ? "This Azure HD voice uses a fixed natural speaking speed."
+                    : "AssemblyAI and ElevenLabs use a fixed natural speaking speed."}
                 </p>
               </div>
             )}

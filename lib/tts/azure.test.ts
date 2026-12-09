@@ -69,6 +69,19 @@ describe("buildTtsSsml", () => {
     expect(ssml).toContain("₱1,234.50");
   });
 
+  it("uses the Dragon HD Latest voice without unsupported prosody markup", () => {
+    const ssml = buildTtsSsml(
+      "A & B",
+      "en-US-Alloy:DragonHDLatestNeural",
+      1.2,
+    );
+
+    expect(ssml).toContain(
+      '<voice name="en-US-Alloy:DragonHDLatestNeural">A &amp; B</voice>',
+    );
+    expect(ssml).not.toContain("<prosody");
+  });
+
   it("applies Filipino acronyms and news pauses to the default voice", () => {
     const ssml = buildTtsSsml(
       "Nagsalita ang MMDA:\n\nNasa EDSA ang PNP.",

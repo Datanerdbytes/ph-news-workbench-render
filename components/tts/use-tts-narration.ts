@@ -96,7 +96,7 @@ export function useTtsNarration({
   const languageRef = useRef(language);
 
   const normalizedText = useMemo(() => normalizeSpeechText(text), [text]);
-  const effectiveSpeed = providerSupportsSpeed(provider) ? speed : 1;
+  const effectiveSpeed = providerSupportsSpeed(provider, voiceId) ? speed : 1;
   const textTooLong = normalizedText.length > MAX_TTS_CHARACTERS;
   const languageSupported = providerSupportsLanguage(provider, language);
   const settingsAvailable =
@@ -315,7 +315,8 @@ export function useTtsNarration({
           speed: requestSpeed,
           language: requestLanguage,
           includeWordBoundaries:
-            includeWordBoundaries && providerSupportsWordBoundaries(requestProvider),
+            includeWordBoundaries &&
+            providerSupportsWordBoundaries(requestProvider, requestVoiceId),
         }),
         signal: controller.signal,
       });

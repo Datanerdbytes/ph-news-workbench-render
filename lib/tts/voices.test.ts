@@ -14,6 +14,8 @@ describe("voice catalog", () => {
     expect(isTtsVoiceId("fil-PH-BlessicaNeural")).toBe(true);
     expect(isTtsVoiceId("en-US-AvaMultilingualNeural")).toBe(true);
     expect(isTtsVoiceId("en-US-ChristopherNeural")).toBe(true);
+    expect(isTtsVoiceId("en-US-Alloy:DragonHDLatestNeural")).toBe(true);
+    expect(isTtsVoiceId("en-US-Adam:DragonHDLatestNeural")).toBe(true);
     expect(isTtsVoiceId("en-US-JennyNeural")).toBe(false);
     expect(isTtsVoiceId(undefined)).toBe(false);
   });
@@ -37,6 +39,16 @@ describe("voice catalog", () => {
       label: "English (US)",
       name: "Christopher",
       gender: "Male",
+    });
+    expect(getTtsVoice("en-US-Alloy:DragonHDLatestNeural")).toMatchObject({
+      name: "Alloy Dragon HD Latest",
+      locale: "en-US",
+      supportsSpeed: false,
+    });
+    expect(getTtsVoice("en-US-Adam:DragonHDLatestNeural")).toMatchObject({
+      name: "Adam Dragon HD Latest",
+      locale: "en-US",
+      supportsSpeed: false,
     });
   });
 

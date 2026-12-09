@@ -9,6 +9,7 @@ import {
   normalizeAssemblyAiVoiceIds,
   providerSupportsLanguage,
   providerSupportsSpeed,
+  providerSupportsWordBoundaries,
   readAssemblyAiVoiceIds,
   TTS_PROVIDERS,
   ttsProviderLabel,
@@ -65,6 +66,15 @@ describe("TTS provider registry", () => {
     expect(providerSupportsLanguage("assemblyai", "tl")).toBe(false);
     expect(providerSupportsSpeed("azure")).toBe(true);
     expect(providerSupportsSpeed("assemblyai")).toBe(false);
+    expect(
+      providerSupportsSpeed("azure", "en-US-Alloy:DragonHDLatestNeural"),
+    ).toBe(false);
+    expect(
+      providerSupportsWordBoundaries(
+        "azure",
+        "en-US-Adam:DragonHDLatestNeural",
+      ),
+    ).toBe(false);
   });
 
   it("appends configured cloned voices without duplicating built-ins", () => {
