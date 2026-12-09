@@ -33,6 +33,8 @@ export type SpeechVoice = {
   readonly name: string;
   readonly gender: string;
   readonly cloned?: boolean;
+  readonly supportsSpeed?: boolean;
+  readonly supportsWordBoundaries?: boolean;
 };
 
 export const MAX_ASSEMBLYAI_CLONED_VOICES = 20;
@@ -263,10 +265,25 @@ export function providerSupportsLanguage(
   return provider === "azure" || provider === "elevenlabs" || language === "en";
 }
 
-export function providerSupportsSpeed(provider: TtsProviderId): boolean {
-  return provider === "azure";
+export function providerSupportsSpeed(
+  provider: TtsProviderId,
+  voiceId?: string,
+): boolean {
+  if (provider !== "azure") return false;
+  const voice = TTS_VOICES.find((entry) => entry.id === voiceId);
+  return !voice || !("supportsSpeed" in voice) || voice.supportsSpeed;
 }
 
-export function providerSupportsWordBoundaries(provider: TtsProviderId): boolean {
-  return provider === "azure" || provider === "elevenlabs";
+export function providerSupportsWordBoundaries(
+  provider: TtsProviderId,
+  voiceId?: string,
+): boolean {
+  if (provider === "elevenlabs") return true;
+  if (provider !== "azure") return false;
+  const voice = TTS_VOICES.find((entry) => entry.id === voiceId);
+  return (
+    !voice ||
+    !("supportsWordBoundaries" in voice) ||
+    voice.supportsWordBoundaries
+  );
 }

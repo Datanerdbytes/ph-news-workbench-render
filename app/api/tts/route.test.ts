@@ -122,6 +122,25 @@ describe("POST /api/tts", () => {
     expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
   });
 
+  it("uses fixed speed and disables word boundaries for Azure HD voices", async () => {
+    const speed = await post({
+      text: "Hello",
+      voiceId: "en-US-Alloy:DragonHDLatestNeural",
+      speed: 1.2,
+    });
+    expect(speed.status).toBe(400);
+    expect((await speed.json()).code).toBe("fixed_speed");
+
+    const boundaries = await post({
+      text: "Hello",
+      voiceId: "en-US-Adam:DragonHDLatestNeural",
+      includeWordBoundaries: true,
+    });
+    expect(boundaries.status).toBe(400);
+    expect((await boundaries.json()).code).toBe("word_boundaries_unsupported");
+    expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
+  });
+
   it("normalizes the draft and returns non-cacheable MP3 audio", async () => {
     const res = await post({
       text: "**Read** [this](https://example.com) now.",

@@ -25,6 +25,7 @@ import {
   MAX_TTS_SPEED,
   MIN_TTS_SPEED,
   TTS_VOICES,
+  ttsVoiceSupportsSpeed,
   type TtsVoiceId,
 } from "@/lib/tts/voices";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
@@ -238,21 +239,37 @@ export function TalkingAvatarPanel({
         ) : null}
 
         <label className="block space-y-1.5 text-xs font-medium">
-          <span className="flex items-center justify-between gap-2">
-            Speaking speed
-            <span className="font-normal text-muted-foreground">{speed.toFixed(2)}×</span>
-          </span>
-          <input
-            type="range"
-            min={MIN_TTS_SPEED}
-            max={MAX_TTS_SPEED}
-            step={0.05}
-            value={speed}
-            onChange={(event) => onSpeedChange(Number(event.target.value))}
-            disabled={controlsDisabled}
-            className="mt-4 h-2 w-full cursor-pointer accent-primary"
-          />
+          {!ttsVoiceSupportsSpeed(voiceId) ? (
+            <>
+              Speaking speed
+              <div className="flex h-11 items-center rounded-md border border-input bg-muted/30 px-3 text-sm font-normal">
+                Natural (1.00×)
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="flex items-center justify-between gap-2">
+                Speaking speed
+                <span className="font-normal text-muted-foreground">{speed.toFixed(2)}×</span>
+              </span>
+              <input
+                type="range"
+                min={MIN_TTS_SPEED}
+                max={MAX_TTS_SPEED}
+                step={0.05}
+                value={speed}
+                onChange={(event) => onSpeedChange(Number(event.target.value))}
+                disabled={controlsDisabled}
+                className="mt-4 h-2 w-full cursor-pointer accent-primary"
+              />
+            </>
+          )}
         </label>
+        {!ttsVoiceSupportsSpeed(voiceId) ? (
+          <p className="-mt-3 text-xs leading-5 text-muted-foreground">
+            This Azure HD voice uses a fixed natural speaking speed.
+          </p>
+        ) : null}
 
         {!hasText ? (
           <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">
