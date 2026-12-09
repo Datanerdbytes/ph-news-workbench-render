@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
-import type { NeonQueryFunction } from "@neondatabase/serverless";
+import { describe, expect, it } from "vitest";
 import {
   missingTables,
   missingColumns,
@@ -8,16 +7,17 @@ import {
   REQUIRED_COLUMNS,
 } from "./verify-production-schema.mjs";
 
-/**
- * Wrap vi.fn() as a NeonQueryFunction. The extra properties on the real
- * client (query, unsafe, transaction) are never called by verifySchema.
- */
-function makeSql(
-  ...results: Array<Array<{ table_name: string; column_name?: string }>>
-): NeonQueryFunction<false, false> {
-  const fn = vi.fn();
-  for (const rows of results) fn.mockResolvedValueOnce(rows);
-  return fn as unknown as NeonQueryFunction<false, false>;
+/** Build a queryFn stub that returns tableRows then columnRows. */
+function makeQueryFn(
+  tableRows: Array<{ table_name: string }>,
+  columnRows?: Array<{ table_name: string; column_name: string }>,
+) {
+  let call = 0;
+  return async (_query: string): Promise<Array<Record<string, string>>> => {
+    call += 1;
+    if (call === 1) return tableRows;
+    return columnRows ?? [];
+  };
 }
 
 describe("missingTables", () => {
@@ -57,29 +57,29 @@ describe("missingColumns", () => {
 
 describe("verifySchema", () => {
   it("resolves when schema is complete", async () => {
-    const sql = makeSql(
+    const queryFn = makeQueryFn(
       REQUIRED_TABLES.map((t) => ({ table_name: t })),
       REQUIRED_COLUMNS.map(([t, c]) => ({ table_name: t, column_name: c })),
     );
-    await expect(verifySchema(sql)).resolves.toBeUndefined();
+    await expect(verifySchema(queryFn)).resolves.toBeUndefined();
   });
 
   it("throws on missing table", async () => {
-    const sql = makeSql(
+    const queryFn = makeQueryFn(
       REQUIRED_TABLES.filter((t) => t !== "download_jobs").map((t) => ({
         table_name: t,
       })),
     );
-    await expect(verifySchema(sql)).rejects.toThrow("download_jobs");
+    await expect(verifySchema(queryFn)).rejects.toThrow("download_jobs");
   });
 
   it("throws on missing column", async () => {
-    const sql = makeSql(
+    const queryFn = makeQueryFn(
       REQUIRED_TABLES.map((t) => ({ table_name: t })),
       REQUIRED_COLUMNS.filter(
         ([t, c]) => !(t === "live_streams" && c === "pump_status"),
       ).map(([t, c]) => ({ table_name: t, column_name: c })),
     );
-    await expect(verifySchema(sql)).rejects.toThrow("live_streams.pump_status");
+    await expect(verifySchema(queryFn)).rejects.toThrow("live_streams.pump_status");
   });
 });
