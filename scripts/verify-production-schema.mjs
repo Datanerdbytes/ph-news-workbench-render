@@ -7,10 +7,13 @@
  * live so that a half-applied or reverted migration turns the whole pipeline
  * red instead of leaving a broken production service looking healthy.
  *
+ * Uses Neon's HTTP SQL endpoint directly (no npm dependency) so this step
+ * works in the deploy job without an `npm ci` — the deploy job checks out
+ * the repo but never installs dependencies, and adding a full install for
+ * two read-only queries would be wasteful.
+ *
  * Required env: DATABASE_URL — the production connection string.
  */
-
-import { neon } from "@neondatabase/serverless";
 
 /**
  * Required tables in the `public` schema, sourced from lib/schema.sql and
@@ -96,6 +99,41 @@ export const REQUIRED_COLUMNS = [
 ];
 
 /**
+ * Run a single SQL statement via Neon's HTTP API and return the rows as
+ * plain objects (array mode is off so rows come back as {col: value}).
+ * @param {string} databaseUrl
+ * @param {string} query
+ * @returns {Promise<Array<Record<string, string>>>}
+ */
+async function sqlQuery(databaseUrl, query) {
+  // Neon HTTP endpoint: replace the leading subdomain with "api." — matches
+  // the driver default: hostname.replace(/^[^.]+\./, "api.") + "/sql".
+  const url = new URL(databaseUrl);
+  const host = url.hostname.replace(/^[^.]+\./, "api.");
+  const endpoint = `https://${host}/sql`;
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Neon-Connection-String": databaseUrl,
+      "Neon-Raw-Text-Output": "true",
+    },
+    body: JSON.stringify({ query, params: [] }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`Neon HTTP query failed ${response.status}: ${text}`);
+  }
+
+  const data = /** @type {{ rows?: Array<Record<string, string>> }} */ (
+    await response.json()
+  );
+  return data.rows ?? [];
+}
+
+/**
  * @param {{ table_name: string }[]} rows
  * @returns {string[]}
  */
@@ -116,15 +154,14 @@ export function missingColumns(rows) {
 }
 
 /**
- * Run the check against an already-constructed sql tag.
- * @param {import('@neondatabase/serverless').NeonQueryFunction} sql
+ * Run the check against an injected query function (makes testing trivial).
+ * @param {(query: string) => Promise<Array<Record<string, string>>>} queryFn
  * @returns {Promise<void>}
  */
-export async function verifySchema(sql) {
-  const tables = await sql`
-    SELECT table_name FROM information_schema.tables
-    WHERE table_schema = 'public'
-  `;
+export async function verifySchema(queryFn) {
+  const tables = await queryFn(
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`,
+  );
   const missing_t = missingTables(tables);
   if (missing_t.length) {
     throw new Error(
@@ -134,10 +171,9 @@ export async function verifySchema(sql) {
     );
   }
 
-  const columns = await sql`
-    SELECT table_name, column_name FROM information_schema.columns
-    WHERE table_schema = 'public'
-  `;
+  const columns = await queryFn(
+    `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`,
+  );
   const missing_c = missingColumns(columns);
   if (missing_c.length) {
     throw new Error(
@@ -157,8 +193,8 @@ async function main() {
   if (!url) {
     throw new Error("DATABASE_URL is required for the post-deploy schema check.");
   }
-  const sql = neon(url);
-  await verifySchema(sql);
+  const queryFn = (/** @type {string} */ q) => sqlQuery(url, q);
+  await verifySchema(queryFn);
 }
 
 if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
