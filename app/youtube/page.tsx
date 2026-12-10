@@ -3,6 +3,9 @@ import { AppFrame } from '@/components/app-frame';
 import { PlatformMark } from '@/components/platform-mark';
 import { youtubePublishingEnabled } from '@/lib/feature-flags';
 
+// Read the rollout flag per request instead of baking it into a static page.
+export const dynamic = 'force-dynamic';
+
 /**
  * Phase-0 surface: the sidebar and notification deep links already point at
  * /youtube, so keep the route out of 404 territory while the composer is built.
