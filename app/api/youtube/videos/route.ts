@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { isManagedStagedUrl } from "@/lib/storage";
 import { requirePlatformConnection } from "@/lib/publishing/connection";
-import { publishYouTubeVideo } from "@/lib/publishing/youtube";
+import { publishYouTubeVideo, YouTubeMediaError } from "@/lib/publishing/youtube";
+import { parseYouTubeVideoFormat } from "@/lib/youtube-shorts";
 import { ensureFreshYouTubeToken, YouTubeAuthError } from "@/lib/youtube";
 import { youtubeErrorResponse } from "@/lib/publishing/errors";
 import { recordNativeSchedule } from "@/lib/schedule-mirror";
@@ -27,7 +28,16 @@ export async function POST(request: Request) {
     madeForKids?: unknown;
     videoUrl?: unknown;
     scheduledFor?: unknown;
+    format?: unknown;
   } | null;
+
+  const format = parseYouTubeVideoFormat(body?.format);
+  if (!format) {
+    return NextResponse.json(
+      { error: "Choose Long-form or Short as the video format.", code: "validation" },
+      { status: 400 },
+    );
+  }
 
   const title = typeof body?.title === "string" ? body.title.trim() : "";
   const description =
@@ -163,6 +173,7 @@ export async function POST(request: Request) {
         ...(publishAt ? { publishAt } : {}),
       },
       videoUrl,
+      format,
     });
 
     await recordNativeSchedule({
@@ -194,10 +205,18 @@ export async function POST(request: Request) {
           name: connection.username,
         },
         scheduledFor: publishAt ?? null,
+        format,
+        shortsUrl: published.shortsUrl ?? null,
       },
       { status: 201 },
     );
   } catch (error) {
+    if (error instanceof YouTubeMediaError) {
+      return NextResponse.json(
+        { error: error.message, code: "media" },
+        { status: 400 },
+      );
+    }
     return youtubeErrorResponse(
       error,
       "publish_failed",

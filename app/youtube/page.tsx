@@ -22,6 +22,15 @@ import { useYouTubeConnection } from "@/components/youtube-connection";
 import { stageUpload } from "@/lib/stage-client";
 import { deleteStagedBlob } from "@/lib/blob-cleanup";
 import { resolveScheduledFor } from "@/lib/publishing/schedule";
+import {
+  browserVideoError,
+  readBrowserVideoMetadata,
+} from "@/lib/youtube-browser-metadata";
+import type {
+  YouTubeVideoFormat,
+  YouTubeVideoMetadata,
+} from "@/lib/youtube-shorts";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { ConfirmIconButton } from "@/components/ui/confirm-button";
 
