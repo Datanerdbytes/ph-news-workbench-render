@@ -9,10 +9,23 @@ import {
   uploadYouTubeFile,
   YouTubeMetadata,
 } from '@/lib/youtube';
+import {
+  youtubeShortEligibilityError,
+  type YouTubeVideoFormat,
+} from '@/lib/youtube-shorts';
+import { probeVideoMetadata } from '@/lib/video-probe';
+
+export class YouTubeMediaError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'YouTubeMediaError';
+  }
+}
 
 export type YouTubePublishResult = {
   id: string;
   permalink: string;
+  shortsUrl?: string;
 };
 
 /** Blob staging caps uploads at 1 GB — held until YouTube streaming lands. */
@@ -35,10 +48,12 @@ export async function publishYouTubeVideo({
   accessToken,
   metadata,
   videoUrl,
+  format = 'longform',
 }: {
   accessToken: string;
   metadata: YouTubeMetadata;
   videoUrl: string;
+  format?: YouTubeVideoFormat;
 }): Promise<YouTubePublishResult> {
   await assertStagedBlob(videoUrl);
   const staged = await stagedFileToTempFile(videoUrl);
@@ -51,6 +66,18 @@ export async function publishYouTubeVideo({
         'The video is larger than the 1 GB staging cap. Trim the file and retry.'
       );
     }
+    if (format === 'short') {
+      try {
+        const media = await probeVideoMetadata(staged.path);
+        const eligibilityError = youtubeShortEligibilityError(media);
+        if (eligibilityError) throw new YouTubeMediaError(eligibilityError);
+      } catch (error) {
+        if (error instanceof YouTubeMediaError) throw error;
+        throw new YouTubeMediaError(
+          'We could not verify this video as a Short. Choose a valid MP4 or MOV, or switch to Long-form.'
+        );
+      }
+    }
     const contentType = contentTypeForUrl(videoUrl);
     const location = await createYouTubeUploadSession({
       accessToken,
@@ -62,6 +89,11 @@ export async function publishYouTubeVideo({
     return {
       id,
       permalink: `https://www.youtube.com/watch?v=${id}`,
+      // A convenient viewing URL only. YouTube decides classification after
+      // processing; this is not a claim of Shorts-shelf distribution.
+      ...(format === 'short'
+        ? { shortsUrl: `https://www.youtube.com/shorts/${id}` }
+        : {}),
     };
   } finally {
     await rm(staged.workDir, { recursive: true, force: true });
