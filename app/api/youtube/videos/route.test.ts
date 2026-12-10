@@ -88,6 +88,7 @@ describe("POST /api/youtube/videos", () => {
         madeForKids: false,
       },
       videoUrl: "https://bucket.example/youtube/news.mp4",
+      format: "longform",
     });
     expect(mirrorMock).toHaveBeenCalledWith(
       expect.objectContaining({
