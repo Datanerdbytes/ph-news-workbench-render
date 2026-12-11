@@ -392,6 +392,7 @@ describe("completion and failure accounting", () => {
       expect(text).toContain("attempts = ?");
       expect(text).toContain("finished.status IN ('failed', 'cancelled')");
       expect(text).toContain("finished.provider_synthesis_id IS NULL");
+      expect(text).toContain("jobs = GREATEST(0, usage.jobs - 1)");
       expect(sqlMock.mock.calls[0].slice(1)).toEqual([
         retryable,
         3,
@@ -432,6 +433,7 @@ describe("cancellation and stale recovery", () => {
     expect(text).toContain("WHEN status = 'queued' THEN 'cancelled'");
     expect(text).toContain("cancelled.status = 'cancelled'");
     expect(text).toContain("cancelled.provider_synthesis_id IS NULL");
+    expect(text).toContain("jobs = GREATEST(0, usage.jobs - 1)");
     expect(sqlMock.mock.calls[0].slice(1)).toEqual([
       "job-1",
       "ws-1",
@@ -452,10 +454,12 @@ describe("cancellation and stale recovery", () => {
     expect(text).toContain("ELSE 'queued'");
     expect(text).toContain("releasable AS");
     expect(text).toContain("SUM(estimated_seconds)::int AS seconds");
+    expect(text).toContain("COUNT(*)::int AS jobs");
     expect(text).toContain("status IN ('failed', 'cancelled')");
     expect(text).toContain("provider_synthesis_id IS NULL");
     expect(text).toContain("GROUP BY workspace_id, day");
     expect(text).toContain("usage.seconds_reserved - releasable.seconds");
+    expect(text).toContain("usage.jobs - releasable.jobs");
     expect(sqlMock.mock.calls[0].slice(1)).toEqual([3, 3, 3, 20]);
   });
 });
@@ -478,6 +482,8 @@ describe("removal and publishing", () => {
     expect(text).toContain("publish_state = 'ready'");
     expect(text).toContain("NOT EXISTS");
     expect(text).toContain("scheduled_posts WHERE avatar_job_id = avatar_jobs.id");
+    expect(text).toContain("jobs = GREATEST(0, usage.jobs - 1)");
+    expect(text).toContain("removed.status = 'completed'");
     expect(sqlMock.mock.calls[0].slice(1)).toEqual(["job-1", "ws-1"]);
 
     sqlMock.mockResolvedValue([]);

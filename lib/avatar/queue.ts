@@ -224,9 +224,10 @@ export async function failAvatarJob(
         AND attempts = ${job.attempts}
         AND status = ANY(${ACTIVE_AVATAR_STATUSES}::text[])
       RETURNING *, (created_at AT TIME ZONE 'utc')::date AS day
-    ), released AS (
+    ), refunded AS (
       UPDATE avatar_usage_daily usage
-      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - finished.estimated_seconds)
+      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - finished.estimated_seconds),
+          jobs = GREATEST(0, usage.jobs - 1)
       FROM finished
       WHERE usage.workspace_id = finished.workspace_id AND usage.day = finished.day
         AND finished.status IN ('failed', 'cancelled')
@@ -253,9 +254,10 @@ export async function requestAvatarCancellation(
         AND status = ANY(${ACTIVE_AVATAR_STATUSES}::text[])
         AND publish_state = 'ready'
       RETURNING *, (created_at AT TIME ZONE 'utc')::date AS day
-    ), released AS (
+    ), refunded AS (
       UPDATE avatar_usage_daily usage
-      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - cancelled.estimated_seconds)
+      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - cancelled.estimated_seconds),
+          jobs = GREATEST(0, usage.jobs - 1)
       FROM cancelled
       WHERE usage.workspace_id = cancelled.workspace_id AND usage.day = cancelled.day
         AND cancelled.status = 'cancelled' AND cancelled.provider_synthesis_id IS NULL
@@ -270,14 +272,28 @@ export async function removeAvatarJob(
   workspaceId: string,
 ): Promise<{ blobUrl: string | null; providerSynthesisId: string | null } | null> {
   const rows = (await sql`
-    DELETE FROM avatar_jobs
-    WHERE id = ${id} AND workspace_id = ${workspaceId}
-      AND status IN ('completed', 'failed', 'cancelled')
-      AND publish_state = 'ready'
-      AND NOT EXISTS (
-        SELECT 1 FROM scheduled_posts WHERE avatar_job_id = avatar_jobs.id
-      )
-    RETURNING blob_url, provider_synthesis_id`) as unknown as Array<{
+    WITH removed AS (
+      DELETE FROM avatar_jobs
+      WHERE id = ${id} AND workspace_id = ${workspaceId}
+        AND status IN ('completed', 'failed', 'cancelled')
+        AND publish_state = 'ready'
+        AND NOT EXISTS (
+          SELECT 1 FROM scheduled_posts WHERE avatar_job_id = avatar_jobs.id
+        )
+      RETURNING blob_url, provider_synthesis_id, workspace_id, status,
+                (created_at AT TIME ZONE 'utc')::date AS day
+    ), refunded AS (
+      -- Deleting a finished generation gives its daily job slot back. Seconds
+      -- actually synthesized stay counted, so the real cost guard is
+      -- unchanged. Unsubmitted failures already refunded when they failed.
+      UPDATE avatar_usage_daily usage
+      SET jobs = GREATEST(0, usage.jobs - 1)
+      FROM removed
+      WHERE usage.workspace_id = removed.workspace_id
+        AND usage.day = removed.day
+        AND removed.status = 'completed'
+    )
+    SELECT blob_url, provider_synthesis_id FROM removed`) as unknown as Array<{
     blob_url: string | null;
     provider_synthesis_id: string | null;
   }>;
@@ -311,14 +327,16 @@ export async function recoverStaleAvatarJobs(): Promise<
         AND updated_at < now() - ${STALE_MINUTES} * interval '1 minute'
       RETURNING *, (created_at AT TIME ZONE 'utc')::date AS day
     ), releasable AS (
-      SELECT workspace_id, day, SUM(estimated_seconds)::int AS seconds
+      SELECT workspace_id, day, SUM(estimated_seconds)::int AS seconds,
+             COUNT(*)::int AS jobs
       FROM recovered
       WHERE status IN ('failed', 'cancelled')
         AND provider_synthesis_id IS NULL
       GROUP BY workspace_id, day
     ), released AS (
       UPDATE avatar_usage_daily usage
-      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - releasable.seconds)
+      SET seconds_reserved = GREATEST(0, usage.seconds_reserved - releasable.seconds),
+          jobs = GREATEST(0, usage.jobs - releasable.jobs)
       FROM releasable
       WHERE usage.workspace_id = releasable.workspace_id AND usage.day = releasable.day
     )

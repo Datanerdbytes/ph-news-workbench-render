@@ -29,6 +29,10 @@ import {
   type TtsVoiceId,
 } from "@/lib/tts/voices";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
+import {
+  formatAllowanceReset,
+  useAvatarUsage,
+} from "@/lib/avatar/use-avatar-usage";
 import { cn } from "@/lib/utils";
 
 type TalkingAvatarPanelProps = {
@@ -52,6 +56,12 @@ type TalkingAvatarPanelProps = {
   onCancel: () => void;
   onRemove: () => void;
 };
+
+function formatAllowanceTime(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(safe / 60);
+  return `${minutes}:${String(safe % 60).padStart(2, "0")}`;
+}
 
 export function TalkingAvatarPanel({
   avatarId,
@@ -79,10 +89,13 @@ export function TalkingAvatarPanel({
       ? avatarMediaUrl(job.id)
       : null,
   );
+  const { usage } = useAvatarUsage(job ? `${job.id}:${job.status}` : "idle");
   const active = Boolean(job && ACTIVE_AVATAR_STATUSES.includes(job.status));
   const terminal = Boolean(job && !active);
   const reusable = !job || job.publishState === "ready";
   const controlsDisabled = disabled || busy || active;
+  const allowanceExhausted = Boolean(usage && usage.jobsRemaining <= 0);
+  const blockedByAllowance = allowanceExhausted && !active;
   const selectedAvatar = AVATARS.find((avatar) => avatar.id === avatarId);
   const fullBodyAvatars = AVATARS.filter((avatar) => avatar.kind === "video");
   const photoAvatars = AVATARS.filter((avatar) => avatar.kind === "photo");
@@ -149,6 +162,35 @@ export function TalkingAvatarPanel({
             accidental usage but are not an Azure spending cap.
           </p>
         </details>
+
+        {usage ? (
+          <div
+            data-testid="avatar-allowance"
+            className={cn(
+              "flex items-start gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs leading-5",
+              blockedByAllowance ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {blockedByAllowance ? (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : null}
+            <p>
+              <strong className="font-semibold tabular-nums text-foreground">
+                {usage.jobsRemaining} of {usage.dailyJobs}
+              </strong>{" "}
+              avatar generations left today
+              <span className="tabular-nums">
+                {" · "}
+                {formatAllowanceTime(usage.secondsRemaining)} of video left · resets{" "}
+                {formatAllowanceReset(usage.resetsAt)}
+              </span>
+              {usage.activeJobs > 0
+                ? ` · ${usage.activeJobs} of ${usage.maxActive} running`
+                : ""}
+              {blockedByAllowance ? " · daily limit reached" : ""}
+            </p>
+          </div>
+        ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1.5 text-xs font-medium">
@@ -313,7 +355,7 @@ export function TalkingAvatarPanel({
             type="button"
             size="sm"
             onClick={onGenerate}
-            disabled={disabled || busy || !hasText || !reusable}
+            disabled={disabled || busy || !hasText || !reusable || blockedByAllowance}
             className="min-h-11"
           >
             {busy ? (
