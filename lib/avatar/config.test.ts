@@ -29,9 +29,9 @@ describe("avatarLimits", () => {
 
   it("falls back to the built-in caps", () => {
     expect(avatarLimits()).toEqual({
-      dailyJobs: 5,
-      dailySeconds: 1_800,
-      maxActive: 2,
+      dailyJobs: 20,
+      dailySeconds: 3_600,
+      maxActive: 3,
       apiRequestsPerMinute: 2,
       maxCharacters: MAX_TTS_CHARACTERS,
       maxJobSeconds: MAX_AVATAR_JOB_SECONDS,
@@ -60,7 +60,7 @@ describe("avatarLimits", () => {
     "ignores an unusable cap: %s",
     (value) => {
       vi.stubEnv("AVATAR_DAILY_JOB_CAP", value);
-      expect(avatarLimits().dailyJobs).toBe(5);
+      expect(avatarLimits().dailyJobs).toBe(20);
     },
   );
 

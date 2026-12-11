@@ -2,19 +2,26 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicAvatarJob } from "@/lib/avatar/jobs";
+import type { AvatarUsageSnapshot } from "@/lib/avatar/usage";
 import { TalkingAvatarPanel } from "./talking-avatar-panel";
 
-const { previewState, previewMock } = vi.hoisted(() => ({
+const { previewState, previewMock, usageMock } = vi.hoisted(() => ({
   previewState: {
     url: "blob:validated-avatar" as string | null,
     error: null as string | null,
     loading: false,
   },
   previewMock: vi.fn(),
+  usageMock: vi.fn(),
 }));
 
 vi.mock("@/lib/videos/use-avatar-preview", () => ({
   useAvatarPreview: previewMock,
+}));
+
+vi.mock("@/lib/avatar/use-avatar-usage", () => ({
+  useAvatarUsage: usageMock,
+  formatAllowanceReset: (iso: string) => (iso ? "8:00 AM" : ""),
 }));
 
 function props(overrides: Record<string, unknown> = {}) {
@@ -61,11 +68,30 @@ const readyJob: PublicAvatarJob = {
   updatedAt: "2026-11-26T10:01:00.000Z",
 };
 
+function usageSnapshot(
+  overrides: Partial<AvatarUsageSnapshot> = {},
+): AvatarUsageSnapshot {
+  return {
+    day: "2026-12-11",
+    dailyJobs: 20,
+    jobsUsed: 8,
+    jobsRemaining: 12,
+    dailySeconds: 3_600,
+    secondsUsed: 2_100,
+    secondsRemaining: 1_500,
+    maxActive: 3,
+    activeJobs: 0,
+    resetsAt: "2026-12-12T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   previewMock.mockReset().mockReturnValue(previewState);
   previewState.url = "blob:validated-avatar";
   previewState.error = null;
   previewState.loading = false;
+  usageMock.mockReset().mockReturnValue({ usage: null, refresh: vi.fn() });
 });
 
 afterEach(cleanup);
@@ -272,5 +298,38 @@ describe("TalkingAvatarPanel", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "Daily avatar limit reached.",
     );
+  });
+
+  it("shows how much of today's avatar allowance is left", () => {
+    usageMock.mockReturnValue({ usage: usageSnapshot(), refresh: vi.fn() });
+    render(<TalkingAvatarPanel {...props()} />);
+
+    const allowance = screen.getByTestId("avatar-allowance").textContent ?? "";
+    expect(allowance).toContain("12 of 20");
+    expect(allowance).toContain("25:00 of video left");
+    expect(allowance).toContain("resets 8:00 AM");
+    expect(
+      (screen.getByRole("button", { name: "Generate avatar" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("blocks generation when the daily allowance is spent", () => {
+    usageMock.mockReturnValue({
+      usage: usageSnapshot({ jobsRemaining: 0, jobsUsed: 20, activeJobs: 0 }),
+      refresh: vi.fn(),
+    });
+    render(<TalkingAvatarPanel {...props()} />);
+
+    expect(screen.getByTestId("avatar-allowance").textContent).toContain(
+      "0 of 20",
+    );
+    expect(screen.getByTestId("avatar-allowance").textContent).toContain(
+      "daily limit reached",
+    );
+    expect(
+      (screen.getByRole("button", { name: "Generate avatar" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });

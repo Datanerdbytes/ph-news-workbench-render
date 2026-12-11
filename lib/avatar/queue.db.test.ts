@@ -13,7 +13,10 @@ describe.skipIf(!process.env.DATABASE_URL)("avatar quota accounting", () => {
   let enqueueAvatarJob: typeof import("./queue").enqueueAvatarJob;
   let claimNextAvatarJob: typeof import("./queue").claimNextAvatarJob;
   let completeAvatarJob: typeof import("./queue").completeAvatarJob;
+  let failAvatarJob: typeof import("./queue").failAvatarJob;
   let recoverStaleAvatarJobs: typeof import("./queue").recoverStaleAvatarJobs;
+  let recordAvatarSubmission: typeof import("./queue").recordAvatarSubmission;
+  let removeAvatarJob: typeof import("./queue").removeAvatarJob;
   let estimateAvatarSeconds: typeof import("./config").estimateAvatarSeconds;
   let utcDay: typeof import("./config").utcDay;
   let userId: string;
@@ -25,7 +28,10 @@ describe.skipIf(!process.env.DATABASE_URL)("avatar quota accounting", () => {
       enqueueAvatarJob,
       claimNextAvatarJob,
       completeAvatarJob,
+      failAvatarJob,
       recoverStaleAvatarJobs,
+      recordAvatarSubmission,
+      removeAvatarJob,
     } = await import("./queue"));
     ({ estimateAvatarSeconds, utcDay } = await import("./config"));
   });
@@ -249,7 +255,9 @@ describe.skipIf(!process.env.DATABASE_URL)("avatar quota accounting", () => {
 
     expect(recovered).toHaveLength(3);
     expect(await usage()).toMatchObject({
-      jobs: 3,
+      // Two of the three jobs never reached the provider, so their daily job
+      // slots come back too; the submitted one stays counted.
+      jobs: 1,
       seconds_reserved: 4,
       seconds_actual: 2,
     });
@@ -257,5 +265,59 @@ describe.skipIf(!process.env.DATABASE_URL)("avatar quota accounting", () => {
       SELECT status, provider_synthesis_id FROM avatar_jobs
       WHERE workspace_id = ${workspaceId} ORDER BY id`;
     expect(rows.every((row) => row.status === "failed")).toBe(true);
+  });
+
+  it("refunds the daily job slot when an unsubmitted job fails", async () => {
+    const job = await enqueue();
+    const claimed = await claimNextAvatarJob("db-avatar-worker");
+    expect(claimed?.id).toBe(job.id);
+    expect(await usage()).toMatchObject({ jobs: 1 });
+
+    await expect(
+      failAvatarJob(claimed!, { message: "Provider rejected it", retryable: false }),
+    ).resolves.toBe("failed");
+
+    expect(await usage()).toMatchObject({ jobs: 0, seconds_reserved: 0 });
+  });
+
+  it("keeps the job slot for a failure after the provider submission", async () => {
+    const job = await enqueue();
+    const claimed = await claimNextAvatarJob("db-avatar-worker");
+    expect(claimed?.id).toBe(job.id);
+    await expect(recordAvatarSubmission(claimed!)).resolves.toBe(true);
+
+    await expect(
+      failAvatarJob(claimed!, { message: "Provider failed mid-render", retryable: false }),
+    ).resolves.toBe("failed");
+
+    // The provider accepted the job, so the generation was really spent.
+    expect(await usage()).toMatchObject({ jobs: 1, seconds_reserved: 3 });
+  });
+
+  it("refunds the job slot when a completed generation is deleted", async () => {
+    const job = await enqueue();
+    const claimed = await claimNextAvatarJob("db-avatar-worker");
+    await completeAvatarJob(claimed!, {
+      blobUrl: `https://media.example.test/${randomUUID()}/avatar.mp4`,
+      fileSize: 1024,
+      durationSeconds: 4.2,
+    });
+    expect(await usage()).toMatchObject({ jobs: 1, seconds_reserved: 0, seconds_actual: 5 });
+
+    await expect(removeAvatarJob(job.id, workspaceId)).resolves.not.toBeNull();
+
+    // Seconds already synthesized stay counted; only the job slot returns.
+    expect(await usage()).toMatchObject({ jobs: 0, seconds_actual: 5 });
+  });
+
+  it("does not refund the same failed job twice when it is deleted", async () => {
+    const job = await enqueue();
+    const claimed = await claimNextAvatarJob("db-avatar-worker");
+    await failAvatarJob(claimed!, { message: "Provider rejected it", retryable: false });
+    expect(await usage()).toMatchObject({ jobs: 0 });
+
+    await expect(removeAvatarJob(job.id, workspaceId)).resolves.not.toBeNull();
+
+    expect(await usage()).toMatchObject({ jobs: 0 });
   });
 });
