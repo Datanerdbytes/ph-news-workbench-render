@@ -209,7 +209,7 @@ export async function submitAvatarSynthesis(input: {
     throw new AvatarError(
       400,
       "transparency_unavailable",
-      "Transparent backgrounds are available for Meg and Max only.",
+      "Transparent backgrounds are not available for this avatar.",
       false,
     );
   }

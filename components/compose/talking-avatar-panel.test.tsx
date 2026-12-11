@@ -152,23 +152,20 @@ describe("TalkingAvatarPanel", () => {
     expect(panelProps.onSpeedChange).toHaveBeenCalledWith(1.2);
   });
 
-  it("offers native transparency for Meg and Max only", () => {
+  it("offers native transparency for full-body and photo avatars", () => {
     const panelProps = props();
     const { rerender } = render(<TalkingAvatarPanel {...panelProps} />);
 
     fireEvent.click(screen.getByLabelText("Transparent background"));
     expect(panelProps.onTransparentChange).toHaveBeenCalledWith(true);
 
-    rerender(<TalkingAvatarPanel {...props({ avatarId: "max-casual" })} />);
-    expect(screen.getByLabelText("Transparent background")).toBeTruthy();
+    for (const avatarId of ["rowan", "harry-business", "anika"] as const) {
+      rerender(<TalkingAvatarPanel {...props({ avatarId })} />);
+      fireEvent.click(screen.getByLabelText("Transparent background"));
+      expect(panelProps.onTransparentChange).toHaveBeenCalledWith(true);
+    }
 
-    rerender(<TalkingAvatarPanel {...props({ avatarId: "rowan" })} />);
-    expect(screen.queryByLabelText("Transparent background")).toBeNull();
-
-    rerender(<TalkingAvatarPanel {...props({ avatarId: "harry-business" })} />);
-    expect(screen.queryByLabelText("Transparent background")).toBeNull();
-
-    rerender(<TalkingAvatarPanel {...props({ avatarId: "anika" })} />);
+    rerender(<TalkingAvatarPanel {...props({ avatarId: "leonie" })} />);
     expect(screen.queryByLabelText("Transparent background")).toBeNull();
   });
 
