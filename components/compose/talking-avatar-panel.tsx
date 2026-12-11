@@ -232,7 +232,7 @@ export function TalkingAvatarPanel({
             </label>
             <p className="text-xs leading-5 text-muted-foreground">
               {transparencySupported
-                ? "Meg and Max can be generated with a native alpha channel for seamless overlays. Publishing without an attachment flattens the video onto black."
+                ? "Full-body and photo avatars can be generated with a native alpha channel for seamless overlays. Publishing without an attachment flattens the video onto black."
                 : "This browser cannot preserve WebM alpha in video previews. Use a current Chrome, Edge, or Firefox to generate a transparent avatar."}
             </p>
           </div>

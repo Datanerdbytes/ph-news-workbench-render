@@ -98,7 +98,7 @@ export async function POST(request: Request) {
     return failure(
       400,
       "transparency_unavailable",
-      "Transparent backgrounds are available for Meg and Max only.",
+      "Transparent backgrounds are not available for this avatar.",
       correlationId,
     );
   }

@@ -541,10 +541,9 @@ export type AvatarKind = Avatar["kind"];
 export const DEFAULT_AVATAR_ID: AvatarId = "meg-formal";
 
 export function supportsAvatarTransparency(avatar: Avatar | undefined): boolean {
-  return (
-    avatar?.kind === "video" &&
-    (avatar.character === "meg" || avatar.character === "max")
-  );
+  // Azure batch synthesis supports WebM VP9 alpha for both full-body and
+  // vasa-1 photo avatars. Vasa-2 previews require real-time synthesis.
+  return avatar?.kind === "video" || avatar?.baseModel === "vasa-1";
 }
 
 export function isAvatarId(value: unknown): value is AvatarId {

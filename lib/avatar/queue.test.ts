@@ -179,30 +179,34 @@ describe("enqueueAvatarJob", () => {
     ]);
   });
 
-  it("persists native alpha metadata for a transparent standard avatar", async () => {
-    sqlMock.mockImplementation((strings: TemplateStringsArray, ...values: unknown[]) => ({
-      strings,
-      values,
-    }));
+  it.each(["meg-formal", "rowan", "anika"] as const)(
+    "persists native alpha metadata for a transparent %s avatar",
+    async (avatarId) => {
+      sqlMock.mockImplementation((strings: TemplateStringsArray, ...values: unknown[]) => ({
+        strings,
+        values,
+      }));
 
-    await enqueueAvatarJob({
-      workspaceId: "ws-1",
-      userId: "user-1",
-      avatarId: "meg-formal",
-      voiceId: "en-PH-RosaNeural",
-      speed: 1,
-      text: "Hello",
-      transparent: true,
-    });
+      await enqueueAvatarJob({
+        workspaceId: "ws-1",
+        userId: "user-1",
+        avatarId,
+        voiceId: "en-PH-RosaNeural",
+        speed: 1,
+        text: "Hello",
+        transparent: true,
+      });
 
-    const queries = transactionMock.mock.calls[0][0] as Array<{
-      strings: TemplateStringsArray;
-      values: unknown[];
-    }>;
-    expect(queries[1].values.slice(-2)).toEqual(["webm", true]);
-  });
+      const queries = transactionMock.mock.calls[0][0] as Array<{
+        strings: TemplateStringsArray;
+        values: unknown[];
+      }>;
+      expect(queries[1].values).toContain(avatarId);
+      expect(queries[1].values.slice(-2)).toEqual(["webm", true]);
+    },
+  );
 
-  it("persists style-less full-body avatars without unsupported alpha", async () => {
+  it("persists opaque output when transparency is not requested", async () => {
     sqlMock.mockImplementation((strings: TemplateStringsArray, ...values: unknown[]) => ({
       strings,
       values,
@@ -215,7 +219,6 @@ describe("enqueueAvatarJob", () => {
       voiceId: "en-PH-RosaNeural",
       speed: 1,
       text: "Hello",
-      transparent: true,
     });
 
     const queries = transactionMock.mock.calls[0][0] as Array<{

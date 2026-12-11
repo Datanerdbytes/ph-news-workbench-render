@@ -148,17 +148,17 @@ describe("avatar catalog", () => {
     ).toBe(AVATARS.length);
   });
 
-  it("supports transparent backgrounds only for Meg and Max", () => {
+  it("supports transparent backgrounds for batch-supported full-body and photo avatars", () => {
     expect(
       AVATARS.filter(supportsAvatarTransparency).map((avatar) => avatar.id),
     ).toEqual([
-      "meg-formal",
-      "max-business",
-      "max-casual",
-      "max-formal",
-      "meg-casual",
-      "meg-business",
+      ...FULL_BODY_AVATAR_IDS,
+      ...PHOTO_AVATAR_IDS.filter((id) => {
+        const avatar = getAvatar(id);
+        return avatar.kind === "photo" && avatar.baseModel === "vasa-1";
+      }),
     ]);
+    expect(supportsAvatarTransparency(getAvatar("leonie"))).toBe(false);
     expect(supportsAvatarTransparency(undefined)).toBe(false);
   });
   it("marks only vasa-2 photo avatars as real-time previews", () => {

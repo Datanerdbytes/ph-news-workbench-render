@@ -171,10 +171,25 @@ describe("POST /api/avatar/syntheses", () => {
     expect(body).toMatchObject({ outputFormat: "webm", hasAlpha: true });
   });
 
+  it.each(["anika", "rowan", "harry-business"] as const)(
+    "accepts transparency for %s and forwards it to the queue",
+    async (avatarId) => {
+      enqueueAvatarJobMock.mockResolvedValue(
+        row({ output_format: "webm", has_alpha: true }),
+      );
+
+      const response = await post({ ...VALID_BODY, avatarId, transparent: true });
+      const body = await response.json();
+
+      expect(response.status).toBe(202);
+      expect(enqueueAvatarJobMock).toHaveBeenCalledWith(
+        expect.objectContaining({ avatarId, transparent: true }),
+      );
+      expect(body).toMatchObject({ outputFormat: "webm", hasAlpha: true });
+    },
+  );
+
   it.each([
-    [{ ...VALID_BODY, avatarId: "anika", transparent: true }, "transparency_unavailable"],
-    [{ ...VALID_BODY, avatarId: "rowan", transparent: true }, "transparency_unavailable"],
-    [{ ...VALID_BODY, avatarId: "harry-business", transparent: true }, "transparency_unavailable"],
     [{ ...VALID_BODY, transparent: "yes" }, "invalid_transparency"],
   ])("rejects unsupported transparency requests", async (body, code) => {
     const response = await post(body);

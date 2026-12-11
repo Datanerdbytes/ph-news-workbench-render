@@ -236,30 +236,25 @@ describe("submitAvatarSynthesis", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("requests native WebM VP9 alpha for a transparent standard avatar", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(providerResponse("NotStarted"));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await submitAvatarSynthesis({ ...INPUT, transparent: true });
-
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.avatarConfig).toMatchObject({
-      videoFormat: "webm",
-      videoCodec: "vp9",
-      backgroundColor: "#00000000",
-    });
-  });
-
-  it.each(["anika", "rowan", "harry-business"] as const)(
-    "rejects transparency for %s before contacting Azure",
-    async (avatarId) => {
-      const fetchMock = vi.fn();
+  it.each([
+    ["meg-formal", { talkingAvatarCharacter: "meg", talkingAvatarStyle: "formal" }],
+    ["rowan", { talkingAvatarCharacter: "rowan", customized: false }],
+    ["anika", { talkingAvatarCharacter: "anika", photoAvatarBaseModel: "vasa-1" }],
+  ] as const)(
+    "requests native WebM VP9 alpha for transparent %s",
+    async (avatarId, avatarConfig) => {
+      const fetchMock = vi.fn().mockResolvedValue(providerResponse("NotStarted"));
       vi.stubGlobal("fetch", fetchMock);
 
-      await expect(
-        submitAvatarSynthesis({ ...INPUT, avatarId, transparent: true }),
-      ).rejects.toMatchObject({ code: "transparency_unavailable" });
-      expect(fetchMock).not.toHaveBeenCalled();
+      await submitAvatarSynthesis({ ...INPUT, avatarId, transparent: true });
+
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body.avatarConfig).toMatchObject({
+        ...avatarConfig,
+        videoFormat: "webm",
+        videoCodec: "vp9",
+        backgroundColor: "#00000000",
+      });
     },
   );
 
