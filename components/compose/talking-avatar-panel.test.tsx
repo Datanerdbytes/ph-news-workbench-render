@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicAvatarJob } from "@/lib/avatar/jobs";
 import type { AvatarUsageSnapshot } from "@/lib/avatar/usage";
@@ -373,17 +373,80 @@ describe("TalkingAvatarPanel", () => {
     expect(file.type).toBe("video/webm");
   });
 
-  it("surfaces an avatar download failure", async () => {
+  it("surfaces an avatar download failure until the job changes", async () => {
     fetchBlobMock.mockRejectedValue(new Error("storage offline"));
-    render(<TalkingAvatarPanel {...props({ job: readyJob })} />);
+    const { rerender } = render(
+      <TalkingAvatarPanel {...props({ job: readyJob })} />,
+    );
 
     fireEvent.click(
       screen.getByRole("button", { name: "Download avatar (.mp4)" }),
     );
-
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("storage offline"),
     );
+    expect(screen.getByRole("button", { name: "Download avatar (.mp4)" })).toBeEnabled();
+    expect(downloadMock).not.toHaveBeenCalled();
+
+    rerender(
+      <TalkingAvatarPanel
+        {...props({ job: { ...readyJob, id: "avatar-2" } })}
+      />,
+    );
+    expect(screen.queryByText("storage offline")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download avatar (.mp4)" })).toBeEnabled();
+  });
+
+  it("does not save or report an obsolete download after its job changes", async () => {
+    let rejectDownload!: (error: Error) => void;
+    fetchBlobMock.mockReturnValue(
+      new Promise<Blob>((_, reject) => {
+        rejectDownload = reject;
+      }),
+    );
+    const { rerender } = render(
+      <TalkingAvatarPanel {...props({ job: readyJob })} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download avatar (.mp4)" }),
+    );
+    await waitFor(() => expect(fetchBlobMock).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <TalkingAvatarPanel
+        {...props({ job: { ...readyJob, id: "avatar-2" } })}
+      />,
+    );
+    await act(async () => {
+      rejectDownload(new Error("storage offline"));
+      await Promise.resolve();
+    });
+
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(screen.queryByText("storage offline")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download avatar (.mp4)" })).toBeEnabled();
+  });
+
+  it("ignores a download that finishes after the panel unmounts", async () => {
+    let resolveDownload!: (blob: Blob) => void;
+    fetchBlobMock.mockReturnValue(
+      new Promise<Blob>((resolve) => {
+        resolveDownload = resolve;
+      }),
+    );
+    const { unmount } = render(
+      <TalkingAvatarPanel {...props({ job: readyJob })} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download avatar (.mp4)" }),
+    );
+    await waitFor(() => expect(fetchBlobMock).toHaveBeenCalledTimes(1));
+    unmount();
+
+    await act(async () => {
+      resolveDownload(new Blob(["mp4"], { type: "video/mp4" }));
+      await Promise.resolve();
+    });
     expect(downloadMock).not.toHaveBeenCalled();
   });
 });

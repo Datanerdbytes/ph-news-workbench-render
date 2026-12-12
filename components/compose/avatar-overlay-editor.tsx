@@ -108,8 +108,15 @@ export function AvatarOverlayEditor({
   const [avatarAspect, setAvatarAspect] = useState(16 / 9);
   const [playingSource, setPlayingSource] = useState<string | null>(null);
   const [duckOriginal, setDuckOriginal] = useState(false);
+  const editingDisabled = disabled || downloading;
+  const changePlacement = (next: AvatarPlacement) => {
+    if (!editingDisabled) onPlacementChange(next);
+  };
+  const changeOriginalAudioVolume = (next: number) => {
+    if (!editingDisabled) onOriginalAudioVolumeChange(next);
+  };
   const isPlaying =
-    playingSource === avatarUrl && !disabled && Boolean(avatarPreviewUrl);
+    playingSource === avatarUrl && !editingDisabled && Boolean(avatarPreviewUrl);
   const safePlacement = clampAvatarPlacement(placement, avatarAspect);
   const safeVolume = clampOriginalAudioVolume(originalAudioVolume);
   const baseImage = images[0];
@@ -120,6 +127,15 @@ export function AvatarOverlayEditor({
     (avatarAspect * COMPOSITION_HEIGHT) / COMPOSITION_WIDTH,
   );
   const minWidth = Math.min(MIN_AVATAR_WIDTH, maxWidth);
+
+  useEffect(() => {
+    if (!editingDisabled) return;
+    const drag = dragRef.current;
+    if (drag && drag.target.hasPointerCapture(drag.pointerId)) {
+      drag.target.releasePointerCapture(drag.pointerId);
+    }
+    dragRef.current = null;
+  }, [editingDisabled]);
 
   useEffect(() => {
     const videos = [baseVideoRef.current, avatarVideoRef.current].filter(
@@ -146,7 +162,7 @@ export function AvatarOverlayEditor({
     event: PointerEvent<HTMLElement>,
     mode: DragState["mode"],
   ) {
-    if (disabled || event.button !== 0) return;
+    if (editingDisabled || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -163,20 +179,20 @@ export function AvatarOverlayEditor({
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
     const preview = previewRef.current;
-    if (!drag || !preview || drag.pointerId !== event.pointerId) return;
+    if (editingDisabled || !drag || !preview || drag.pointerId !== event.pointerId) return;
     const bounds = preview.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const deltaX = (event.clientX - drag.startX) / bounds.width;
     const deltaY = (event.clientY - drag.startY) / bounds.height;
     if (drag.mode === "move") {
-      onPlacementChange(
+      changePlacement(
         moveAvatarPlacement(drag.placement, deltaX, deltaY, avatarAspect),
       );
       return;
     }
     const verticalWidth =
       (deltaY * avatarAspect * COMPOSITION_HEIGHT) / COMPOSITION_WIDTH;
-    onPlacementChange(
+    changePlacement(
       resizeAvatarPlacement(
         drag.placement,
         drag.placement.width + (deltaX + verticalWidth) / 2,
@@ -195,7 +211,7 @@ export function AvatarOverlayEditor({
   }
 
   function handleOverlayKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (disabled || event.target !== event.currentTarget) return;
+    if (editingDisabled || event.target !== event.currentTarget) return;
     const step = event.shiftKey ? 0.05 : 0.01;
     const movements: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -206,7 +222,7 @@ export function AvatarOverlayEditor({
     const movement = movements[event.key];
     if (movement) {
       event.preventDefault();
-      onPlacementChange(
+      changePlacement(
         moveAvatarPlacement(safePlacement, movement[0], movement[1], avatarAspect),
       );
       return;
@@ -214,7 +230,7 @@ export function AvatarOverlayEditor({
     if (["+", "=", "-", "_"].includes(event.key)) {
       event.preventDefault();
       const direction = event.key === "-" || event.key === "_" ? -1 : 1;
-      onPlacementChange(
+      changePlacement(
         resizeAvatarPlacement(
           safePlacement,
           safePlacement.width + direction * 0.02,
@@ -225,12 +241,12 @@ export function AvatarOverlayEditor({
     }
     if (event.key === "Home") {
       event.preventDefault();
-      onPlacementChange(avatarPlacementPreset("lower-right", avatarAspect));
+      changePlacement(avatarPlacementPreset("lower-right", avatarAspect));
     }
   }
 
   function togglePlayback() {
-    if (disabled || !avatarPreviewUrl) return;
+    if (editingDisabled || !avatarPreviewUrl) return;
     if (!isPlaying) {
       const baseEnded = Boolean(baseVideoRef.current?.ended);
       const avatarEnded = Boolean(avatarVideoRef.current?.ended);
@@ -314,9 +330,9 @@ export function AvatarOverlayEditor({
           ) : null}
         </div>
       </div>
-      {downloadError ? (
+      {preview.error || downloadError ? (
         <p role="alert" className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive">
-          {downloadError}
+          {preview.error ?? downloadError}
         </p>
       ) : null}
       {downloading ? (
@@ -370,10 +386,10 @@ export function AvatarOverlayEditor({
         >
           <div
             role="button"
-            tabIndex={disabled ? -1 : 0}
+            tabIndex={editingDisabled ? -1 : 0}
             aria-label="Avatar overlay. Use arrow keys to move, plus or minus to resize, and Home to reset."
             aria-describedby="avatar-overlay-help"
-            aria-disabled={disabled}
+            aria-disabled={editingDisabled}
             aria-roledescription="movable video overlay"
             onPointerDown={(event) => beginDrag(event, "move")}
             onKeyDown={handleOverlayKeyDown}
@@ -383,7 +399,7 @@ export function AvatarOverlayEditor({
               // opt back in or drag and keyboard focus stop working.
               "pointer-events-auto group relative h-full w-full touch-none select-none border-2 border-white shadow-lg outline-none transition-[box-shadow]",
               transparent ? "bg-transparent" : "bg-black",
-              disabled
+              editingDisabled
                 ? "cursor-not-allowed"
                 : "cursor-move focus-visible:ring-4 focus-visible:ring-primary/70",
             )}
@@ -403,7 +419,7 @@ export function AvatarOverlayEditor({
                   const aspect = video.videoWidth / video.videoHeight;
                   if (!Number.isFinite(aspect) || aspect <= 0) return;
                   setAvatarAspect(aspect);
-                  onPlacementChange(clampAvatarPlacement(safePlacement, aspect));
+                  changePlacement(clampAvatarPlacement(safePlacement, aspect));
                 }}
                 onEnded={stopWhenFinished}
                 className="pointer-events-none h-full w-full object-fill"
@@ -417,7 +433,7 @@ export function AvatarOverlayEditor({
           <button
             type="button"
             onPointerDown={(event) => beginDrag(event, "resize")}
-            disabled={disabled}
+            disabled={editingDisabled}
             aria-label="Resize avatar overlay"
             className="pointer-events-auto absolute -bottom-2 -right-2 grid size-11 touch-none place-items-center rounded-full border-2 border-white bg-primary text-primary-foreground shadow-md outline-none transition-transform hover:scale-105 focus-visible:ring-4 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -431,15 +447,6 @@ export function AvatarOverlayEditor({
           </span>
         ) : null}
       </div>
-
-      {preview.error ? (
-        <p
-          role="alert"
-          className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive"
-        >
-          {preview.error}
-        </p>
-      ) : null}
 
       <p
         id="avatar-overlay-help"
@@ -468,11 +475,11 @@ export function AvatarOverlayEditor({
                   variant={selected ? "secondary" : "outline"}
                   size="sm"
                   onClick={() =>
-                    onPlacementChange(
+                    changePlacement(
                       avatarPlacementPreset(preset.id, avatarAspect),
                     )
                   }
-                  disabled={disabled}
+                  disabled={editingDisabled}
                   aria-pressed={selected}
                   className="min-h-11 w-full"
                 >
@@ -493,11 +500,11 @@ export function AvatarOverlayEditor({
                 variant="outline"
                 size="icon"
                 onClick={() =>
-                  onPlacementChange(
+                  changePlacement(
                     moveAvatarPlacement(safePlacement, -0.02, 0, avatarAspect),
                   )
                 }
-                disabled={disabled}
+                disabled={editingDisabled}
                 aria-label="Move avatar left"
                 className="h-11 w-11"
               >
@@ -508,11 +515,11 @@ export function AvatarOverlayEditor({
                 variant="outline"
                 size="icon"
                 onClick={() =>
-                  onPlacementChange(
+                  changePlacement(
                     moveAvatarPlacement(safePlacement, 0, -0.02, avatarAspect),
                   )
                 }
-                disabled={disabled}
+                disabled={editingDisabled}
                 aria-label="Move avatar up"
                 className="h-11 w-11"
               >
@@ -523,11 +530,11 @@ export function AvatarOverlayEditor({
                 variant="outline"
                 size="icon"
                 onClick={() =>
-                  onPlacementChange(
+                  changePlacement(
                     moveAvatarPlacement(safePlacement, 0, 0.02, avatarAspect),
                   )
                 }
-                disabled={disabled}
+                disabled={editingDisabled}
                 aria-label="Move avatar down"
                 className="h-11 w-11"
               >
@@ -538,11 +545,11 @@ export function AvatarOverlayEditor({
                 variant="outline"
                 size="icon"
                 onClick={() =>
-                  onPlacementChange(
+                  changePlacement(
                     moveAvatarPlacement(safePlacement, 0.02, 0, avatarAspect),
                   )
                 }
-                disabled={disabled}
+                disabled={editingDisabled}
                 aria-label="Move avatar right"
                 className="h-11 w-11"
               >
@@ -565,7 +572,7 @@ export function AvatarOverlayEditor({
               step={0.01}
               value={safePlacement.width}
               onChange={(event) =>
-                onPlacementChange(
+                changePlacement(
                   resizeAvatarPlacement(
                     safePlacement,
                     Number(event.target.value),
@@ -573,7 +580,7 @@ export function AvatarOverlayEditor({
                   ),
                 )
               }
-              disabled={disabled}
+              disabled={editingDisabled}
               className="mt-4 h-2 w-full cursor-pointer accent-primary"
             />
           </label>
@@ -594,11 +601,11 @@ export function AvatarOverlayEditor({
               step={0.05}
               value={safeVolume}
               onChange={(event) =>
-                onOriginalAudioVolumeChange(
+                changeOriginalAudioVolume(
                   clampOriginalAudioVolume(Number(event.target.value)),
                 )
               }
-              disabled={disabled}
+              disabled={editingDisabled}
               className="h-2 w-full cursor-pointer accent-primary"
             />
             <span className="block text-[11px] font-normal leading-5 text-muted-foreground">

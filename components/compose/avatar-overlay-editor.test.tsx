@@ -113,6 +113,80 @@ describe("AvatarOverlayEditor", () => {
     expect(screen.getByRole("alert").textContent).toContain("render failed");
   });
 
+  it("locks placement, volume, and playback while rendering a download", () => {
+    const editorProps = props({
+      onDownload: vi.fn(),
+      downloading: true,
+      baseVideoUrl: "blob:attached-video",
+    });
+    render(<AvatarOverlayEditor {...editorProps} />);
+
+    for (const button of screen.getAllByRole("button")) {
+      if (button.tagName === "BUTTON") {
+        expect(button).toBeDisabled();
+      } else {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAttribute("tabindex", "-1");
+      }
+    }
+    for (const slider of screen.getAllByRole("slider")) {
+      expect(slider).toBeDisabled();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Lower left" }));
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: /Avatar overlay\. Use arrow keys/ }),
+      { key: "ArrowRight" },
+    );
+    fireEvent.change(screen.getByRole("slider", { name: /Avatar size/ }), {
+      target: { value: "0.5" },
+    });
+    fireEvent.change(
+      screen.getByRole("slider", { name: /Original video volume/ }),
+      { target: { value: "0.4" } },
+    );
+    expect(editorProps.onPlacementChange).not.toHaveBeenCalled();
+    expect(editorProps.onOriginalAudioVolumeChange).not.toHaveBeenCalled();
+  });
+
+  it("cancels an active drag when rendering starts", () => {
+    const editorProps = props({ onDownload: vi.fn() });
+    const { rerender } = render(<AvatarOverlayEditor {...editorProps} />);
+    const overlay = screen.getByRole("button", {
+      name: /Avatar overlay\. Use arrow keys/,
+    });
+    const preview = overlay.parentElement?.parentElement;
+    if (!preview) throw new Error("Missing preview");
+
+    fireEvent.pointerDown(overlay, {
+      button: 0,
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+    });
+    rerender(<AvatarOverlayEditor {...editorProps} downloading />);
+
+    expect(HTMLElement.prototype.releasePointerCapture).toHaveBeenCalledWith(1);
+    fireEvent.pointerMove(preview, {
+      pointerId: 1,
+      clientX: 200,
+      clientY: 150,
+    });
+    expect(editorProps.onPlacementChange).not.toHaveBeenCalled();
+  });
+
+  it("shows a single alert when preview and download errors coexist", () => {
+    previewState.error = "The avatar preview could not be loaded.";
+    render(
+      <AvatarOverlayEditor {...props({ downloadError: "Download failed." })} />,
+    );
+
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The avatar preview could not be loaded.",
+    );
+  });
+
   it("plays avatar audio and ducks the attached video until the avatar ends", async () => {
     const { container } = render(
       <AvatarOverlayEditor {...props({ baseVideoUrl: "blob:attached-video" })} />,

@@ -6,6 +6,7 @@ export function downloadVideoFile(file: File): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  // Revoke on the next task so the browser has started the download first.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Safari can still be opening the blob after the click's first task. Give
+  // the download navigation time to consume it before releasing the URL.
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

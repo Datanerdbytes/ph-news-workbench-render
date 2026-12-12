@@ -249,6 +249,19 @@ function ComposeWorkspace() {
   const [avatarDownloading, setAvatarDownloading] = useState(false);
   const [avatarDownloadPct, setAvatarDownloadPct] = useState<number | null>(null);
   const [avatarDownloadError, setAvatarDownloadError] = useState('');
+  const imagesBusyRef = useRef(false);
+  const imagesRef = useRef(images);
+  const videoPreviewUrlRef = useRef(videoPreviewUrl);
+  useLayoutEffect(() => {
+    imagesRef.current = images;
+    videoPreviewUrlRef.current = videoPreviewUrl;
+  }, [images, videoPreviewUrl]);
+  // State disables the controls, while these refs close the gap before React
+  // commits and let an abandoned render discard its result.
+  const avatarDownloadingRef = useRef(false);
+  const schedulingRef = useRef(false);
+  const avatarDownloadSequence = useRef(0);
+  const editorLockSequence = useRef(0);
   const animations = attachmentsFromSlots(animSlots, animLoops);
   const [narrationMode, setNarrationMode] = useState<NarrationMode>('off');
   const voiceOverEnabled = narrationMode === 'voice';
@@ -442,6 +455,8 @@ function ComposeWorkspace() {
   useEffect(
     () => () => {
       scheduleAttempt.current += 1;
+      avatarDownloadSequence.current += 1;
+      avatarDownloadingRef.current = false;
       ttsSequence.current += 1;
       ttsAbortRef.current?.abort();
       avatarSequence.current += 1;
@@ -453,6 +468,18 @@ function ComposeWorkspace() {
     },
     []
   );
+
+  function abandonAvatarDownload() {
+    if (!avatarDownloadingRef.current) return;
+    avatarDownloadSequence.current += 1;
+    avatarDownloadingRef.current = false;
+    setAvatarDownloading(false);
+    setAvatarDownloadPct(null);
+    setAvatarDownloadError('');
+    editorLockSequence.current += 1;
+    editorLockedRef.current = false;
+    setEditorLocked(false);
+  }
 
   function clearVoiceOver() {
     ttsSequence.current += 1;
@@ -492,10 +519,10 @@ function ComposeWorkspace() {
       !ttsConfigured ||
       !providerSupportsLanguage(ttsProvider, language) ||
       ttsGenerating ||
-      editorLocked ||
+      editorLockedRef.current ||
       drafting ||
-      publishing ||
-      scheduling ||
+      publishingRef.current ||
+      schedulingRef.current ||
       deleting
     ) {
       return;
@@ -570,6 +597,7 @@ function ComposeWorkspace() {
   }, []);
 
   const clearAvatar = useCallback((removeRemote = false) => {
+    abandonAvatarDownload();
     const previous = avatarJobRef.current;
     avatarSequence.current += 1;
     avatarAbortRef.current?.abort();
@@ -639,10 +667,10 @@ function ComposeWorkspace() {
       (previous !== null && previous.publishState !== 'ready') ||
       avatarAction ||
       avatarAbortRef.current ||
-      editorLocked ||
+      editorLockedRef.current ||
       drafting ||
-      publishing ||
-      scheduling ||
+      publishingRef.current ||
+      schedulingRef.current ||
       deleting
     ) {
       return;
@@ -701,7 +729,13 @@ function ComposeWorkspace() {
 
   async function cancelAvatar() {
     const job = avatarJobRef.current;
-    if (!job || !isAvatarJobActive(job) || avatarAction || avatarAbortRef.current) {
+    if (
+      !job ||
+      !isAvatarJobActive(job) ||
+      avatarAction ||
+      avatarAbortRef.current ||
+      editorLockedRef.current
+    ) {
       return;
     }
     const requestId = ++avatarSequence.current;
@@ -742,7 +776,8 @@ function ComposeWorkspace() {
       isAvatarJobActive(job) ||
       job.publishState !== 'ready' ||
       avatarAction ||
-      avatarAbortRef.current
+      avatarAbortRef.current ||
+      editorLockedRef.current
     ) {
       return;
     }
@@ -890,6 +925,7 @@ function ComposeWorkspace() {
   // removal — a scheduled post may still reference it; the scheduler cleans
   // it up after publishing.
   function applyVideoFile(next: File | null) {
+    abandonAvatarDownload();
     // The clip a pending schedule was baking no longer exists: abandon that
     // attempt so its prompt cannot schedule the removed video. Once the
     // request is on the wire Cancel cannot abort it, so leave the lock alone —
@@ -900,7 +936,9 @@ function ComposeWorkspace() {
       scheduleRetry.cancel();
       // An abandoned attempt no longer owns the controls; its own finally will
       // skip the reset because the attempt id moved on.
+      schedulingRef.current = false;
       setScheduling(false);
+      editorLockedRef.current = false;
       setEditorLocked(false);
     }
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
@@ -1142,18 +1180,60 @@ function ComposeWorkspace() {
   }
 
   async function downloadAvatarOverlay() {
-    if (!avatarReady || !avatarJob?.videoUrl || avatarDownloading || baking) return;
+    if (
+      !avatarReady ||
+      !avatarJob?.videoUrl ||
+      avatarDownloadingRef.current ||
+      editorLockedRef.current ||
+      baking ||
+      publishingRef.current ||
+      schedulingRef.current ||
+      deleting
+    ) {
+      return;
+    }
     if (!videoFile && !images.length) {
       toast.error('Attach a photo or video before downloading the avatar overlay.');
       return;
     }
+    if (rendersInFlight.current >= MAX_CONCURRENT_BAKES) {
+      setAvatarDownloadError(
+        'The previous media render is still finishing — try again in a moment.'
+      );
+      return;
+    }
+
+    const downloadId = ++avatarDownloadSequence.current;
+    const downloadStoryId = selectedId;
+    const downloadAvatarJobId = avatarJob.id;
+    const downloadImages = images;
+    const downloadVideoPreviewUrl = videoPreviewUrl;
+    const ownsDownload = () =>
+      downloadId === avatarDownloadSequence.current &&
+      selectionRef.current === downloadStoryId &&
+      avatarJobRef.current?.id === downloadAvatarJobId &&
+      imagesRef.current === downloadImages &&
+      videoPreviewUrlRef.current === downloadVideoPreviewUrl;
+    avatarDownloadingRef.current = true;
+    rendersInFlight.current += 1;
     setAvatarDownloading(true);
     setAvatarDownloadPct(0);
     setAvatarDownloadError('');
+    // Keep the source media, narration settings, and publish controls stable
+    // until this real-time render has finished. The sequence id scopes the
+    // release to this download so an abandoned attempt cannot unlock a
+    // schedule or publish attempt that took the lock later.
+    editorLockSequence.current += 1;
+    const downloadLockId = editorLockSequence.current;
+    editorLockedRef.current = true;
+    setScheduleOpen(false);
+    setEditorLocked(true);
     try {
       // Same render inputs as publishing, but the File is saved locally instead
       // of being staged — no cloud blob is created and nothing is published.
-      const onProgress = (pct: number) => setAvatarDownloadPct(pct);
+      const onProgress = (pct: number) => {
+        if (ownsDownload()) setAvatarDownloadPct(pct);
+      };
       const finalized =
         videoUrl && videoPreviewUrl
           ? await bakeAndFinalizeVideo({
@@ -1174,11 +1254,15 @@ function ComposeWorkspace() {
               loopPhotos,
               onProgress,
             });
+      // Switching stories or removing a source cannot stop MediaRecorder, but
+      // it must never turn the abandoned render into a local file.
+      if (!ownsDownload()) return;
       downloadVideoFile(finalized);
       toast.success('Avatar overlay downloaded', {
         description: finalized.name,
       });
     } catch (error) {
+      if (!ownsDownload()) return;
       const message =
         error instanceof Error
           ? error.message
@@ -1186,8 +1270,16 @@ function ComposeWorkspace() {
       setAvatarDownloadError(message);
       toast.error('Avatar overlay download failed', { description: message });
     } finally {
-      setAvatarDownloading(false);
-      setAvatarDownloadPct(null);
+      rendersInFlight.current -= 1;
+      if (ownsDownload()) {
+        avatarDownloadingRef.current = false;
+        setAvatarDownloading(false);
+        setAvatarDownloadPct(null);
+        if (editorLockSequence.current === downloadLockId) {
+          editorLockedRef.current = false;
+          setEditorLocked(false);
+        }
+      }
     }
   }
 
@@ -1227,6 +1319,8 @@ function ComposeWorkspace() {
     if (selectedId === lastLoadedIdRef.current) return;
     lastLoadedIdRef.current = selectedId ?? null;
     selectionRef.current = selectedId ?? null;
+    abandonAvatarDownload();
+    setAvatarDownloadError('');
     setDraft('');
     setStats(null);
     setImages([]);
@@ -1235,13 +1329,27 @@ function ComposeWorkspace() {
     clearVoiceOver();
     clearAvatar(true);
     setScheduleOpen(false);
+    schedulingRef.current = false;
+    editorLockedRef.current = false;
     setEditorLocked(false);
     setDraftLoadFailed(false);
     if (selected?.draft_id) void loadSavedDraft(selected);
+    // applyVideoFile is part of this reset; the story and avatar callbacks are
+    // stable, and this effect intentionally runs only for a new selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, selected, loadSavedDraft, clearAvatar]);
 
   async function generateDraft() {
-    if (!selected || drafting || publishing || scheduling || deleting) return;
+    if (
+      !selected ||
+      drafting ||
+      publishingRef.current ||
+      schedulingRef.current ||
+      deleting ||
+      editorLockedRef.current
+    ) {
+      return;
+    }
     setDrafting(true);
     try {
       const res = await fetch('/api/draft', {
@@ -1309,9 +1417,23 @@ function ComposeWorkspace() {
 
   async function addImages(files: FileList | File[]) {
     const picked = Array.from(files);
-    if (!picked.length) return;
+    if (!picked.length || imagesBusyRef.current || editorLockedRef.current) return;
+    imagesBusyRef.current = true;
+    setImagesBusy(true);
+    try {
+      await processImages(picked);
+    } finally {
+      imagesBusyRef.current = false;
+      setImagesBusy(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  }
+
+  async function processImages(picked: File[]) {
+    if (editorLockedRef.current) return;
     // One media type per post — picking images drops an attached video.
     if (videoFile || videoUrl) applyVideoFile(null);
+    abandonAvatarDownload();
 
     const room = MAX_IMAGES - images.length;
     if (room <= 0) {
@@ -1319,7 +1441,6 @@ function ComposeWorkspace() {
       return;
     }
 
-    setImagesBusy(true);
     const accepted: string[] = [];
     let skipped = 0;
     for (const file of picked) {
@@ -1332,12 +1453,15 @@ function ComposeWorkspace() {
         continue;
       }
       try {
-        accepted.push(await compressImage(file));
+        const compressed = await compressImage(file);
+        if (editorLockedRef.current) return;
+        accepted.push(compressed);
       } catch {
         skipped += 1;
       }
     }
 
+    if (editorLockedRef.current) return;
     if (accepted.length) {
       setImages((prev) => [...prev, ...accepted].slice(0, MAX_IMAGES));
       toast.success(
@@ -1351,11 +1475,10 @@ function ComposeWorkspace() {
         description: `Use JPEG, PNG, or WebP under 20 MB — up to ${MAX_IMAGES} images.`,
       });
     }
-    setImagesBusy(false);
-    if (imageInputRef.current) imageInputRef.current.value = '';
   }
 
   function removeImage(index: number) {
+    abandonAvatarDownload();
     setImages((prev) => prev.filter((_, position) => position !== index));
   }
 
@@ -1369,7 +1492,17 @@ function ComposeWorkspace() {
     // for it to land instead of scheduling text the editor is about to drop.
     // A delete or a publish already in flight will clear or post this draft;
     // an image still processing would miss the attachments array entirely.
-    if (drafting || deleting || publishing || imagesBusy) return;
+    if (
+      drafting ||
+      deleting ||
+      publishingRef.current ||
+      schedulingRef.current ||
+      avatarDownloadingRef.current ||
+      editorLockedRef.current ||
+      imagesBusy
+    ) {
+      return;
+    }
     // A video must finish staging before the post can be scheduled.
     if (videoFile && !videoUrl) return;
     const schedule = resolveScheduledFor(scheduledFor);
@@ -1378,7 +1511,10 @@ function ComposeWorkspace() {
       return;
     }
     setScheduleError('');
+    schedulingRef.current = true;
     setScheduling(true);
+    editorLockSequence.current += 1;
+    editorLockedRef.current = true;
     setEditorLocked(true);
     const attempt = ++scheduleAttempt.current;
     try {
@@ -1485,6 +1621,8 @@ function ComposeWorkspace() {
         return next;
       });
       if (attempt === scheduleAttempt.current) {
+        schedulingRef.current = false;
+        editorLockedRef.current = false;
         setEditorLocked(false);
         setScheduling(false);
       }
@@ -1495,7 +1633,16 @@ function ComposeWorkspace() {
     // A dispatch, a delete, or a pending draft generation owns the composer
     // until it settles; overlapping them would let the other clear the
     // first's locks — or delete the story the generation is writing for.
-    if (scheduling || deleting || publishing || drafting) return;
+    if (
+      schedulingRef.current ||
+      deleting ||
+      publishingRef.current ||
+      drafting ||
+      avatarDownloadingRef.current ||
+      editorLockedRef.current
+    ) {
+      return;
+    }
     setDeleting(true);
     try {
       const res = await fetch(`/api/drafts?newsItemId=${item.id}`, {
@@ -1537,7 +1684,16 @@ function ComposeWorkspace() {
       return;
     }
     // The draft captured below would be replaced under the request.
-    if (drafting || deleting) return;
+    if (
+      drafting ||
+      deleting ||
+      publishingRef.current ||
+      schedulingRef.current ||
+      avatarDownloadingRef.current ||
+      editorLockedRef.current
+    ) {
+      return;
+    }
     // A video must finish staging before the post can go out.
     if (videoFile && !videoUrl) return;
 
@@ -1554,6 +1710,8 @@ function ComposeWorkspace() {
     // must not change the editor while the POST is out.
     setPublishing(true);
     publishingRef.current = true;
+    editorLockSequence.current += 1;
+    editorLockedRef.current = true;
     setEditorLocked(true);
     try {
       const finalVideoUrl = await postMediaUrl();
@@ -1612,6 +1770,7 @@ function ComposeWorkspace() {
       publishingRef.current = false;
       // Publish holds the lock itself, so releasing it unconditionally here
       // cannot drop a schedule attempt's lock.
+      editorLockedRef.current = false;
       setEditorLocked(false);
     }
   }
@@ -1746,6 +1905,8 @@ function ComposeWorkspace() {
     publishUnavailableReason = narrationUnavailableReason;
   else if (baking)
     publishUnavailableReason = 'Wait for the media render to finish';
+  else if (avatarDownloading)
+    publishUnavailableReason = 'Wait for the overlay download to finish';
   else if (imagesBusy)
     publishUnavailableReason = 'Wait for the images to finish uploading';
   else if (videoStaging || (videoFile && !videoUrl)) {
@@ -1755,8 +1916,15 @@ function ComposeWorkspace() {
   }
 
   function closeSchedulePanel() {
-    if (dispatchingRef.current || publishingRef.current) return;
+    if (
+      dispatchingRef.current ||
+      publishingRef.current ||
+      avatarDownloadingRef.current
+    ) {
+      return;
+    }
     scheduleAttempt.current += 1;
+    schedulingRef.current = false;
     scheduleRetry.cancel();
     // The render API cannot be cancelled, so detach its progress and release
     // the composer while the abandoned bake drains in the background.
@@ -1764,6 +1932,7 @@ function ComposeWorkspace() {
     setBaking(false);
     setBakePct(null);
     setScheduleOpen(false);
+    editorLockedRef.current = false;
     setEditorLocked(false);
     setScheduling(false);
     scheduleButtonRef.current?.focus();
@@ -2218,6 +2387,8 @@ function ComposeWorkspace() {
                               scheduling ||
                               publishing ||
                               deleting ||
+                              avatarDownloading ||
+                              editorLocked ||
                               !selected
                             }
                           >
@@ -2240,6 +2411,8 @@ function ComposeWorkspace() {
                               scheduling ||
                               publishing ||
                               deleting ||
+                              avatarDownloading ||
+                              editorLocked ||
                               !selected
                             }
                           >
@@ -2279,9 +2452,12 @@ function ComposeWorkspace() {
                           variant="outline"
                           size="sm"
                           onClick={() =>
-                            scheduleOpen ? closeSchedulePanel() : setScheduleOpen(true)
+                            scheduleOpen
+                              ? closeSchedulePanel()
+                              : setScheduleOpen(true)
                           }
                           disabled={
+                            avatarDownloading ||
                             !draft ||
                             !facebook.connected ||
                             !pages.selected.length ||
@@ -2401,6 +2577,7 @@ function ComposeWorkspace() {
                               drafting ||
                               deleting ||
                               publishing ||
+                              avatarDownloading ||
                               imagesBusy ||
                               Boolean(narrationUnavailableReason)
                             }
@@ -2509,10 +2686,12 @@ function ComposeWorkspace() {
         // dropped rather than showing a draft that was not published.
         onDraftChange={(text) => {
           if (dispatchingRef.current) return false;
-          if (publishingRef.current) return false;
+          if (publishingRef.current || avatarDownloadingRef.current) return false;
           if (editorLockedRef.current) {
             scheduleAttempt.current += 1;
+            schedulingRef.current = false;
             scheduleRetry.cancel();
+            editorLockedRef.current = false;
             setEditorLocked(false);
             setScheduling(false);
           }

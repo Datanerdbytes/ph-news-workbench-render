@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Download,
@@ -107,13 +107,45 @@ export function TalkingAvatarPanel({
   const photoAvatarId = selectedAvatar?.kind === "photo" ? avatarId : "";
   const canRemoveBackground = supportsAvatarTransparency(selectedAvatar);
   const transparentPreview = Boolean(job?.hasAlpha);
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const jobId = job?.id ?? null;
+  const downloadSequence = useRef(0);
+  const downloadingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const [downloadState, setDownloadState] = useState<{
+    jobId: string;
+    downloading: boolean;
+    error: string | null;
+  } | null>(null);
+  const downloading = Boolean(
+    jobId && downloadState?.jobId === jobId && downloadState.downloading,
+  );
+  const downloadError =
+    jobId && downloadState?.jobId === jobId ? downloadState.error : null;
+
+  // Publish the current job before a fetch continuation can run. State keyed
+  // by job id hides the previous download's progress and error immediately.
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    downloadSequence.current += 1;
+    downloadingRef.current = false;
+    return () => {
+      mountedRef.current = false;
+      downloadSequence.current += 1;
+      downloadingRef.current = false;
+    };
+  }, [jobId]);
 
   async function downloadAvatar() {
-    if (!job?.videoUrl || downloading) return;
-    setDownloading(true);
-    setDownloadError(null);
+    if (!job?.videoUrl || downloadingRef.current) return;
+    const downloadId = ++downloadSequence.current;
+    const downloadJobId = job.id;
+    const isCurrent = () =>
+      mountedRef.current &&
+      jobId === downloadJobId &&
+      downloadId === downloadSequence.current;
+    downloadingRef.current = true;
+    let downloadError: string | null = null;
+    setDownloadState({ jobId: downloadJobId, downloading: true, error: null });
     try {
       // Download the stored source bytes, not a canvas or media recording.
       // Transparent jobs are stored as VP9 WebM with an alpha channel, so the
@@ -121,18 +153,26 @@ export function TalkingAvatarPanel({
       // alpha support (e.g. QuickTime) render that alpha as solid black; an
       // editor such as Premiere, After Effects, or DaVinci Resolve shows it.
       const blob = await fetchValidatedAvatarBlob(avatarMediaUrl(job.id));
+      if (!isCurrent()) return;
       const format = job.outputFormat === "webm" ? "webm" : "mp4";
       downloadVideoFile(
         new File([blob], `avatar-${job.id}.${format}`, { type: blob.type }),
       );
     } catch (error) {
-      setDownloadError(
+      if (!isCurrent()) return;
+      downloadError =
         error instanceof Error
           ? error.message
-          : "The avatar video could not be downloaded.",
-      );
+          : "The avatar video could not be downloaded.";
     } finally {
-      setDownloading(false);
+      if (isCurrent()) {
+        downloadingRef.current = false;
+        setDownloadState({
+          jobId: downloadJobId,
+          downloading: false,
+          error: downloadError,
+        });
+      }
     }
   }
   const status = busy
