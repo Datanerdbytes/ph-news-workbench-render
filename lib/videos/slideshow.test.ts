@@ -4,6 +4,12 @@ import {
   bakeNarratedSlideshow,
   drawSlideshowImage,
 } from "./slideshow";
+import { drawNarrationCaptions } from "@/lib/narration-captions";
+
+vi.mock("@/lib/narration-captions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/narration-captions")>()),
+  drawNarrationCaptions: vi.fn(),
+}));
 
 describe("drawSlideshowImage", () => {
   it("cover-crops the photo into the 16:9 canvas", () => {
@@ -385,6 +391,60 @@ describe("bakeNarratedSlideshow", () => {
     expect(frames).toHaveLength(1);
     avatar.onended?.();
     await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("draws word captions on every frame when captionCues are set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      captionCues: [
+        {
+          words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+          startMs: 0,
+          endMs: 500,
+        },
+      ],
+      captionStyleId: "wave",
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(drawNarrationCaptions).toHaveBeenCalledTimes(1);
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      0,
+      { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+
+    now = 40;
+    frames.shift()?.(40);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    now = 1_100;
+    frames.shift()?.(1_100);
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1_100,
+      { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("rejects caption cues without a narration blob", async () => {
+    await expect(
+      bakeNarratedSlideshow({
+        images: ["photo"],
+        captionCues: [
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ],
+      }),
+    ).rejects.toThrow("Generate a voice-over before adding animated subtitles.");
+    expect(recorders).toHaveLength(0);
   });
 
   it("rejects a slideshow with both narration and an avatar", async () => {

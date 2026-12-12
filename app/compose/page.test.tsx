@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TtsProviderId } from "@/lib/tts/providers";
 import type { TtsVoiceId } from "@/lib/tts/voices";
+import { bakeAndFinalizeVideo } from "@/lib/videos/bake";
 import { bakeAndFinalizeNarratedSlideshow } from "@/lib/videos/slideshow";
 
 vi.mock("next/link", () => ({
@@ -52,7 +53,16 @@ vi.mock("@/components/facebook-connection", () => ({
 vi.mock("@/components/publishing/publish-page", () => ({
   ComposerCard: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
   FieldLabel: () => null,
-  FilePicker: () => null,
+  FilePicker: ({ onPick }: { onPick: (file: File) => void }) => (
+    <button
+      type="button"
+      onClick={() =>
+        onPick(new File(["video"], "story.mp4", { type: "video/mp4" }))
+      }
+    >
+      Attach video
+    </button>
+  ),
   PageSelector: () => null,
   defaultScheduleValue: () => "2026-11-27T09:00",
   mediaFileError: () => null,
@@ -86,8 +96,14 @@ vi.mock("@/components/compose/avatar-overlay-editor", () => ({
 vi.mock("@/components/videos/video-animation-picker", () => ({
   VideoAnimationPicker: () => null,
 }));
+const { overlayProps } = vi.hoisted(() => ({
+  overlayProps: [] as Record<string, unknown>[],
+}));
 vi.mock("@/components/videos/video-animation-overlay", () => ({
-  VideoAnimationOverlay: () => null,
+  VideoAnimationOverlay: (props: Record<string, unknown>) => {
+    overlayProps.push(props);
+    return null;
+  },
 }));
 vi.mock("@/components/compose/slideshow-style-picker", () => ({
   SlideshowStylePicker: ({
@@ -165,6 +181,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale,
     onVoiceChange,
     onGenerate,
+    children,
   }: {
     provider: TtsProviderId;
     providerConfigured: boolean;
@@ -179,6 +196,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale: boolean;
     onVoiceChange: (voiceId: string) => void;
     onGenerate: () => void;
+    children?: ReactNode;
   }) => (
     <section aria-label="Voice-over panel">
       <output data-testid="voice-over-provider">{provider}</output>
@@ -220,6 +238,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
           ) : null}
         </select>
       </label>
+      {children}
     </section>
   ),
 }));
@@ -274,6 +293,44 @@ function audioResponse() {
   });
 }
 
+function timedAudioResponse() {
+  const form = new FormData();
+  form.append("audio", new Blob(["speech"], { type: "audio/mpeg" }));
+  form.append(
+    "metadata",
+    JSON.stringify({
+      wordBoundaries: [
+        { text: "Hello", offsetMs: 0, durationMs: 300 },
+        { text: "world", offsetMs: 300, durationMs: 400 },
+        { text: "everyone", offsetMs: 700, durationMs: 400 },
+        { text: "today", offsetMs: 1100, durationMs: 400 },
+      ],
+    }),
+  );
+  return {
+    ok: true,
+    headers: new Headers({ "Content-Type": "multipart/form-data" }),
+    formData: async () => form,
+  } as Response;
+}
+
+async function generateTimedVoiceOver() {
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+    target: { value: "Hello world everyone today" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+  );
+  const generate = screen.getByRole("button", { name: "Generate voice-over" });
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await waitFor(
+    () => expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    { timeout: GENERATION_TIMEOUT_MS },
+  );
+}
+
 // The tts mock resolves in a microtask, but on a loaded CI runner the render
 // flush can land after waitFor's 1s default — the narration-ready transition
 // then reads as a failure even though the component behaved. The generous
@@ -324,6 +381,11 @@ async function openComposer() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  overlayProps.length = 0;
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.stubGlobal("AudioContext", undefined);
   workspace = {
     ttsProvider: "azure",
     ttsConfigured: true,
@@ -353,6 +415,9 @@ beforeEach(() => {
       return response;
     }
     if (url === "/api/tts") return audioResponse();
+    if (url.startsWith("/api/stage/")) {
+      return jsonResponse({ url: "https://example.com/story.mp4" });
+    }
     if (url === "/api/avatar/syntheses") return jsonResponse([]);
     if (url === "/api/publish") {
       return jsonResponse({ page: { name: "Test Page" } });
@@ -388,6 +453,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -685,6 +751,7 @@ describe("ComposePage voice-over settings", () => {
       voiceId: "cloned-voice-id",
       speed: 1,
       language: "en",
+      includeWordBoundaries: false,
     });
     expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true");
     expect(screen.getByTestId("voice-over-speed")).toHaveTextContent("1");
@@ -977,6 +1044,88 @@ describe("ComposePage slideshow animation preset", () => {
     expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
       expect.objectContaining({ presetId: "carousel", loopPhotos: true }),
     );
+  });
+
+  it("previews and bakes timed video subtitles with the selected Reels style", async () => {
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["baked"], "narrated-video.mp4", { type: "video/mp4" }),
+    );
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/tts") return timedAudioResponse();
+      if (url.startsWith("/api/stage/")) {
+        return jsonResponse({ url: "https://example.com/story.mp4" });
+      }
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    await openComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Attach video" }));
+    await generateTimedVoiceOver();
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "wave" },
+    });
+
+    await waitFor(() => {
+      const last = overlayProps.at(-1)!;
+      expect(last.captionStyleId).toBe("wave");
+      expect((last.audioRef as { current: unknown }).current).toBeInstanceOf(
+        HTMLAudioElement,
+      );
+      expect(last.captionCues).toHaveLength(2);
+    });
+    expect(screen.getByLabelText("Narration preview audio")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.any(Blob),
+        captionStyleId: "wave",
+        captionCues: [
+          expect.objectContaining({ startMs: 0, endMs: 1100 }),
+          expect.objectContaining({ startMs: 1100, endMs: 1500 }),
+        ],
+      }),
+    );
+  });
+
+  it("omits disabled subtitles from the narrated photo bake", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/tts") return timedAudioResponse();
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    await openComposer();
+    await attachImage(2);
+    await generateTimedVoiceOver();
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "typewriter" },
+    });
+    fireEvent.click(screen.getByRole("switch", { name: /Animated subtitles/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalled(),
+    );
+    expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
+      expect.objectContaining({ captionCues: [], captionStyleId: "typewriter" }),
+    );
+    expect(screen.queryByRole("combobox", { name: /Subtitle animation/ })).toBeNull();
   });
 
   it("swaps the photo grid for the live slideshow once narration is ready", async () => {

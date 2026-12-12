@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SlideshowCanvasFrame } from "./slideshow-post-preview";
+import { drawNarrationCaptions } from "@/lib/narration-captions";
 
 const { drawSlideshowFrame, drawNarrationWaveform } = vi.hoisted(() => ({
   drawSlideshowFrame: vi.fn(),
   drawNarrationWaveform: vi.fn(),
+}));
+
+vi.mock("@/lib/narration-captions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/narration-captions")>()),
+  drawNarrationCaptions: vi.fn(),
 }));
 
 vi.mock("@/lib/videos/slideshow-presets", () => ({
@@ -60,7 +66,14 @@ beforeEach(() => {
     frames = frames.filter((frame) => frame.id !== id);
   });
   vi.spyOn(performance, "now").mockReturnValue(0);
-  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }),
+  );
   // jsdom canvases have no 2D context; give both the visible canvas and the
   // offscreen design canvas a stub so the effect gets past its guards.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -68,7 +81,11 @@ beforeEach(() => {
     drawImage: vi.fn(),
     fillRect: vi.fn(),
     fillStyle: "",
+    save: vi.fn(),
+    restore: vi.fn(),
   } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 });
 
 afterEach(() => {
@@ -189,8 +206,58 @@ describe("SlideshowCanvasFrame", () => {
     expect(drawSlideshowFrame.mock.calls[0][2]).toBe(7.5);
   });
 
+  it("draws the chosen caption animation from the narration playhead", async () => {
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await photosLoaded();
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    audio.currentTime = 1.25;
+    await act(async () => pushFrame());
+
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1250,
+      { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+    expect(drawSlideshowFrame).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1.25,
+      4,
+      expect.anything(),
+      "straight",
+      { loop: false },
+    );
+  });
+
   it("renders one static frame under prefers-reduced-motion", async () => {
-    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
+    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     render(
       <SlideshowCanvasFrame
         images={["photo-1"]}
