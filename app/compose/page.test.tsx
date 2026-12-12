@@ -20,8 +20,8 @@ import {
 } from "vitest";
 import type { TtsProviderId } from "@/lib/tts/providers";
 import type { TtsVoiceId } from "@/lib/tts/voices";
-import { bakeAndFinalizeNarratedSlideshow } from "@/lib/videos/slideshow";
 import { bakeAndFinalizeVideo } from "@/lib/videos/bake";
+import { bakeAndFinalizeNarratedSlideshow } from "@/lib/videos/slideshow";
 import { stripAudioInBrowser } from "@/lib/reels/browser-normalize";
 import { stageUpload } from "@/lib/stage-client";
 
@@ -132,8 +132,14 @@ vi.mock("@/components/videos/video-animation-picker", () => ({
     </button>
   ),
 }));
+const { overlayProps } = vi.hoisted(() => ({
+  overlayProps: [] as Record<string, unknown>[],
+}));
 vi.mock("@/components/videos/video-animation-overlay", () => ({
-  VideoAnimationOverlay: () => null,
+  VideoAnimationOverlay: (props: Record<string, unknown>) => {
+    overlayProps.push(props);
+    return null;
+  },
 }));
 vi.mock("@/components/compose/slideshow-style-picker", () => ({
   SlideshowStylePicker: ({
@@ -218,6 +224,9 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale,
     onVoiceChange,
     onGenerate,
+    onPlay,
+    onOriginalVolumeChange,
+    children,
   }: {
     provider: TtsProviderId;
     providerConfigured: boolean;
@@ -232,6 +241,9 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale: boolean;
     onVoiceChange: (voiceId: string) => void;
     onGenerate: () => void;
+    onPlay?: () => void;
+    onOriginalVolumeChange?: (volume: number) => void;
+    children?: ReactNode;
   }) => (
     <section aria-label="Voice-over panel">
       <output data-testid="voice-over-provider">{provider}</output>
@@ -244,6 +256,20 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
       <output data-testid="voice-over-language">{language}</output>
       <output data-testid="voice-over-speed">{speed}</output>
       <output data-testid="voice-over-text">{audio?.text ?? ""}</output>
+      {/* Stand-in for the real panel's player: it starts the same narration
+          URL and fires the host's onPlay so Compose pauses its paired video. */}
+      <audio
+        data-testid="voice-over-preview"
+        aria-label="Voice-over preview"
+        onPlay={() => onPlay?.()}
+      />
+      {/* Lets tests move the original-video-volume slider like a user. */}
+      <button
+        type="button"
+        onClick={() => onOriginalVolumeChange?.(0.75)}
+      >
+        Raise original volume
+      </button>
       <button
         type="button"
         onClick={onGenerate}
@@ -273,6 +299,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
           ) : null}
         </select>
       </label>
+      {children}
     </section>
   ),
 }));
@@ -330,6 +357,44 @@ function audioResponse() {
     status: 200,
     headers: { "content-type": "audio/mpeg" },
   });
+}
+
+function timedAudioResponse() {
+  const form = new FormData();
+  form.append("audio", new Blob(["speech"], { type: "audio/mpeg" }));
+  form.append(
+    "metadata",
+    JSON.stringify({
+      wordBoundaries: [
+        { text: "Hello", offsetMs: 0, durationMs: 300 },
+        { text: "world", offsetMs: 300, durationMs: 400 },
+        { text: "everyone", offsetMs: 700, durationMs: 400 },
+        { text: "today", offsetMs: 1100, durationMs: 400 },
+      ],
+    }),
+  );
+  return {
+    ok: true,
+    headers: new Headers({ "Content-Type": "multipart/form-data" }),
+    formData: async () => form,
+  } as Response;
+}
+
+async function generateTimedVoiceOver() {
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+    target: { value: "Hello world everyone today" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+  );
+  const generate = screen.getByRole("button", { name: "Generate voice-over" });
+  await waitFor(() => expect(generate).toBeEnabled());
+  fireEvent.click(generate);
+  await waitFor(
+    () => expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+    { timeout: GENERATION_TIMEOUT_MS },
+  );
 }
 
 function readyAvatarResponse() {
@@ -443,6 +508,11 @@ async function openComposer() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  overlayProps.length = 0;
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.stubGlobal("AudioContext", undefined);
   vi.mocked(stripAudioInBrowser).mockResolvedValue(
     new File(["muted video"], "story.mp4", { type: "video/mp4" }),
   );
@@ -480,6 +550,9 @@ beforeEach(() => {
       return response;
     }
     if (url === "/api/tts") return audioResponse();
+    if (url.startsWith("/api/stage/")) {
+      return jsonResponse({ url: "https://example.com/story.mp4" });
+    }
     if (url === "/api/avatar/syntheses" && init?.method === "POST") {
       return readyAvatarResponse();
     }
@@ -518,39 +591,40 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+async function attachVideo() {
+  const file = new File(["video"], "story.mp4", { type: "video/mp4" });
+  // The story-load effect clears attachments once the selected story
+  // settles. If a loaded worker lets this query run before that effect
+  // flushes, the clip is reset; attach again now that the composer is quiet.
+  let attached = false;
+  for (let attempt = 0; attempt < 2 && !attached; attempt += 1) {
+    const input = document.querySelector<HTMLInputElement>("#compose-video");
+    expect(input).not.toBeNull();
+    fireEvent.change(input!, { target: { files: [file] } });
+    attached = await screen
+      .findByRole("switch", { name: "Mute audio" }, { timeout: 5_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+  }
+  expect(attached).toBe(true);
+  await waitFor(
+    () => expect(screen.getByText("Video ready")).toBeInTheDocument(),
+    { timeout: 5_000 },
+  );
+  return file;
+}
 
 describe("ComposePage mute audio", () => {
   // Staging these clips is synchronous work, but a starved CI worker can
   // stretch a render past the 5s default. Nothing here waits on the clock.
   beforeAll(() => vi.setConfig({ testTimeout: 20_000 }));
   afterAll(() => vi.resetConfig());
-
-  async function attachVideo() {
-    const file = new File(["video"], "story.mp4", { type: "video/mp4" });
-    // The story-load effect clears attachments once the selected story
-    // settles. If a loaded worker lets this query run before that effect
-    // flushes, the clip is reset; attach again now that the composer is quiet.
-    let attached = false;
-    for (let attempt = 0; attempt < 2 && !attached; attempt += 1) {
-      const input = document.querySelector<HTMLInputElement>("#compose-video");
-      expect(input).not.toBeNull();
-      fireEvent.change(input!, { target: { files: [file] } });
-      attached = await screen
-        .findByRole("switch", { name: "Mute audio" }, { timeout: 5_000 })
-        .then(
-          () => true,
-          () => false,
-        );
-    }
-    expect(attached).toBe(true);
-    await waitFor(
-      () => expect(screen.getByText("Video ready")).toBeInTheDocument(),
-      { timeout: 5_000 },
-    );
-    return file;
-  }
 
   async function publishDraft() {
     fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
@@ -1337,6 +1411,7 @@ describe("ComposePage voice-over settings", () => {
       voiceId: "cloned-voice-id",
       speed: 1,
       language: "en",
+      includeWordBoundaries: false,
     });
     expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true");
     expect(screen.getByTestId("voice-over-speed")).toHaveTextContent("1");
@@ -1714,6 +1789,178 @@ describe("ComposePage slideshow animation preset", () => {
     expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
       expect.objectContaining({ presetId: "carousel", loopPhotos: true }),
     );
+  });
+
+  it("previews and bakes timed video subtitles with the selected Reels style", async () => {
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["baked"], "narrated-video.mp4", { type: "video/mp4" }),
+    );
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/tts") return timedAudioResponse();
+      if (url.startsWith("/api/stage/")) {
+        return jsonResponse({ url: "https://example.com/story.mp4" });
+      }
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    await openComposer();
+    await attachVideo();
+    await generateTimedVoiceOver();
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "wave" },
+    });
+
+    await waitFor(() => {
+      const last = overlayProps.at(-1)!;
+      expect(last.captionStyleId).toBe("wave");
+      expect((last.audioRef as { current: unknown }).current).toBeInstanceOf(
+        HTMLAudioElement,
+      );
+      expect(last.captionCues).toHaveLength(2);
+    });
+    expect(screen.getByLabelText("Narration preview audio")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.any(Blob),
+        captionStyleId: "wave",
+        captionCues: [
+          expect.objectContaining({ startMs: 0, endMs: 1100 }),
+          expect.objectContaining({ startMs: 1100, endMs: 1500 }),
+        ],
+      }),
+    );
+  });
+
+  it("keeps narration playing across re-renders and pauses the video when the panel player starts", async () => {
+    await openComposer();
+    await attachVideo();
+    await generateTimedVoiceOver();
+
+    const audio = (await screen.findByLabelText(
+      "Narration preview audio",
+    )) as HTMLAudioElement;
+    const video = document.querySelector("video")!;
+    // Own instance mocks: the prototype-level `play`/`pause` spies are already
+    // registered in beforeEach, so an instance `spyOn` only re-registers those
+    // and per-element call counts collapse into one shared mock.
+    const audioPlay = vi.fn(() => Promise.resolve());
+    const audioPause = vi.fn();
+    const videoPause = vi.fn();
+    Object.defineProperty(audio, "play", {
+      configurable: true,
+      value: audioPlay,
+    });
+    Object.defineProperty(audio, "pause", {
+      configurable: true,
+      value: audioPause,
+    });
+    Object.defineProperty(video, "pause", {
+      configurable: true,
+      value: videoPause,
+    });
+
+    // Start video playback: the sync effect seeks and plays the hidden audio.
+    fireEvent.play(video);
+    await waitFor(() => expect(audioPlay).toHaveBeenCalled());
+    const playsAfterStart = audioPlay.mock.calls.length;
+
+    // A compose re-render (e.g. the caption style change) must not toggle the
+    // narration ref null→element: that churn pauses audio mid-playback while
+    // the video keeps going and the captions freeze.
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "typewriter" },
+    });
+    await waitFor(() =>
+      expect(overlayProps.at(-1)!.captionStyleId).toBe("typewriter"),
+    );
+    expect(audioPause).not.toHaveBeenCalled();
+    expect(audioPlay.mock.calls.length).toBe(playsAfterStart);
+
+    // The visible VoiceOverPanel player plays the same narration URL: starting
+    // it pauses the hidden audio AND the paired video, so captions stop too.
+    fireEvent.play(screen.getByTestId("voice-over-preview"));
+    await waitFor(() => expect(videoPause).toHaveBeenCalled());
+    expect(audioPlay.mock.calls.length).toBe(playsAfterStart);
+  });
+
+  it("keeps narration playing when the original-volume slider moves mid-playback", async () => {
+    await openComposer();
+    await attachVideo();
+    await generateTimedVoiceOver();
+
+    const audio = (await screen.findByLabelText(
+      "Narration preview audio",
+    )) as HTMLAudioElement;
+    const video = document.querySelector("video")!;
+    const audioPlay = vi.fn(() => Promise.resolve());
+    const audioPause = vi.fn();
+    Object.defineProperty(audio, "play", {
+      configurable: true,
+      value: audioPlay,
+    });
+    Object.defineProperty(audio, "pause", {
+      configurable: true,
+      value: audioPause,
+    });
+
+    fireEvent.play(video);
+    await waitFor(() => expect(audioPlay).toHaveBeenCalled());
+    expect(video.volume).toBeCloseTo(0.25);
+
+    // Moving the slider updates the video's volume but must not tear down the
+    // narration listeners: the old cleanup paused the audio mid-playback while
+    // the video kept playing, freezing the captions at the slider's frame.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Raise original volume" }),
+    );
+    await waitFor(() => expect(video.volume).toBeCloseTo(0.75));
+    expect(audioPause).not.toHaveBeenCalled();
+
+    // The listeners are still attached: pausing the video pauses narration.
+    fireEvent.pause(video);
+    expect(audioPause).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits disabled subtitles from the narrated photo bake", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/tts") return timedAudioResponse();
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    await openComposer();
+    await attachImage(2);
+    await generateTimedVoiceOver();
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "typewriter" },
+    });
+    fireEvent.click(screen.getByRole("switch", { name: /Animated subtitles/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalled(),
+    );
+    expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledWith(
+      expect.objectContaining({ captionCues: [], captionStyleId: "typewriter" }),
+    );
+    expect(screen.queryByRole("combobox", { name: /Subtitle animation/ })).toBeNull();
   });
 
   it("swaps the photo grid for the live slideshow once narration is ready", async () => {

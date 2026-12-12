@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -35,6 +36,7 @@ import {
   VoiceOverPanel,
   type VoiceOverAudio,
 } from '@/components/compose/voice-over-panel';
+import { NarrationCaptionControls } from '@/components/compose/narration-caption-controls';
 import {
   NarrationModeSelector,
   type NarrationMode,
@@ -73,6 +75,7 @@ import {
 } from '@/lib/format';
 import { stageUpload } from '@/lib/stage-client';
 import { deleteStagedBlob } from '@/lib/blob-cleanup';
+import { pauseOtherAudio } from '@/lib/media-playback';
 import {
   DEFAULT_AVATAR_ID,
   getAvatar,
@@ -101,6 +104,7 @@ import {
   isVoiceForProvider,
   providerSupportsLanguage,
   providerSupportsSpeed,
+  providerSupportsWordBoundaries,
   readAssemblyAiVoiceIds,
   readElevenLabsVoiceIds,
   type TtsProviderId,
@@ -129,10 +133,23 @@ import {
   type PresetSlot,
   type PresetValues,
 } from '@/lib/videos/presets';
+import {
+  buildNarrationCaptionCues,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
+} from '@/lib/narration-captions';
+import {
+  normalizeTtsWordBoundaries,
+  type TtsWordBoundary,
+} from '@/lib/tts/boundaries';
 import type {
   VideoSlotLoops,
   VideoSlotSelection,
 } from '@/components/videos/video-animation-picker';
+
+// Stable identity: a fresh `[]` each render would re-run the preview overlay
+// and slideshow paint effects on every keystroke while subtitles are off.
+const NO_CAPTION_CUES: NarrationCaptionCue[] = [];
 
 const MAX_IMAGES = 10;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -305,6 +322,9 @@ function ComposeWorkspace() {
   const [speechSpeed, setSpeechSpeed] = useState(1);
   const [originalVolume, setOriginalVolume] = useState(0.25);
   const [narration, setNarration] = useState<VoiceOverAudio | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [captionStyleId, setCaptionStyleId] =
+    useState<NarrationCaptionStyleId>('bounce');
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [ttsError, setTtsError] = useState('');
   const ttsSequence = useRef(0);
@@ -564,6 +584,9 @@ function ComposeWorkspace() {
           voiceId: requestVoiceId,
           speed: requestSpeed,
           language,
+          includeWordBoundaries:
+            subtitlesEnabled &&
+            providerSupportsWordBoundaries(requestProvider, requestVoiceId),
         }),
         signal: controller.signal,
       });
@@ -573,7 +596,37 @@ function ComposeWorkspace() {
           data?.error ?? 'The voice-over could not be generated. Please try again.'
         );
       }
-      const blob = await response.blob();
+      if (requestId !== ttsSequence.current) return;
+      const responseProvider = response.headers?.get('X-TTS-Provider');
+      const responseVoice = response.headers?.get('X-TTS-Voice');
+      if (
+        (responseProvider && responseProvider !== requestProvider) ||
+        (responseVoice && responseVoice !== requestVoiceId)
+      ) {
+        throw new Error(
+          'Voice-over settings changed while generating. Regenerate the voice-over.'
+        );
+      }
+      let blob: Blob;
+      let wordBoundaries: TtsWordBoundary[] | undefined;
+      if (response.headers.get('Content-Type')?.includes('multipart/form-data')) {
+        const formData = await response.formData();
+        const audio = formData.get('audio');
+        const metadata = formData.get('metadata');
+        if (!(audio instanceof Blob) || typeof metadata !== 'string') {
+          throw new Error('The speech service returned an invalid audio response.');
+        }
+        let parsed: { wordBoundaries?: unknown };
+        try {
+          parsed = JSON.parse(metadata) as { wordBoundaries?: unknown };
+        } catch {
+          throw new Error('The speech service returned invalid audio metadata.');
+        }
+        wordBoundaries = normalizeTtsWordBoundaries(parsed.wordBoundaries);
+        blob = audio;
+      } else {
+        blob = await response.blob();
+      }
       if (!blob.size) {
         throw new Error('The speech service returned no audio. Please try again.');
       }
@@ -590,6 +643,7 @@ function ComposeWorkspace() {
         language,
         speed: requestSpeed,
         duration: 0,
+        wordBoundaries,
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
@@ -1141,6 +1195,12 @@ function ComposeWorkspace() {
     }
     const bakeId = ++bakeSequence.current;
     const ownsBake = () => bakeId === bakeSequence.current;
+    const captionCues =
+      subtitlesEnabled &&
+      providerSupportsWordBoundaries(narration.provider, narration.voiceId) &&
+      narration.wordBoundaries?.length
+        ? buildNarrationCaptionCues(narration.wordBoundaries)
+        : [];
     setBaking(true);
     setBakePct(0);
     try {
@@ -1154,6 +1214,8 @@ function ComposeWorkspace() {
             values: animValues,
             aspectRatio: '16:9',
             narration: narration.blob,
+            captionCues,
+            captionStyleId,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1163,6 +1225,8 @@ function ComposeWorkspace() {
           finalized = await bakeAndFinalizeNarratedSlideshow({
             images,
             narration: narration.blob,
+            captionCues,
+            captionStyleId,
             showWaveform,
             presetId: slideshowPresetId,
             loopPhotos,
@@ -1956,6 +2020,84 @@ function ComposeWorkspace() {
   const slideshowPeaks = useNarrationPeaks(
     bakesSlideshow && voiceOverReady && narration ? narration.blob : null
   );
+  const captionCues = useMemo(
+    () =>
+      narration?.wordBoundaries?.length
+        ? buildNarrationCaptionCues(narration.wordBoundaries)
+        : [],
+    [narration]
+  );
+  const previewSubtitles = Boolean(
+    subtitlesEnabled &&
+      voiceOverReady &&
+      providerSupportsWordBoundaries(ttsProvider, voiceOverVoiceId) &&
+      captionCues.length
+  );
+  const previewNarrationRef = useRef<HTMLAudioElement | null>(null);
+  const [previewNarration, setPreviewNarration] =
+    useState<HTMLAudioElement | null>(null);
+  const previewNarrationUrl = voiceOverReady ? narration?.url : null;
+  // Stable ref callback: an inline one is re-created every render, so React
+  // detaches and reattaches it each time — a null pass through the
+  // sync-effect cleanup pauses the narration while the video keeps playing
+  // and the captions freeze mid-playback.
+  const handlePreviewNarrationRef = useCallback(
+    (audio: HTMLAudioElement | null) => {
+      previewNarrationRef.current = audio;
+      setPreviewNarration(audio);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const video = previewVideoRef.current;
+    if (!video || !videoPreviewUrl) return;
+    video.volume = voiceOverReady ? originalVolume : 1;
+  }, [videoPreviewUrl, voiceOverReady, originalVolume, previewNarration]);
+
+  useEffect(() => {
+    const video = previewVideoRef.current;
+    const audio = previewNarration;
+    if (!video || !audio || !videoPreviewUrl) return;
+    // Volume lives in the effect above: rebinding this one on an
+    // `originalVolume` change would pause the narration mid-playback while the
+    // video keeps playing, freezing the captions at the slider's frame.
+    const syncPlay = () => {
+      if (Number.isFinite(audio.duration) && video.currentTime >= audio.duration) {
+        return;
+      }
+      // VoiceOverPanel's visible player and the slideshow frame play this same
+      // narration URL: pause them so only one element speaks at once.
+      pauseOtherAudio(audio);
+      audio.currentTime = video.currentTime;
+      void audio.play().catch(() => {
+        // VoiceOverPanel's visible audio player remains available when browser
+        // autoplay policy blocks preview playback.
+      });
+    };
+    const syncSeek = () => {
+      audio.currentTime = Math.min(
+        video.currentTime,
+        Number.isFinite(audio.duration) ? audio.duration : Infinity
+      );
+      // Seeking while playing fires `seeked`, not another `play`: resume the
+      // narration too, otherwise the video advances with frozen captions.
+      if (!video.paused && !video.ended) syncPlay();
+    };
+    const pauseNarration = () => audio.pause();
+    video.addEventListener('play', syncPlay);
+    video.addEventListener('pause', pauseNarration);
+    video.addEventListener('seeked', syncSeek);
+    video.addEventListener('ended', syncSeek);
+    return () => {
+      video.removeEventListener('play', syncPlay);
+      video.removeEventListener('pause', pauseNarration);
+      video.removeEventListener('seeked', syncSeek);
+      video.removeEventListener('ended', syncSeek);
+      audio.pause();
+    };
+  }, [previewNarration, videoPreviewUrl]);
+
   let narrationUnavailableReason: string | undefined;
   if (narrationMode === 'avatar') {
     if (!speechText) narrationUnavailableReason = 'Write a draft for the avatar';
@@ -2234,7 +2376,33 @@ function ComposeWorkspace() {
                               current ? { ...current, duration } : current
                             )
                           }
-                        />
+                          onPlay={() => previewVideoRef.current?.pause()}
+                        >
+                          {providerSupportsWordBoundaries(
+                            ttsProvider,
+                            voiceOverVoiceId
+                          ) ? (
+                            <NarrationCaptionControls
+                              enabled={subtitlesEnabled}
+                              onEnabledChange={setSubtitlesEnabled}
+                              styleId={captionStyleId}
+                              onStyleChange={setCaptionStyleId}
+                              mediaLabel={
+                                images.length && !videoFile
+                                  ? 'photo slideshow'
+                                  : 'video'
+                              }
+                              disabled={
+                                editorLocked ||
+                                drafting ||
+                                publishing ||
+                                scheduling ||
+                                deleting ||
+                                ttsGenerating
+                              }
+                            />
+                          ) : null}
+                        </VoiceOverPanel>
                       ) : null}
                       {narrationMode === 'avatar' ? (
                         <TalkingAvatarPanel
@@ -2796,7 +2964,24 @@ function ComposeWorkspace() {
                           slots={animSlots}
                           loops={animLoops}
                           values={animValues}
+                          audioRef={
+                            previewSubtitles ? previewNarrationRef : undefined
+                          }
+                          captionCues={
+                            previewSubtitles ? captionCues : NO_CAPTION_CUES
+                          }
+                          captionStyleId={captionStyleId}
                         />
+                        {previewNarrationUrl ? (
+                          <audio
+                            key={previewNarrationUrl}
+                            ref={handlePreviewNarrationRef}
+                            src={previewNarrationUrl}
+                            preload="metadata"
+                            className="sr-only"
+                            aria-label="Narration preview audio"
+                          />
+                        ) : null}
                       </MediaPreviewMedia>
                     </MediaPreviewCard>
                   ) : (
@@ -2816,6 +3001,16 @@ function ComposeWorkspace() {
                             peaks={slideshowPeaks}
                             showWaveform={voiceOverReady && showWaveform}
                             loopPhotos={loopPhotos}
+                            narrationUrl={
+                              voiceOverReady ? narration?.url : null
+                            }
+                            narrationDuration={
+                              voiceOverReady ? narration?.duration : 0
+                            }
+                            captionCues={
+                              previewSubtitles ? captionCues : NO_CAPTION_CUES
+                            }
+                            captionStyleId={captionStyleId}
                           />
                         ) : undefined
                       }

@@ -1,6 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Pause, Play } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
 import {
   drawSlideshowFrame,
   SLIDESHOW_HEIGHT,
@@ -11,6 +24,7 @@ import {
   drawNarrationWaveform,
   WAVEFORM_BAR_COUNT,
 } from "@/lib/videos/waveform";
+import { pauseOtherAudio } from "@/lib/media-playback";
 
 export { useNarrationPeaks } from "@/components/tts/use-narration-peaks";
 
@@ -20,6 +34,22 @@ const DESIGN = { w: SLIDESHOW_WIDTH, h: SLIDESHOW_HEIGHT };
 
 /** Seconds each photo gets in the looping preview, mirroring the picker. */
 const PREVIEW_WINDOW_SECONDS = 2.4;
+
+function subscribeReducedMotion(callback: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+  media.addEventListener("change", callback);
+  return () => media.removeEventListener("change", callback);
+}
+
+function reducedMotionSnapshot() {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const serverReducedMotion = () => false;
 
 function loadImage(source: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -43,6 +73,10 @@ export function SlideshowCanvasFrame({
   peaks,
   showWaveform,
   loopPhotos,
+  narrationUrl = null,
+  narrationDuration = 0,
+  captionCues = [],
+  captionStyleId = "bounce",
 }: {
   images: string[];
   presetId: string;
@@ -51,8 +85,30 @@ export function SlideshowCanvasFrame({
   showWaveform: boolean;
   /** Repeat the photos instead of stretching them across the narration. */
   loopPhotos: boolean;
+  narrationUrl?: string | null;
+  narrationDuration?: number;
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Offscreen design canvas reused across paints: with narration the paint
+  // effect re-runs on every playhead tick, so allocating a 1920×1080 canvas
+  // per frame would churn ~8MB of backing store 60 times a second.
+  const designCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const hasNarration = Boolean(narrationUrl);
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  // The audio element's own metadata duration, not VoiceOverPanel's estimate:
+  // before it lands, the prop may be 0 and previewDuration falls back to the
+  // photo-loop duration, which would stop the playhead while narration plays.
+  const [audioDuration, setAudioDuration] = useState(0);
+  const playheadRef = useRef(playhead);
+  const reducedMotion = useSyncExternalStore(
+    subscribeReducedMotion,
+    reducedMotionSnapshot,
+    serverReducedMotion,
+  );
   // Everything a painted frame depends on. The rAF loop reads it on every
   // tick, so preset/toggle/peaks edits apply without restarting the loop.
   const live = useRef({
@@ -60,6 +116,8 @@ export function SlideshowCanvasFrame({
     peaks,
     showWaveform,
     loopPhotos,
+    captionCues,
+    captionStyleId,
     photos: [] as HTMLImageElement[],
   });
   // Bumped when a photo batch finishes loading so the static (reduced-motion)
@@ -70,10 +128,53 @@ export function SlideshowCanvasFrame({
   const imagesRef = useRef(images);
   const sourceKey = images.join("\u0000");
 
+  const previewDuration =
+    hasNarration && (audioDuration > 0 || narrationDuration > 0)
+      ? Math.max(audioDuration, narrationDuration)
+      : durationFor(images.length, loopPhotos);
+  // Until either metadata source lands, don't let Play start a rAF loop that
+  // would clamp to the short photo-loop fallback duration.
+  const durationKnown =
+    !hasNarration || audioDuration > 0 || narrationDuration > 0;
+
+  useLayoutEffect(() => {
+    playheadRef.current = playhead;
+  }, [playhead]);
+
   useEffect(() => {
     imagesRef.current = images;
-    live.current = { ...live.current, presetId, peaks, showWaveform, loopPhotos };
+    live.current = {
+      ...live.current,
+      presetId,
+      peaks,
+      showWaveform,
+      loopPhotos,
+      captionCues,
+      captionStyleId,
+    };
   });
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    audio?.pause();
+    if (audio) audio.currentTime = 0;
+    playheadRef.current = 0;
+    setPlayhead(0);
+    setPlaying(false);
+    setAudioDuration(0);
+  }, [narrationUrl]);
+
+  useEffect(() => {
+    if (hasNarration && !reducedMotion) return;
+    audioRef.current?.pause();
+    setPlaying(false);
+  }, [hasNarration, reducedMotion]);
+
+  useEffect(() => {
+    if (hasNarration && !playing) audioRef.current?.pause();
+  }, [hasNarration, playing]);
+
+  useEffect(() => () => audioRef.current?.pause(), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -97,21 +198,24 @@ export function SlideshowCanvasFrame({
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    const design = document.createElement("canvas");
-    design.width = DESIGN.w;
-    design.height = DESIGN.h;
+    let design = designCanvasRef.current;
+    if (!design) {
+      design = document.createElement("canvas");
+      design.width = DESIGN.w;
+      design.height = DESIGN.h;
+      designCanvasRef.current = design;
+    }
     const designContext = design.getContext("2d");
     if (!designContext) return;
-
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const paint = (elapsed: number) => {
       const state = live.current;
       const photos = state.photos;
       const count = photos.length || imagesRef.current.length;
-      const duration = durationFor(count, state.loopPhotos);
+      const duration =
+        hasNarration && (audioDuration > 0 || narrationDuration > 0)
+          ? Math.max(audioDuration, narrationDuration)
+          : durationFor(count, state.loopPhotos);
       const barPeaks =
         state.peaks ?? new Array(WAVEFORM_BAR_COUNT).fill(0.5);
       const { w, h } = DESIGN;
@@ -138,9 +242,26 @@ export function SlideshowCanvasFrame({
           duration: photos.length ? duration : 1,
         });
       }
+      if (state.captionCues.length) {
+        designContext.save();
+        drawNarrationCaptions(designContext, state.captionCues, elapsed * 1000, {
+          width: w,
+          height: h,
+          fontSize: Math.round(w * 0.035),
+          styleId: state.captionStyleId,
+        });
+        designContext.restore();
+      }
       context.clearRect(0, 0, BOX.w, BOX.h);
       context.drawImage(design, 0, 0, BOX.w, BOX.h);
     };
+
+    // Narration is a user-driven timeline, not a detached decorative loop:
+    // its audio clock drives the photos and the exact-word captions together.
+    if (hasNarration) {
+      paint(playhead);
+      return;
+    }
 
     if (reducedMotion) {
       paint(
@@ -160,20 +281,138 @@ export function SlideshowCanvasFrame({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-    // `presetId`, `peaks` and the toggle are read through `live`, so those
-    // edits apply without restarting the loop. The loop restarts when the
-    // photos change or land, so elapsed time starts from a real first frame.
-  }, [sourceKey, photosReady]);
+    // In the animated (non-narration) loop the style props are read through
+    // `live` each tick, so edits apply without restarting the loop. The
+    // narration branch only paints when this effect re-runs, though: while
+    // paused there is no tick, so the style props must also be dependencies
+    // or caption-style/waveform edits never show on a paused canvas.
+  }, [
+    sourceKey,
+    photosReady,
+    playhead,
+    hasNarration,
+    narrationDuration,
+    audioDuration,
+    reducedMotion,
+    presetId,
+    peaks,
+    showWaveform,
+    loopPhotos,
+    captionCues,
+    captionStyleId,
+  ]);
+
+  useEffect(() => {
+    if (!hasNarration || !playing || reducedMotion) return;
+    let frame = 0;
+    const tick = () => {
+      const time = audioRef.current?.currentTime ?? playheadRef.current;
+      setPlayhead(Math.min(previewDuration, time));
+      if (time < previewDuration) frame = requestAnimationFrame(tick);
+      else setPlaying(false);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [hasNarration, playing, reducedMotion, previewDuration]);
+
+  function playPreview() {
+    if (reducedMotion || !hasNarration) return;
+    if (!durationKnown) return;
+    const nextTime = playhead >= previewDuration - 0.02 ? 0 : playhead;
+    const audio = audioRef.current;
+    if (!audio) return;
+    playheadRef.current = nextTime;
+    setPlayhead(nextTime);
+    audio.currentTime = Math.min(nextTime, audio.duration || previewDuration);
+    setPlaying(true);
+    void audio.play().catch(() => setPlaying(false));
+  }
+
+  function seekPreview(value: number) {
+    if (!durationKnown) return;
+    const nextTime = Math.max(0, Math.min(previewDuration, value));
+    const audio = audioRef.current;
+    if (audio) {
+      audio.currentTime = Math.min(nextTime, audio.duration || previewDuration);
+      if (nextTime >= previewDuration) {
+        audio.pause();
+        setPlaying(false);
+      }
+    }
+    playheadRef.current = nextTime;
+    setPlayhead(nextTime);
+  }
 
   return (
-    <canvas
-      ref={canvasRef}
-      width={BOX.w}
-      height={BOX.h}
-      aria-label="Slideshow video preview"
-      role="img"
-      className="block aspect-video h-auto w-full"
-    />
+    <div>
+      <canvas
+        ref={canvasRef}
+        width={BOX.w}
+        height={BOX.h}
+        aria-label="Slideshow video preview"
+        role="img"
+        className="block aspect-video h-auto w-full"
+      />
+      {hasNarration ? (
+        <>
+          <div className="mt-2 flex items-center gap-2 text-neutral-600">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={playing ? () => setPlaying(false) : playPreview}
+              disabled={reducedMotion || (!playing && !durationKnown)}
+              className="min-h-11"
+            >
+              {playing ? (
+                <Pause className="mr-1.5 size-3.5" aria-hidden />
+              ) : (
+                <Play className="mr-1.5 size-3.5" aria-hidden />
+              )}
+              {playing ? "Pause" : "Play"}
+            </Button>
+            <input
+              type="range"
+              min={0}
+              max={previewDuration}
+              step={0.1}
+              value={playhead}
+              onChange={(event) => seekPreview(Number(event.target.value))}
+              disabled={reducedMotion || !durationKnown}
+              aria-label="Slideshow preview position"
+              className="h-2 min-w-0 flex-1 cursor-pointer accent-primary disabled:opacity-50"
+            />
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+              {playhead.toFixed(1)} / {previewDuration.toFixed(1)}s
+            </span>
+          </div>
+          <audio
+            ref={audioRef}
+            src={narrationUrl ?? undefined}
+            preload="metadata"
+            className="sr-only"
+            aria-label="Narration preview audio"
+            onLoadedMetadata={(event) => {
+              if (Number.isFinite(event.currentTarget.duration)) {
+                setAudioDuration(event.currentTarget.duration);
+              }
+            }}
+            onPlay={() => {
+              // VoiceOverPanel and the hidden video-preview <audio> share this
+              // narration URL: pause them so only one element speaks at once.
+              pauseOtherAudio(audioRef.current!);
+            }}
+            onEnded={() => setPlaying(false)}
+            onPause={() => setPlaying(false)}
+          />
+          {reducedMotion ? (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Reduced motion is on, so the slideshow preview stays static.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </div>
   );
 }
 

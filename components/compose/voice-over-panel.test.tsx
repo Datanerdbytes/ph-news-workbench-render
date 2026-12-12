@@ -7,7 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   VoiceOverPanel,
   type VoiceOverAudio,
@@ -60,6 +60,16 @@ const readyAudio: VoiceOverAudio = {
 };
 
 afterEach(cleanup);
+
+// jsdom's media methods are unimplemented; stub pause/play so playback events
+// don't log "Not implemented" and pause spies observe real calls.
+beforeEach(() => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("VoiceOverPanel", () => {
   it("keeps narration controls hidden until voice-over is enabled", () => {
@@ -311,6 +321,37 @@ describe("VoiceOverPanel", () => {
       screen.getByRole("button", { name: "Click again to remove this voice-over" }),
     );
     expect(panelProps.onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses other narration audio and notifies the host when its player starts", () => {
+    const onPlay = vi.fn();
+    render(
+      <>
+        {/* Stands in for the hidden video-preview / slideshow narration audio. */}
+        <audio src="blob:narration" aria-label="Narration preview audio" />
+        <VoiceOverPanel {...props({ audio: readyAudio, onPlay })} />
+      </>,
+    );
+    const hidden = screen.getByLabelText("Narration preview audio");
+    const panel = screen.getByLabelText("Voice-over preview");
+
+    // Own instance mocks: spying on a prototype-only `pause` just re-registers
+    // the shared prototype spy (calls would be attributed to both elements).
+    const hiddenPause = vi.fn();
+    const panelPause = vi.fn();
+    Object.defineProperty(hidden, "pause", {
+      configurable: true,
+      value: hiddenPause,
+    });
+    Object.defineProperty(panel, "pause", {
+      configurable: true,
+      value: panelPause,
+    });
+    fireEvent.play(panel);
+
+    expect(hiddenPause).toHaveBeenCalledTimes(1);
+    expect(panelPause).not.toHaveBeenCalled();
+    expect(onPlay).toHaveBeenCalledTimes(1);
   });
 
   it("announces stale narration and provider errors", () => {

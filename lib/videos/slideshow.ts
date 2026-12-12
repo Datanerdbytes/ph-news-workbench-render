@@ -14,6 +14,11 @@ import {
   DEFAULT_AVATAR_PLACEMENT,
   type AvatarPlacement,
 } from './composition';
+import {
+  drawNarrationCaptions,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
+} from '@/lib/narration-captions';
 import { computeNarrationPeaks, drawNarrationWaveform } from './waveform';
 import {
   drawSlideshowFrame,
@@ -28,6 +33,9 @@ const FPS = 30;
 export type NarratedSlideshowOptions = {
   images: string[];
   narration?: Blob;
+  /** Timed narration words drawn after the photo motion and waveform. */
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
   avatarUrl?: string;
   avatarPlacement?: AvatarPlacement;
   /** Draw the narration waveform pill over the photos (voice-over path only). */
@@ -66,6 +74,9 @@ export async function bakeNarratedSlideshow(
 ): Promise<Blob> {
   const hasNarration = Boolean(options.narration);
   const hasAvatar = Boolean(options.avatarUrl);
+  if (options.captionCues?.length && !hasNarration) {
+    throw new Error('Generate a voice-over before adding animated subtitles.');
+  }
   if (hasNarration === hasAvatar) {
     throw new Error('Choose either a voice-over or an avatar video for the slideshow.');
   }
@@ -115,6 +126,19 @@ export async function bakeNarratedSlideshow(
   }
 
   const avatar = loadedAvatar?.video;
+  const drawingContext = context;
+  function drawSlideshowCaptions(elapsed: number) {
+    if (!options.captionCues?.length) return;
+    drawingContext.save();
+    drawNarrationCaptions(drawingContext, options.captionCues, elapsed * 1000, {
+      width: WIDTH,
+      height: HEIGHT,
+      // Match the video bake: the same proportion of the widescreen frame.
+      fontSize: Math.round(WIDTH * 0.035),
+      styleId: options.captionStyleId,
+    });
+    drawingContext.restore();
+  }
   // The waveform rides the narration path only (narration and avatar are
   // mutually exclusive), and bars come from the real decoded TTS audio.
   const waveformPeaks =
@@ -191,6 +215,7 @@ export async function bakeNarratedSlideshow(
         duration: audioMix.duration,
       });
     }
+    drawSlideshowCaptions(0);
     recorder.start(250);
     if (hasAvatar) audioMix.startAvatar();
     else audioMix.startNarration();
@@ -269,6 +294,7 @@ export async function bakeNarratedSlideshow(
                 duration: audioMix.duration,
               });
             }
+            drawSlideshowCaptions(elapsed);
             options.onProgress?.(Math.min(1, elapsed / audioMix.duration));
           }
           finishIfReady();

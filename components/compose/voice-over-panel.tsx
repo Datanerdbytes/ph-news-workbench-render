@@ -28,6 +28,7 @@ import {
 import { MAX_TTS_SPEED, MIN_TTS_SPEED } from "@/lib/tts/voices";
 import type { TtsWordBoundary } from "@/lib/tts/boundaries";
 import { computeNarrationPeaks } from "@/lib/videos/waveform";
+import { pauseOtherAudio } from "@/lib/media-playback";
 import { cn } from "@/lib/utils";
 
 export type VoiceOverAudio = {
@@ -74,6 +75,9 @@ type VoiceOverPanelProps = {
   onGenerate: () => void;
   onRemove: () => void;
   onDurationChange: (duration: number) => void;
+  /** Invoked when this player starts, so a host can pause its paired media
+   * (e.g. Compose pauses the video so its captions stop with the narration). */
+  onPlay?: () => void;
   onCancel?: () => void;
   children?: ReactNode;
   description?: string;
@@ -120,6 +124,7 @@ export function VoiceOverPanel({
   onGenerate,
   onRemove,
   onDurationChange,
+  onPlay,
   onCancel,
   children,
   description = "Narrate the current draft and bake it into your photo or video.",
@@ -397,6 +402,13 @@ export function VoiceOverPanel({
                 if (Number.isFinite(event.currentTarget.duration)) {
                   onDurationChange(event.currentTarget.duration);
                 }
+              }}
+              onPlay={(event) => {
+                // The hidden video-preview audio and the slideshow frame play
+                // this same narration URL: pause them (and the host's paired
+                // media) so this narration never doubles or triples up.
+                pauseOtherAudio(event.currentTarget);
+                onPlay?.();
               }}
               className="h-11 w-full"
               aria-label="Voice-over preview"

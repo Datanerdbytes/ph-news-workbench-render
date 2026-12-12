@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SlideshowCanvasFrame } from "./slideshow-post-preview";
+import { drawNarrationCaptions } from "@/lib/narration-captions";
 
 const { drawSlideshowFrame, drawNarrationWaveform } = vi.hoisted(() => ({
   drawSlideshowFrame: vi.fn(),
   drawNarrationWaveform: vi.fn(),
+}));
+
+vi.mock("@/lib/narration-captions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/narration-captions")>()),
+  drawNarrationCaptions: vi.fn(),
 }));
 
 vi.mock("@/lib/videos/slideshow-presets", () => ({
@@ -60,7 +66,14 @@ beforeEach(() => {
     frames = frames.filter((frame) => frame.id !== id);
   });
   vi.spyOn(performance, "now").mockReturnValue(0);
-  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }),
+  );
   // jsdom canvases have no 2D context; give both the visible canvas and the
   // offscreen design canvas a stub so the effect gets past its guards.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -68,7 +81,11 @@ beforeEach(() => {
     drawImage: vi.fn(),
     fillRect: vi.fn(),
     fillStyle: "",
+    save: vi.fn(),
+    restore: vi.fn(),
   } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 });
 
 afterEach(() => {
@@ -189,8 +206,245 @@ describe("SlideshowCanvasFrame", () => {
     expect(drawSlideshowFrame.mock.calls[0][2]).toBe(7.5);
   });
 
+  it("draws the chosen caption animation from the narration playhead", async () => {
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await photosLoaded();
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    audio.currentTime = 1.25;
+    await act(async () => pushFrame());
+
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1250,
+      { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+    expect(drawSlideshowFrame).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1.25,
+      4,
+      expect.anything(),
+      "straight",
+      { loop: false },
+    );
+  });
+
+  it("repaints a paused narration canvas when caption style or waveform changes", async () => {
+    const { rerender } = render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="bounce"
+      />,
+    );
+    await photosLoaded();
+    vi.mocked(drawNarrationCaptions).mockClear();
+    vi.mocked(drawNarrationWaveform).mockClear();
+
+    // Change the caption style while paused: no rAF tick runs, so the paint
+    // effect must re-run from the changed props themselves.
+    rerender(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.any(Array),
+        0,
+        expect.objectContaining({ styleId: "wave" }),
+      ),
+    );
+
+    // Toggling the waveform on while paused repaints too.
+    vi.mocked(drawNarrationWaveform).mockClear();
+    rerender(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[]}
+        captionStyleId="wave"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(drawNarrationWaveform).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ peaks: [0.2, 0.8] }),
+      ),
+    );
+  });
+
+  it("disables Play until the narration duration is known, then uses audio metadata", async () => {
+    // VoiceOverPanel hasn't reported a duration yet (prop is 0): the playhead
+    // must not fall back to the 4s photo-loop duration and stop mid-narration.
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={0}
+      />,
+    );
+    await photosLoaded();
+    const play = screen.getByRole("button", { name: "Play" });
+    expect(play).toBeDisabled();
+
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    Object.defineProperty(audio, "duration", { configurable: true, value: 12 });
+    fireEvent.loadedMetadata(audio);
+
+    expect(play).toBeEnabled();
+    expect(screen.getByText(/\/ 12\.0s/)).toBeInTheDocument();
+  });
+
+  it("pauses the other narration players when the slideshow audio starts", async () => {
+    const { container } = render(
+      <>
+        {/* Stands in for VoiceOverPanel's visible player on the same URL. */}
+        <audio src="blob:narration" aria-label="Voice-over preview" />
+        <SlideshowCanvasFrame
+          images={["photo-1"]}
+          presetId="straight"
+          peaks={null}
+          showWaveform={false}
+          loopPhotos={false}
+          narrationUrl="blob:narration"
+          narrationDuration={4}
+        />
+      </>,
+    );
+    await photosLoaded();
+    const [panelAudio, slideshowAudio] = Array.from(
+      container.querySelectorAll("audio"),
+    );
+    // Own instance mocks: spying on a prototype-only `pause` just re-registers
+    // the shared prototype spy (calls would be attributed to both elements).
+    const panelPause = vi.fn();
+    const slideshowPause = vi.fn();
+    Object.defineProperty(panelAudio, "pause", {
+      configurable: true,
+      value: panelPause,
+    });
+    Object.defineProperty(slideshowAudio, "pause", {
+      configurable: true,
+      value: slideshowPause,
+    });
+
+    fireEvent.play(slideshowAudio);
+    // The other player is paused; the playing element itself is skipped.
+    expect(panelPause).toHaveBeenCalledTimes(1);
+    expect(slideshowPause).not.toHaveBeenCalled();
+
+    fireEvent.pause(slideshowAudio);
+    expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
+  });
+
+  it("reuses the offscreen design canvas across narration playback frames", async () => {
+    // Spy before render: the design canvas is first allocated by the initial
+    // paint effect, and spying later would miss that allocation. Count only
+    // the effect's own allocations — React also createElement's the visible
+    // host <canvas> during the render commit.
+    const createElement = vi.spyOn(document, "createElement");
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+      />,
+    );
+    await photosLoaded();
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+
+    // Each tick moves the playhead and re-runs the paint effect; the 1920×1080
+    // design canvas must be allocated once, not once per frame.
+    for (let tick = 1; tick <= 5; tick += 1) {
+      audio.currentTime = tick * 0.1;
+      await act(async () => pushFrame());
+    }
+
+    // Exactly two canvases: React's host <canvas> created during the render
+    // commit, plus the paint effect's offscreen design canvas allocated once
+    // on the first paint and reused for every subsequent frame. Before the
+    // fix each playhead tick allocated a fresh 1920×1080 design canvas.
+    const canvases = createElement.mock.calls.filter(
+      ([tag]) => tag === "canvas",
+    );
+    expect(canvases).toHaveLength(2);
+  });
+
   it("renders one static frame under prefers-reduced-motion", async () => {
-    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
+    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     render(
       <SlideshowCanvasFrame
         images={["photo-1"]}
