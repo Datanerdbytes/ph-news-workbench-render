@@ -96,10 +96,27 @@ export async function GET(request: Request, context: Context) {
       status: 200,
       headers,
     });
-  } catch {
+  } catch (error) {
+    // A stale job row whose blob was removed (e.g. regenerated avatar) must
+    // not look like a network failure — the client would keep retrying until
+    // its 60s timeout instead of telling the user to regenerate.
+    const missing =
+      error instanceof Error && /does not exist/i.test(error.message);
+    console.error("avatar media route failed", {
+      id,
+      blobUrl: job.blob_url,
+      error,
+    });
     return Response.json(
-      { error: "The avatar video could not be loaded." },
-      { status: 502, headers: { "Cache-Control": "private, no-store" } },
+      {
+        error: missing
+          ? "The avatar video file is no longer available. Regenerate the avatar."
+          : "The avatar video could not be loaded.",
+      },
+      {
+        status: missing ? 404 : 502,
+        headers: { "Cache-Control": "private, no-store" },
+      },
     );
   }
 }

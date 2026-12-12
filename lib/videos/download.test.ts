@@ -29,8 +29,15 @@ describe("downloadVideoFile", () => {
     expect(document.querySelector("a[download]")).toBeNull();
     expect(URL.revokeObjectURL).not.toHaveBeenCalled();
 
-    vi.runAllTimers();
+    // Pin the delay: Safari needs time past the initial task to consume the
+    // blob, so a regression back to 0ms (or any shorter timer) must fail here.
+    vi.advanceTimersByTime(0);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(999);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:download-url");
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
     click.mockRestore();
   });
 });
