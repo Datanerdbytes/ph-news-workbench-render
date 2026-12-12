@@ -8,10 +8,22 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { TtsProviderId } from "@/lib/tts/providers";
 import type { TtsVoiceId } from "@/lib/tts/voices";
 import { bakeAndFinalizeNarratedSlideshow } from "@/lib/videos/slideshow";
+import { bakeAndFinalizeVideo } from "@/lib/videos/bake";
+import { stripAudioInBrowser } from "@/lib/reels/browser-normalize";
+import { stageUpload } from "@/lib/stage-client";
 
 vi.mock("next/link", () => ({
   default: ({
@@ -52,7 +64,20 @@ vi.mock("@/components/facebook-connection", () => ({
 vi.mock("@/components/publishing/publish-page", () => ({
   ComposerCard: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
   FieldLabel: () => null,
-  FilePicker: () => null,
+  FilePicker: ({
+    id,
+    onPick,
+  }: {
+    id: string;
+    onPick: (file: File | null) => void;
+  }) => (
+    <input
+      id={id}
+      type="file"
+      accept="video/mp4,video/quicktime"
+      onChange={(event) => onPick(event.target.files?.[0] ?? null)}
+    />
+  ),
   PageSelector: () => null,
   defaultScheduleValue: () => "2026-11-27T09:00",
   mediaFileError: () => null,
@@ -84,7 +109,15 @@ vi.mock("@/components/compose/avatar-overlay-editor", () => ({
   AvatarOverlayEditor: () => null,
 }));
 vi.mock("@/components/videos/video-animation-picker", () => ({
-  VideoAnimationPicker: () => null,
+  VideoAnimationPicker: ({
+    onSelect,
+  }: {
+    onSelect: (slot: "start" | "middle" | "end", presetId: string | null) => void;
+  }) => (
+    <button type="button" onClick={() => onSelect("start", "cinema-title")}>
+      Add test animation
+    </button>
+  ),
 }));
 vi.mock("@/components/videos/video-animation-overlay", () => ({
   VideoAnimationOverlay: () => null,
@@ -132,6 +165,11 @@ vi.mock("@/lib/avatar/use-avatar-job-polling", () => ({
   useAvatarJobPolling: vi.fn(),
 }));
 vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn() }));
+vi.mock("@/lib/reels/browser-normalize", () => ({
+  stripAudioInBrowser: vi.fn().mockResolvedValue(
+    new File(["muted video"], "story.mp4", { type: "video/mp4" }),
+  ),
+}));
 vi.mock("@/lib/videos/slideshow", () => ({
   bakeAndFinalizeNarratedSlideshow: vi.fn().mockResolvedValue(
     new File(["video"], "narration.mp4", { type: "video/mp4" }),
@@ -320,10 +358,21 @@ async function openComposer() {
   // The selected story renders straight into the draft card; the draft
   // heading is the marker that a story is loaded.
   await screen.findByRole("heading", { name: "Draft" });
+  // The story-load effect clears media right after that first paint. Let it
+  // land so a clip attached by the test cannot be cleared underneath.
+  await act(async () => {});
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(stripAudioInBrowser).mockResolvedValue(
+    new File(["muted video"], "story.mp4", { type: "video/mp4" }),
+  );
+  vi.mocked(stageUpload).mockResolvedValue({
+    url: "https://example.com/narration.mp4",
+    pathname: "compose/narration.mp4",
+    contentType: "video/mp4",
+  });
   workspace = {
     ttsProvider: "azure",
     ttsConfigured: true,
@@ -389,6 +438,528 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("ComposePage mute audio", () => {
+  // Staging these clips is synchronous work, but a starved CI worker can
+  // stretch a render past the 5s default. Nothing here waits on the clock.
+  beforeAll(() => vi.setConfig({ testTimeout: 20_000 }));
+  afterAll(() => vi.resetConfig());
+
+  async function attachVideo() {
+    const file = new File(["video"], "story.mp4", { type: "video/mp4" });
+    // The story-load effect clears attachments once the selected story
+    // settles. If a loaded worker lets this query run before that effect
+    // flushes, the clip is reset; attach again now that the composer is quiet.
+    let attached = false;
+    for (let attempt = 0; attempt < 2 && !attached; attempt += 1) {
+      const input = document.querySelector<HTMLInputElement>("#compose-video");
+      expect(input).not.toBeNull();
+      fireEvent.change(input!, { target: { files: [file] } });
+      attached = await screen
+        .findByRole("switch", { name: "Mute audio" }, { timeout: 5_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+    }
+    expect(attached).toBe(true);
+    await waitFor(
+      () => expect(screen.getByText("Video ready")).toBeInTheDocument(),
+      { timeout: 5_000 },
+    );
+    return file;
+  }
+
+  async function publishDraft() {
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(stripAudioInBrowser).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(true),
+    );
+  }
+
+  function draftAndPublish() {
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+  }
+
+  it("fails closed when a muted animation loses its preview URL", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add test animation" }));
+    fireEvent.error(document.querySelector("video")!);
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("muted video preview is unavailable"),
+        }),
+      ),
+    );
+    expect(toastMock.error).toHaveBeenCalledTimes(1);
+    expect(stripAudioInBrowser).not.toHaveBeenCalled();
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("fails closed when a muted narration loses its video preview", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the narrated muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Generate voice-over" }));
+    await waitFor(
+      () => expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+      { timeout: GENERATION_TIMEOUT_MS },
+    );
+    fireEvent.error(document.querySelector("video")!);
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("muted video preview is unavailable"),
+        }),
+      ),
+    );
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("fails closed when a muted avatar composite loses its video preview", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/avatar/syntheses") {
+        return jsonResponse([
+          {
+            id: "avatar-1",
+            avatarId: "meg-formal",
+            voiceId: "en-PH-RosaNeural",
+            speed: 1,
+            text: "A draft for the muted avatar composite.",
+            status: "completed",
+            statusMessage: "",
+            progress: 1,
+            videoUrl: "https://example.com/avatar.mp4",
+            outputFormat: "mp4",
+            hasAlpha: false,
+            durationSeconds: 5,
+            error: null,
+            publishState: "ready",
+            createdAt: "2026-12-11T10:00:00.000Z",
+            updatedAt: "2026-12-11T10:01:00.000Z",
+          },
+        ]);
+      }
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the muted avatar composite." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled(),
+    );
+    fireEvent.error(document.querySelector("video")!);
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("muted video preview is unavailable"),
+        }),
+      ),
+    );
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("surfaces a staged-upload failure without posting the audible original", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add test animation" }));
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["muted animation"], "animated.mp4", { type: "video/mp4" }),
+    );
+    vi.mocked(stageUpload).mockRejectedValueOnce(new Error("Blob storage is down."));
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("uploading it failed"),
+        }),
+      ),
+    );
+    expect(toastMock.warning).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("labels a mute-only publish as muting audio", async () => {
+    vi.mocked(stripAudioInBrowser).mockImplementation(() => new Promise(() => {}));
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    expect(
+      await screen.findByRole("button", { name: /Muting audio/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("allows a third mute conversion only after a cancelled conversion finishes", async () => {
+    const pending: Array<() => void> = [];
+    vi.mocked(stripAudioInBrowser).mockImplementation(() =>
+      new Promise<File>((resolve) => {
+        pending.push(() => resolve(new File(["muted"], "story.mp4", { type: "video/mp4" })));
+      }),
+    );
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the scheduled muted video." },
+    });
+
+    async function startAndCancelSchedule(expectedCalls: number) {
+      fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+      fireEvent.change(screen.getByLabelText("Publish date and time"), {
+        target: { value: "2027-01-15T09:00" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm schedule" }));
+      await waitFor(() =>
+        expect(stripAudioInBrowser).toHaveBeenCalledTimes(expectedCalls),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Schedule" })).toBeEnabled(),
+      );
+    }
+
+    await startAndCancelSchedule(1);
+    await startAndCancelSchedule(2);
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    fireEvent.change(screen.getByLabelText("Publish date and time"), {
+      target: { value: "2027-01-15T09:00" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm schedule" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Scheduling failed",
+        expect.objectContaining({
+          description: "The previous media render is still finishing — try again in a moment.",
+        }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Schedule" })).toBeEnabled(),
+    );
+    expect(stripAudioInBrowser).toHaveBeenCalledTimes(2);
+    expect(pending).toHaveLength(2);
+
+    // Letting a conversion finish is asynchronous: the in-flight counter drops
+    // in a microtask after the mock resolves, so flush it before retrying.
+    await act(async () => {
+      pending.shift()!();
+    });
+    await startAndCancelSchedule(3);
+    expect(stripAudioInBrowser).toHaveBeenCalledTimes(3);
+    pending.forEach((resolve) => resolve());
+  });
+
+  it("does not let draining audio strips block a recorder bake", async () => {
+    vi.mocked(stripAudioInBrowser).mockImplementation(() => new Promise(() => {}));
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the scheduled muted video." },
+    });
+
+    async function startAndCancelSchedule(expectedCalls: number) {
+      fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+      fireEvent.change(screen.getByLabelText("Publish date and time"), {
+        target: { value: "2027-01-15T09:00" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm schedule" }));
+      await waitFor(() =>
+        expect(stripAudioInBrowser).toHaveBeenCalledTimes(expectedCalls),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Schedule" })).toBeEnabled(),
+      );
+    }
+
+    await startAndCancelSchedule(1);
+    await startAndCancelSchedule(2);
+
+    // Two strips are still draining, but they use their own budget: a
+    // recorder bake must not be refused with "render busy".
+    fireEvent.click(screen.getByRole("button", { name: "Add test animation" }));
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["muted animation"], "animated.mp4", { type: "video/mp4" }),
+    );
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(true),
+    );
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ originalAudioVolume: 0 }),
+    );
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it("renders oversized muted footage with animations instead of stripping it", async () => {
+    await openComposer();
+    const input = document.querySelector<HTMLInputElement>("#compose-video")!;
+    const file = new File(["video"], "large.mp4", { type: "video/mp4" });
+    Object.defineProperty(file, "size", { value: 257 * 1024 * 1024 });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText("Video ready")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add test animation" }));
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["muted animation"], "animated.mp4", { type: "video/mp4" }),
+    );
+
+    draftAndPublish();
+
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ originalAudioVolume: 0 }),
+    );
+    expect(stripAudioInBrowser).not.toHaveBeenCalled();
+    // The animation bake handles the mute, so the strip-size warning is stale.
+    expect(
+      screen.queryByText(/requires a clip up to 256 MB/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns about the strip size limit only when stripping is the plan", async () => {
+    await openComposer();
+    const input = document.querySelector<HTMLInputElement>("#compose-video")!;
+    const file = new File(["video"], "large.mp4", { type: "video/mp4" });
+    Object.defineProperty(file, "size", { value: 257 * 1024 * 1024 });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText("Video ready")).toBeInTheDocument());
+
+    // Nothing to warn about until muting a plain clip would need a strip.
+    expect(
+      screen.queryByText(/requires a clip up to 256 MB/),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    expect(screen.getByText(/requires a clip up to 256 MB/)).toBeInTheDocument();
+  });
+
+  it("strips the attached audio before publishing and mutes the preview", async () => {
+    await openComposer();
+    const file = await attachVideo();
+    expect(document.querySelector("video")).not.toHaveAttribute("muted");
+
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    expect(document.querySelector("video")).toHaveProperty("muted", true);
+    await publishDraft();
+
+    expect(stripAudioInBrowser).toHaveBeenCalledWith(
+      file,
+      file.name,
+      expect.any(Function),
+      { preserveAspect: true },
+    );
+    expect(stageUpload).toHaveBeenLastCalledWith(
+      expect.stringContaining("story.mp4"),
+      expect.objectContaining({ type: "video/mp4" }),
+      { contentType: "video/mp4" },
+    );
+    const request = fetchMock.mock.calls.find(([url]) => url === "/api/publish");
+    expect(JSON.parse(String(request![1]?.body))).toMatchObject({
+      videoUrl: "https://example.com/narration.mp4",
+    });
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+  });
+
+  it("preserves avatar speech while muting the attached footage", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/items") {
+        return jsonResponse({
+          rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }],
+        });
+      }
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/avatar/syntheses") {
+        return jsonResponse([{
+          id: "avatar-1",
+          avatarId: "meg-formal",
+          voiceId: "en-PH-RosaNeural",
+          speed: 1,
+          text: "A draft for the muted avatar composite.",
+          status: "completed",
+          statusMessage: "",
+          progress: 1,
+          videoUrl: "https://example.com/avatar.mp4",
+          outputFormat: "mp4",
+          hasAlpha: false,
+          durationSeconds: 5,
+          error: null,
+          publishState: "ready",
+          createdAt: "2026-12-11T10:00:00.000Z",
+          updatedAt: "2026-12-11T10:01:00.000Z",
+        }]);
+      }
+      if (url === "/api/publish") return jsonResponse({ page: { name: "Test Page" } });
+      throw new Error(`Unexpected request: ${url} ${init?.method ?? "GET"}`);
+    });
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the muted avatar composite." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled(),
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["avatar composite"], "composite.mp4", { type: "video/mp4" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        avatarUrl: "/api/avatar/syntheses/avatar-1/video",
+        originalAudioVolume: 0,
+      }),
+    );
+    expect(stripAudioInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("preserves narration speech while muting the attached footage", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the narrated muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Voice-over" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-over-loading")).toHaveTextContent("false"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Generate voice-over" }));
+    await waitFor(
+      () => expect(screen.getByTestId("voice-over-ready")).toHaveTextContent("true"),
+      { timeout: GENERATION_TIMEOUT_MS },
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["narrated video"], "narrated.mp4", { type: "video/mp4" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        narration: expect.anything(),
+        originalAudioVolume: 0,
+      }),
+    );
+    // The narration comes from the fetched audio, whose Blob realm differs
+    // between Node versions under jsdom — assert its shape, not its class.
+    const bakeOptions = vi.mocked(bakeAndFinalizeVideo).mock.calls[0][0];
+    expect(bakeOptions?.narration?.type).toBe("audio/mpeg");
+    expect(stripAudioInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("keeps mute enabled when scheduling instead of publishing", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A draft for the scheduled muted video." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    fireEvent.change(screen.getByLabelText("Publish date and time"), {
+      target: { value: "2027-01-15T09:00" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm schedule" }));
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/schedule")).toBe(true),
+    );
+    expect(stripAudioInBrowser).toHaveBeenCalled();
+    const request = fetchMock.mock.calls.find(([url]) => url === "/api/schedule");
+    expect(JSON.parse(String(request![1]?.body))).toMatchObject({
+      videoUrl: "https://example.com/narration.mp4",
+    });
+  });
+
+  it("does not publish the audible original if audio stripping fails", async () => {
+    vi.mocked(stripAudioInBrowser).mockRejectedValueOnce(new Error("Conversion failed."));
+    await openComposer();
+    await attachVideo();
+    fireEvent.click(screen.getByRole("switch", { name: "Mute audio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Do not publish this audible clip." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({ description: "Conversion failed." }),
+      ),
+    );
+    expect(toastMock.error).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+    // A failed conversion must release the render state so the user can retry.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled(),
+    );
+    expect(screen.queryByText(/Muting audio/)).not.toBeInTheDocument();
+  });
 });
 
 describe("ComposePage voice-over settings", () => {

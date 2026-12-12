@@ -46,6 +46,8 @@ type AvatarOverlayEditorProps = {
   onPlacementChange: (placement: AvatarPlacement) => void;
   originalAudioVolume: number;
   onOriginalAudioVolumeChange: (volume: number) => void;
+  /** Removes the footage audio without muting the avatar's speech. */
+  muteOriginalAudio?: boolean;
   transparent?: boolean;
   disabled: boolean;
 };
@@ -86,6 +88,7 @@ export function AvatarOverlayEditor({
   onPlacementChange,
   originalAudioVolume,
   onOriginalAudioVolumeChange,
+  muteOriginalAudio = false,
   transparent = false,
   disabled,
 }: AvatarOverlayEditorProps) {
@@ -129,8 +132,8 @@ export function AvatarOverlayEditor({
   useEffect(() => {
     const base = baseVideoRef.current;
     if (!base) return;
-    base.volume = isPlaying && duckOriginal ? safeVolume : 1;
-  }, [isPlaying, duckOriginal, safeVolume, baseVideoUrl]);
+    base.volume = muteOriginalAudio ? 0 : isPlaying && duckOriginal ? safeVolume : 1;
+  }, [isPlaying, duckOriginal, safeVolume, baseVideoUrl, muteOriginalAudio]);
 
   function beginDrag(
     event: PointerEvent<HTMLElement>,
@@ -402,8 +405,9 @@ export function AvatarOverlayEditor({
       >
         Drag to move or use the corner handle to resize. Keyboard: arrow keys move,
         Shift + arrows move faster, + / − resize, and Home resets the position.
-        Preview includes the avatar&apos;s audio and ducks the attached video while
-        the avatar speaks.
+        {muteOriginalAudio
+          ? "Preview includes the avatar's audio; the attached video is muted throughout."
+          : "Preview includes the avatar's audio and ducks the attached video while the avatar speaks."}
       </p>
 
       <div className="mt-4 space-y-4 border-t border-border/60 pt-3">
@@ -534,7 +538,7 @@ export function AvatarOverlayEditor({
           </label>
         </div>
 
-        {baseVideoUrl ? (
+        {baseVideoUrl && !muteOriginalAudio ? (
           <label className="block space-y-1.5 text-xs font-medium">
             <span className="flex items-center justify-between gap-2">
               Original video volume

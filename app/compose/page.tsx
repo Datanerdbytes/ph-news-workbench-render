@@ -24,6 +24,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -112,6 +113,8 @@ import {
 import { VideoAnimationPicker } from '@/components/videos/video-animation-picker';
 import { VideoAnimationOverlay } from '@/components/videos/video-animation-overlay';
 import { bakeAndFinalizeVideo } from '@/lib/videos/bake';
+import { stripAudioInBrowser } from '@/lib/reels/browser-normalize';
+import { MAX_BROWSER_AUDIO_STRIP_BYTES } from '@/lib/reels/limits';
 import { flattenTransparentAvatar } from '@/lib/videos/avatar-video';
 import { bakeAndFinalizeNarratedSlideshow } from '@/lib/videos/slideshow';
 import { DEFAULT_SLIDESHOW_PRESET_ID } from '@/lib/videos/slideshow-presets';
@@ -138,6 +141,12 @@ const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 // that render plus the composer's active one; a third attempt falls back to
 // the original clip until one drains instead of stacking recorders.
 const MAX_CONCURRENT_BAKES = 2;
+// Stripping audio is an ffmpeg.wasm job with no recorder, so it gets its own
+// budget: an abandoned conversion must not occupy a slot a real-time bake
+// needs (and vice versa).
+const MAX_CONCURRENT_STRIPS = 2;
+const MUTED_PREVIEW_ERROR =
+  'The muted video preview is unavailable. Reattach the clip or remove the overlay before publishing.';
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -151,9 +160,13 @@ function isAvatarJobActive(job: PublicAvatarJob | null): boolean {
 function publishButtonLabel(
   baking: boolean,
   bakePct: number | null,
-  publishing: boolean
+  publishing: boolean,
+  mutingAudioOnly = false
 ): string {
-  if (baking) return `Rendering ${Math.round((bakePct ?? 0) * 100)}%…`;
+  if (baking) {
+    const pct = `${Math.round((bakePct ?? 0) * 100)}%`;
+    return mutingAudioOnly ? `Muting audio ${pct}…` : `Rendering ${pct}…`;
+  }
   if (publishing) return 'Publishing…';
   return 'Publish';
 }
@@ -232,6 +245,9 @@ function ComposeWorkspace() {
   const [videoStagingFailed, setVideoStagingFailed] = useState(false);
   const [videoPct, setVideoPct] = useState<number | null>(null);
   const [videoPreviewFailed, setVideoPreviewFailed] = useState(false);
+  // Mutes the attached clip's own audio in the published post. Voice-over and
+  // avatar speech stay audible — only the footage's track is removed.
+  const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
   const [animSlots, setAnimSlots] = useState<VideoSlotSelection>({
     start: null,
     middle: null,
@@ -412,6 +428,7 @@ function ComposeWorkspace() {
   // the controls come back while the render drains.
   const bakeSequence = useRef(0);
   const rendersInFlight = useRef(0);
+  const stripsInFlight = useRef(0);
   // Read by the assistant's reply handler, which can fire long after the
   // render that started the request. Layout effects publish the lock during
   // the commit itself — before the browser can hand another task the reply
@@ -894,6 +911,11 @@ function ComposeWorkspace() {
     if (!dispatching) {
       scheduleAttempt.current += 1;
       scheduleRetry.cancel();
+      // A bake/strip still running belongs to the clip being replaced. Detach
+      // it so its progress and finally cannot write into the next attachment.
+      bakeSequence.current += 1;
+      setBaking(false);
+      setBakePct(null);
       // An abandoned attempt no longer owns the controls; its own finally will
       // skip the reset because the attempt id moved on.
       setScheduling(false);
@@ -906,6 +928,7 @@ function ComposeWorkspace() {
     setVideoPct(null);
     setVideoStagingFailed(false);
     setVideoPreviewFailed(false);
+    setMuteOriginalAudio(false);
     // Animations belong to the attached clip — never carry them to the next.
     setAnimSlots({ start: null, middle: null, end: null });
     setAnimLoops({ start: false, middle: false, end: false });
@@ -916,15 +939,73 @@ function ComposeWorkspace() {
     }
   }
 
+  /** Remove the footage's audio without re-encoding when no overlays require
+   * a real-time bake. Muting must never fall back to the audible original. */
+  async function mutedVideoUrl(isCurrent?: () => boolean): Promise<string | null> {
+    if (!videoUrl || !videoFile || !muteOriginalAudio) return videoUrl;
+    if (videoFile.size > MAX_BROWSER_AUDIO_STRIP_BYTES) {
+      throw new Error(
+        'Browser audio stripping supports clips up to 256 MB. Use a smaller clip, or add an animation, voice-over, or avatar to render the muted footage.'
+      );
+    }
+    // Count abandoned conversions too, so retries cannot stack unlimited
+    // ffmpeg work — but on a separate budget from the recorder bakes.
+    if (stripsInFlight.current >= MAX_CONCURRENT_STRIPS) {
+      throw new Error(
+        'The previous media render is still finishing — try again in a moment.'
+      );
+    }
+    const bakeId = ++bakeSequence.current;
+    const ownsBake = () => bakeId === bakeSequence.current;
+    setBaking(true);
+    setBakePct(0);
+    stripsInFlight.current += 1;
+    try {
+      let finalized: File;
+      try {
+        finalized = await stripAudioInBrowser(
+          videoFile,
+          videoFile.name,
+          (pct) => {
+            if (ownsBake()) setBakePct(pct);
+          },
+          { preserveAspect: true }
+        );
+      } finally {
+        stripsInFlight.current -= 1;
+      }
+      if (isCurrent && !isCurrent()) return null;
+      // The caller surfaces upload failures; muting never falls back to the
+      // audible original, so a throw here simply ends the attempt.
+      const staged = await stageUpload(
+        `compose/${Date.now()}-${finalized.name.replace(/[^\w.-]+/g, '_')}`,
+        finalized,
+        { contentType: 'video/mp4' }
+      );
+      return staged.url;
+    } finally {
+      // A failed conversion must release the composer too, or Publish stays
+      // disabled on "media render is still finishing" until the clip changes.
+      if (ownsBake()) {
+        setBaking(false);
+        setBakePct(null);
+      }
+    }
+  }
+
   /**
    * Staged URL of the video that should actually be posted. With animations
    * attached the browser bakes them into the footage first (real-time
    * playback), finalizes the recording to MP4, then re-stages the result;
-   * any failure falls back to posting the original clip.
+   * an animation-only failure falls back to posting the original clip.
    */
   async function animatedVideoUrl(isCurrent?: () => boolean): Promise<string | null> {
     if (!videoUrl) return videoUrl;
-    if (!animations.length || !videoPreviewUrl) return videoUrl;
+    if (!animations.length) return mutedVideoUrl(isCurrent);
+    if (!videoPreviewUrl || videoPreviewFailed) {
+      if (muteOriginalAudio) throw new Error(MUTED_PREVIEW_ERROR);
+      return videoUrl;
+    }
     // A detached render from a cancelled attempt may still be recording.
     // Refuse a third rather than stacking recorders the compositor cannot
     // serve: the throw surfaces in the caller's catch and fails the attempt
@@ -940,31 +1021,7 @@ function ComposeWorkspace() {
     const ownsBake = () => bakeId === bakeSequence.current;
     setBaking(true);
     setBakePct(0);
-    try {
-      let finalized: File;
-      rendersInFlight.current += 1;
-      try {
-        finalized = await bakeAndFinalizeVideo({
-          videoUrl: videoPreviewUrl,
-          attachments: animations,
-          values: animValues,
-          aspectRatio: '16:9',
-          onProgress: (pct) => {
-            if (ownsBake()) setBakePct(pct);
-          },
-        });
-      } finally {
-        rendersInFlight.current -= 1;
-      }
-      // A cancelled schedule must not pay for staging a blob nobody will post.
-      if (isCurrent && !isCurrent()) return null;
-      const staged = await stageUpload(
-        `compose/${Date.now()}-${finalized.name.replace(/[^\w.-]+/g, '_')}`,
-        finalized,
-        { contentType: 'video/mp4' }
-      );
-      return staged.url;
-    } catch (error) {
+    const fallBackToOriginal = (error: unknown) => {
       if (ownsBake()) {
         toast.warning('Posting without the animation', {
           description:
@@ -974,6 +1031,48 @@ function ComposeWorkspace() {
         });
       }
       return videoUrl;
+    };
+    try {
+      let finalized: File;
+      rendersInFlight.current += 1;
+      try {
+        finalized = await bakeAndFinalizeVideo({
+          videoUrl: videoPreviewUrl,
+          attachments: animations,
+          values: animValues,
+          aspectRatio: '16:9',
+          originalAudioVolume: muteOriginalAudio ? 0 : undefined,
+          onProgress: (pct) => {
+            if (ownsBake()) setBakePct(pct);
+          },
+        });
+      } catch (error) {
+        // Muting must fail closed: never fall back to the audible clip.
+        if (muteOriginalAudio) throw error;
+        return fallBackToOriginal(error);
+      } finally {
+        rendersInFlight.current -= 1;
+      }
+      // A cancelled schedule must not pay for staging a blob nobody will post.
+      if (isCurrent && !isCurrent()) return null;
+      try {
+        const staged = await stageUpload(
+          `compose/${Date.now()}-${finalized.name.replace(/[^\w.-]+/g, '_')}`,
+          finalized,
+          { contentType: 'video/mp4' }
+        );
+        return staged.url;
+      } catch (error) {
+        // The render succeeded; only the upload failed. Retrying the publish
+        // renders again, so surface it as a retryable failure instead of
+        // discarding the muted result or posting the audible original.
+        if (muteOriginalAudio) {
+          throw new Error(
+            'The muted video rendered, but uploading it failed. Try publishing again.'
+          );
+        }
+        return fallBackToOriginal(error);
+      }
     } finally {
       // An abandoned bake still clears its own flags when no newer bake owns
       // them; when one does, its state belongs to the newer bake.
@@ -987,6 +1086,11 @@ function ComposeWorkspace() {
   async function narratedMediaUrl(isCurrent?: () => boolean): Promise<string | null> {
     if (!voiceOverReady || !narration) {
       throw new Error('Generate the voice-over before publishing.');
+    }
+    // Muting must fail closed: a clip the browser cannot preview cannot be
+    // baked, so refuse instead of publishing the audible original.
+    if (muteOriginalAudio && videoFile && (!videoPreviewUrl || videoPreviewFailed)) {
+      throw new Error(MUTED_PREVIEW_ERROR);
     }
     if (rendersInFlight.current >= MAX_CONCURRENT_BAKES) {
       throw new Error(
@@ -1008,7 +1112,7 @@ function ComposeWorkspace() {
             values: animValues,
             aspectRatio: '16:9',
             narration: narration.blob,
-            originalAudioVolume: originalVolume,
+            originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1062,6 +1166,11 @@ function ComposeWorkspace() {
     if (!videoFile && !images.length && !avatarJob.hasAlpha) {
       return avatarJob.videoUrl;
     }
+    // Same fail-closed rule as narration: a muted clip without a usable
+    // preview cannot be composited, so never publish its audible audio.
+    if (muteOriginalAudio && videoFile && (!videoPreviewUrl || videoPreviewFailed)) {
+      throw new Error(MUTED_PREVIEW_ERROR);
+    }
     if (rendersInFlight.current >= MAX_CONCURRENT_BAKES) {
       throw new Error(
         'The previous media render is still finishing — try again in a moment.'
@@ -1090,7 +1199,7 @@ function ComposeWorkspace() {
             aspectRatio: '16:9',
             avatarUrl: avatarMediaUrl(avatarJob.id),
             avatarPlacement,
-            originalAudioVolume: originalVolume,
+            originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1622,6 +1731,15 @@ function ComposeWorkspace() {
   const bakesSlideshow = Boolean(
     images.length && !videoFile && (voiceOverReady || avatarReady)
   );
+  // A muted clip with no overlay is published by a quick audio strip; with an
+  // overlay the mute is folded into the real-time bake instead.
+  const stripsAudioOnly = Boolean(
+    muteOriginalAudio &&
+      videoFile &&
+      !animations.length &&
+      !voiceOverReady &&
+      !avatarReady
+  );
   const slideshowPeaks = useNarrationPeaks(
     bakesSlideshow && voiceOverReady && narration ? narration.blob : null
   );
@@ -1869,7 +1987,7 @@ function ComposeWorkspace() {
                           onSpeedChange={setSpeechSpeed}
                           originalVolume={originalVolume}
                           onOriginalVolumeChange={setOriginalVolume}
-                          showOriginalVolume={Boolean(videoFile)}
+                          showOriginalVolume={Boolean(videoFile) && !muteOriginalAudio}
                           audio={narration}
                           generating={ttsGenerating}
                           error={ttsError}
@@ -1938,6 +2056,7 @@ function ComposeWorkspace() {
                           onPlacementChange={setAvatarPlacement}
                           originalAudioVolume={originalVolume}
                           onOriginalAudioVolumeChange={setOriginalVolume}
+                          muteOriginalAudio={muteOriginalAudio}
                           transparent={avatarJob.hasAlpha}
                           disabled={
                             editorLocked ||
@@ -2001,11 +2120,15 @@ function ComposeWorkspace() {
                                 className="size-3 animate-spin"
                                 aria-hidden
                               />
-                              {bakePct != null
-                                ? `Rendering ${Math.round(bakePct * 100)}%…`
-                                : voiceOverEnabled
-                                  ? 'Baking voice-over…'
-                                  : 'Baking animation…'}
+                              {`${voiceOverEnabled
+                                ? 'Baking voice-over'
+                                : avatarReady
+                                  ? 'Baking avatar'
+                                  : muteOriginalAudio && !animations.length
+                                    ? 'Muting audio'
+                                    : 'Baking animation'}${bakePct != null
+                                ? ` ${Math.round(bakePct * 100)}%`
+                                : ''}…`}
                             </>
                           ) : videoUrl ? (
                             'Video ready'
@@ -2072,6 +2195,33 @@ function ComposeWorkspace() {
                         </span>
                       </div>
                     )}
+                    {videoFile ? (
+                      <div className="mt-3 rounded-lg border border-border/80 bg-muted/20 p-3">
+                        <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-semibold">
+                          <span className="flex items-center gap-2">
+                            <VolumeX className="size-4 text-muted-foreground" aria-hidden />
+                            Mute audio
+                          </span>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={muteOriginalAudio}
+                            onChange={(event) => setMuteOriginalAudio(event.target.checked)}
+                            disabled={videoStaging || editorLocked || baking}
+                            className="size-4 accent-[var(--brand)]"
+                          />
+                        </label>
+                        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                          Removes the attached video’s audio from the published post. Voice-over narration and avatar speech stay audible.
+                        </p>
+                        {stripsAudioOnly &&
+                        videoFile.size > MAX_BROWSER_AUDIO_STRIP_BYTES ? (
+                          <p role="alert" className="mt-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300">
+                            Muting this video without an overlay requires a clip up to 256 MB. Add an animation, voice-over, or avatar to render larger footage muted.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {!videoFile && !images.length && (
                       <div className="mt-2">
                         <FilePicker
@@ -2214,7 +2364,12 @@ function ComposeWorkspace() {
                           }
                         >
                           <FacebookMark className="size-4" />
-                          {publishButtonLabel(baking, bakePct, publishing)}
+                          {publishButtonLabel(
+                            baking,
+                            bakePct,
+                            publishing,
+                            stripsAudioOnly
+                          )}
                         </Button>
                         <Button
                           ref={scheduleButtonRef}
@@ -2394,6 +2549,7 @@ function ComposeWorkspace() {
                           key={videoPreviewUrl}
                           ref={previewVideoRef}
                           src={videoPreviewUrl}
+                          muted={muteOriginalAudio}
                           controls
                           playsInline
                           preload="metadata"
