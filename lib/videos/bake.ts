@@ -29,6 +29,14 @@ import {
   type PresetValues,
   type VideoAttachment,
 } from './presets';
+import {
+  activeBRollAt,
+  activeTextsAt,
+  bRollSourceTime,
+  type BRollClip,
+  type EditorTimeline,
+  type TextOverlay,
+} from './edits';
 
 /**
  * Bakes video overlays into footage, in the browser, at the requested aspect
@@ -90,7 +98,63 @@ export type BakeVideoOptions = {
   /** Managed avatar MP4 composited above the footage. */
   avatarUrl?: string;
   avatarPlacement?: AvatarPlacement;
+  /**
+   * Optional multi-track timeline (A-roll trim + B-roll + timed texts). When
+   * absent the bake behaves exactly as the single-source path. B-roll covers
+   * the frame visually during its window — A-roll audio keeps playing — and
+   * timed texts are drawn after footage but before the avatar.
+   */
+  timeline?: EditorTimeline;
 };
+
+/**
+ * Draws one timed text overlay: centered at (x*w, y*h), sized relative to the
+ * frame width, with a dark stroke + soft shadow so it stays legible over
+ * arbitrary footage. Exported for tests.
+ */
+export function drawText(
+  ctx: CanvasRenderingContext2D,
+  overlay: TextOverlay,
+  box: AnimationBox,
+): void {
+  const fontSize = Math.max(1, Math.round(box.w * overlay.fontScale));
+  const cx = overlay.x * box.w;
+  const cy = overlay.y * box.h;
+  ctx.save();
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Soft drop shadow first, then a dark stroke for edges, then the fill.
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.12));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.max(1, Math.round(fontSize * 0.04));
+  ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.08));
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  if (ctx.strokeText) ctx.strokeText(overlay.text, cx, cy);
+  ctx.fillStyle = overlay.color;
+  ctx.fillText(overlay.text, cx, cy);
+  ctx.restore();
+}
+
+/** Loads a hidden, muted <video> for one b-roll clip and waits for metadata. */
+async function loadBRollVideo(clip: BRollClip): Promise<HTMLVideoElement> {
+  const el = document.createElement('video');
+  el.src = clip.previewUrl;
+  el.playsInline = true;
+  el.preload = 'auto';
+  el.muted = true;
+  // B-roll never enters the audio mix, but mark it so the intent is explicit
+  // and to guard against future autoplay policy requiring the flag.
+  el.setAttribute('muted', '');
+  el.setAttribute('playsinline', '');
+  await new Promise<void>((resolve, reject) => {
+    el.onloadedmetadata = () => resolve();
+    el.onerror = () => reject(new Error('Could not read a b-roll clip.'));
+  });
+  return el;
+}
 
 /**
  * Draws one composited frame: footage (with every active camera zoom
@@ -153,6 +217,7 @@ export async function bakeVideoAnimation(
     originalAudioVolume,
     avatarUrl,
     avatarPlacement = DEFAULT_AVATAR_PLACEMENT,
+    timeline,
   } = options;
   const hasAvatar = Boolean(avatarUrl);
   const hasNarration = Boolean(narration);
@@ -172,7 +237,11 @@ export async function bakeVideoAnimation(
       preset.slots.includes(attachment.slot)
     );
   });
-  if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio) {
+  const trim = timeline?.aRoll.trim ?? null;
+  const hasTimeline = Boolean(
+    timeline && (trim || timeline.bRoll.length || timeline.texts.length),
+  );
+  if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio && !hasTimeline) {
     throw new Error('Unknown animation preset.');
   }
 
@@ -207,6 +276,23 @@ export async function bakeVideoAnimation(
     }
   }
   const avatar = loadedAvatar?.video;
+  // Preload one muted hidden <video> per b-roll clip. They are visual-only:
+  // createAudioMix below never sees them, so they can never feed the mix.
+  const bRollVideos = new Map<BRollClip, HTMLVideoElement>();
+  if (timeline?.bRoll.length) {
+    try {
+      for (const clip of timeline.bRoll) {
+        bRollVideos.set(clip, await loadBRollVideo(clip));
+      }
+    } catch (error) {
+      for (const el of bRollVideos.values()) {
+        el.src = '';
+      }
+      bRollVideos.clear();
+      video.src = '';
+      throw error;
+    }
+  }
   const box =
     aspectRatio === '16:9'
       ? widescreenSize(maxSide)
@@ -242,7 +328,26 @@ export async function bakeVideoAnimation(
     avatar && Number.isFinite(avatar.duration) && avatar.duration > 0
       ? avatar.duration
       : 0;
-  const renderDuration = Math.max(videoDuration, audioMix.duration);
+  // The rendered length on the A-roll timeline: a trim shortens the clip, and
+  // text/b-roll windows live in these trimmed coordinates.
+  const trimLength =
+    trim && Number.isFinite(trim.endSec) && Number.isFinite(trim.startSec)
+      ? Math.max(0, trim.endSec - trim.startSec)
+      : 0;
+  const timelineSourceDuration = trimLength || videoDuration;
+  const bRollTail =
+    timeline?.bRoll.reduce(
+      (max, clip) => Math.max(max, clip.timelineStartSec + clip.durationSec),
+      0,
+    ) ?? 0;
+  const textTail =
+    timeline?.texts.reduce((max, overlay) => Math.max(max, overlay.endSec), 0) ?? 0;
+  const renderDuration = Math.max(
+    timelineSourceDuration,
+    audioMix.duration,
+    bRollTail,
+    textTail,
+  );
   if ((hasNarration || hasAvatar) && renderDuration > MAX_NARRATED_SECONDS) {
     audioMix.stop();
     loadedAvatar?.release();
@@ -290,6 +395,16 @@ export async function bakeVideoAnimation(
     });
 
     video.currentTime = 0;
+    // A trim rewinds the A-roll to its in-point before the take starts, so the
+    // recording opens on the trimmed frame and the audio (captured from this
+    // same element) begins at the trim as well.
+    if (trim) video.currentTime = trim.startSec;
+    for (const clip of timeline?.bRoll ?? []) {
+      const el = bRollVideos.get(clip);
+      if (!el) continue;
+      el.currentTime = clip.sourceStartSec;
+      el.pause();
+    }
     if (avatar) avatar.currentTime = 0;
     // Check before attaching playback handlers: the tab can already be hidden
     // when the take starts, and no visibilitychange event will fire for it.
@@ -303,8 +418,22 @@ export async function bakeVideoAnimation(
       );
     }
 
-    const effects = planVideoEffects(attachments, videoDuration, values);
-    const holdForAudio = audioMix.duration > videoDuration;
+    // Effects are planned against the trimmed length so camera moves and
+    // slot-relative overlays land on the visible portion of the clip.
+    const effects = planVideoEffects(attachments, timelineSourceDuration, values);
+    // Trim coordinates on the A-roll timeline: videoTime passed to compose is
+    // always relative to trim.startSec so effect/text/b-roll windows are in
+    // trimmed time. The A-roll element itself plays from trim.startSec to
+    // trim.endSec (or the whole clip).
+    const trimStartOffset = trim ? trim.startSec : 0;
+    // Source-clock at which the A-roll element itself stops feeding frames.
+    const aRollSourceStop = trim
+      ? Math.min(trim.endSec, videoDuration || trim.endSec)
+      : videoDuration;
+    // Tail: a b-roll or text window may run past the A-roll end. We keep
+    // drawing until the later of (a-roll timeline end, last b-roll/text end)
+    // — using the renderDuration computed above, which already includes them.
+    const holdForAudio = audioMix.duration > timelineSourceDuration;
     // The timeline is anchored to the first play() that reports playback has
     // started. Starting the render loop before either promise settles keeps
     // the canvas fed while the two elements race to begin.
@@ -356,11 +485,17 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (performance.now() - playbackStartedAt) / 1000;
+        // With a trim the A-roll is "done" once the playhead reaches trim.endSec
+        // (mapped back to source seconds) even though the element itself has
+        // not reached its natural end. A b-roll/text tail may still need to be
+        // drawn past the A-roll end; renderDuration covers that case.
         const timelineDone = hasNarration
           ? narrationElapsed() >= audioMix.duration - 0.02
           : holdForAudio
             ? elapsed >= audioMix.duration - 0.02
-            : videoEnded;
+            : trim
+              ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
+              : videoEnded;
         if (timelineDone && (!avatar || avatarEnded)) finish();
       }
       function onVisibility() {
@@ -378,6 +513,9 @@ export async function bakeVideoAnimation(
       }
       const tick = () => {
         const now = performance.now();
+        // Raw source playhead; a trim rewinds the element so currentTime is in
+        // source seconds from trim.startSec. Map back to timeline time for
+        // effects/text/b-roll (videoTime is relative to the trim).
         const playhead = videoEnded
           ? videoDuration
           : Math.min(video.currentTime, videoDuration || video.currentTime);
@@ -389,31 +527,71 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (now - playbackStartedAt) / 1000;
-        const timeline = hasNarration
-          ? narrationElapsed()
-          : holdForAudio
-            ? elapsed
-            : playhead;
+        // Timeline time: relative to the trim in-point when one is set, so all
+        // effect/text/b-roll windows are expressed in trimmed coordinates.
+        const timelineTime =
+          hasNarration
+            ? narrationElapsed()
+            : holdForAudio
+              ? elapsed
+              : playhead - trimStartOffset;
+        // Active b-roll for this timeline time, if any.
+        const activeBRoll = timeline?.bRoll.length
+          ? activeBRollAt(timeline.bRoll, timelineTime)
+          : null;
         if (now - lastFrameTime >= minFrameMs) {
           do {
             lastFrameTime += minFrameMs;
           } while (now - lastFrameTime >= minFrameMs);
           ctx.clearRect(0, 0, box.w, box.h);
+          // B-roll playback control: only the one active clip plays; all other
+          // b-roll elements pause outside their window. Within the window the
+          // element is seeked to its own source time.
+          for (const [clip, el] of bRollVideos) {
+            const isActive = clip === activeBRoll;
+            if (isActive) {
+              const sourceTime = bRollSourceTime(clip, timelineTime);
+              if (el.paused) {
+                el.currentTime = sourceTime;
+                void el.play().catch(() => {});
+              } else if (Math.abs(el.currentTime - sourceTime) > 0.25) {
+                // Drift correction against the wall/timeline clock.
+                el.currentTime = sourceTime;
+              }
+            } else if (!el.paused) {
+              el.pause();
+              el.currentTime = clip.sourceStartSec;
+            }
+          }
           composeVideoFrame(
             ctx,
             effects,
-            timeline,
-            (zoom) => drawFootage(ctx, video, box, zoom),
+            timelineTime,
+            (zoom) => {
+              if (activeBRoll) {
+                const el = bRollVideos.get(activeBRoll);
+                if (el) drawFootage(ctx, el, box, zoom);
+                else drawFootage(ctx, video, box, zoom);
+              } else {
+                drawFootage(ctx, video, box, zoom);
+              }
+            },
             box,
             captionCues,
             narrationElapsed(),
             captionStyleId,
           );
+          // Timed texts, after footage but before the avatar.
+          if (timeline?.texts.length) {
+            for (const overlay of activeTextsAt(timeline.texts, timelineTime)) {
+              drawText(ctx, overlay, box);
+            }
+          }
           if (avatar && !avatarEnded) {
             drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
           }
           if (renderDuration) {
-            onProgress?.(Math.min(1, timeline / renderDuration));
+            onProgress?.(Math.min(1, timelineTime / renderDuration));
           }
         }
         if (!videoEnded && videoDuration && playhead >= videoDuration - 0.05) {
@@ -551,6 +729,16 @@ export async function bakeVideoAnimation(
     stream.getTracks().forEach((track) => track.stop());
     audioMix.stop();
     loadedAvatar?.release();
+    // Release b-roll elements with the same pause + removeAttribute + load
+    // idiom used by avatar-video, so the browser drops the decode buffers.
+    for (const el of bRollVideos.values()) {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    bRollVideos.clear();
     await audioCtx.close().catch(() => {});
     video.src = '';
   }
