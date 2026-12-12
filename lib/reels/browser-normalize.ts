@@ -118,6 +118,31 @@ export function buildAudioStripArgs(
   ];
 }
 
+/**
+ * Stream-copy trim of the main clip. `-c copy` never re-encodes, so the cut
+ * can only snap to the nearest keyframe at/after `-ss`; the fallback in
+ * trimVideoInBrowser re-encodes when a keyframe-accurate cut is required.
+ */
+export function buildTrimArgs(
+  inputName: string,
+  outputName: string,
+  range: { startSec: number; endSec: number }
+): string[] {
+  return [
+    "-ss",
+    String(range.startSec),
+    "-to",
+    String(range.endSec),
+    "-i",
+    inputName,
+    "-c",
+    "copy",
+    "-movflags",
+    "+faststart",
+    outputName,
+  ];
+}
+
 async function runFfmpegInBrowser(
   blob: Blob,
   name: string,
@@ -206,6 +231,34 @@ export async function transcodeInBrowser(
     (inputName, outputName) =>
       buildBrowserTranscodeArgs(inputName, outputName, options),
     onProgress
+  );
+}
+
+/**
+ * Trim the A-roll clip to [startSec, endSec) in the browser. Tries a lossless
+ * stream copy first (seconds); when the cut misses a keyframe ffmpeg fails,
+ * and the fallback re-encodes the same window at the original aspect ratio.
+ */
+export async function trimVideoInBrowser(
+  blob: Blob,
+  name: string,
+  range: { startSec: number; endSec: number },
+  onProgress?: (ratio: number) => void
+): Promise<File> {
+  return runFfmpegInBrowser(
+    blob,
+    name,
+    (inputName, outputName) => buildTrimArgs(inputName, outputName, range),
+    onProgress,
+    (inputName, outputName) => [
+      "-ss",
+      String(range.startSec),
+      "-to",
+      String(range.endSec),
+      ...buildBrowserTranscodeArgs(inputName, outputName, {
+        preserveAspect: true,
+      }),
+    ]
   );
 }
 

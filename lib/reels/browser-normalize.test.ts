@@ -5,6 +5,7 @@ const ffmpegState = vi.hoisted(() => ({
   instances: [] as Array<{
     handlers: Record<string, Array<(e: unknown) => void>>;
     lastArgs?: string[];
+    execHistory: string[][];
     terminated?: boolean;
   }>,
   execCode: 0,
@@ -22,6 +23,7 @@ vi.mock("./ffmpeg-loader", () => ({
       FFmpeg: class {
         handlers: Record<string, Array<(e: unknown) => void>> = {};
         lastArgs?: string[];
+        execHistory: string[][] = [];
         terminated?: boolean;
         constructor() {
           ffmpegState.instances.push(this);
@@ -36,6 +38,7 @@ vi.mock("./ffmpeg-loader", () => ({
         }
         exec(args: string[]) {
           this.lastArgs = args;
+          this.execHistory.push(args);
           return Promise.resolve(
             ffmpegState.execCodes.length
               ? ffmpegState.execCodes.shift()!
@@ -61,10 +64,12 @@ import {
   buildAudioStripArgs,
   buildBakeRemuxArgs,
   buildBrowserTranscodeArgs,
+  buildTrimArgs,
   canBrowserPlay,
   finalizeBakedVideo,
   normalizeVideo,
   stripAudioInBrowser,
+  trimVideoInBrowser,
 } from "./browser-normalize";
 
 /**
@@ -221,6 +226,142 @@ describe("buildAudioStripArgs", () => {
       "output.mp4",
     ]);
     expect(args).not.toContain("libx264");
+  });
+});
+
+describe("buildTrimArgs", () => {
+  it("stream-copies the [start, end) window into a faststart MP4", () => {
+    const args = buildTrimArgs("input.mp4", "output.mp4", {
+      startSec: 1.5,
+      endSec: 7.25,
+    });
+    expect(args).toEqual([
+      "-ss",
+      "1.5",
+      "-to",
+      "7.25",
+      "-i",
+      "input.mp4",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "output.mp4",
+    ]);
+    expect(args).not.toContain("libx264");
+  });
+
+  it("stringifies integer and fractional seconds with String()", () => {
+    const args = buildTrimArgs("in.mp4", "out.mp4", { startSec: 0, endSec: 12 });
+    expect(args[1]).toBe("0");
+    expect(args[3]).toBe("12");
+    expect(buildTrimArgs("in.mp4", "out.mp4", { startSec: 0.1, endSec: 2.75 })[1]).toBe("0.1");
+  });
+
+  it("places the seek before -i (input seeking) and the output name last", () => {
+    const args = buildTrimArgs("input.mp4", "output.mp4", { startSec: 3, endSec: 9 });
+    expect(args.indexOf("-ss")).toBeLessThan(args.indexOf("-i"));
+    expect(args.indexOf("-to")).toBeLessThan(args.indexOf("-i"));
+    expect(args[args.length - 1]).toBe("output.mp4");
+  });
+});
+
+describe("trimVideoInBrowser", () => {
+  it("trims via a lossless stream copy first", async () => {
+    const out = await trimVideoInBrowser(
+      new Blob(["video"], { type: "video/mp4" }),
+      "clip.mp4",
+      { startSec: 2, endSec: 6 },
+    );
+    expect(out.name).toBe("clip.mp4");
+    expect(out.type).toBe("video/mp4");
+    const instance = ffmpegState.instances[0];
+    expect(instance.execHistory).toHaveLength(1);
+    expect(instance.lastArgs).toEqual([
+      "-ss",
+      "2",
+      "-to",
+      "6",
+      "-i",
+      "input.mp4",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "output.mp4",
+    ]);
+    expect(instance.lastArgs).not.toContain("libx264");
+    expect(instance.terminated).toBe(true);
+  });
+
+  it("re-encodes the same window when the stream copy fails", async () => {
+    ffmpegState.execCodes = [1, 0];
+    const out = await trimVideoInBrowser(
+      new Blob(["video"], { type: "video/quicktime" }),
+      "take.mov",
+      { startSec: 1.5, endSec: 5.5 },
+    );
+    expect(out.type).toBe("video/mp4");
+    expect(out.name).toBe("take.mp4");
+    expect(ffmpegState.instances).toHaveLength(1);
+    const instance = ffmpegState.instances[0];
+    expect(instance.execHistory).toHaveLength(2);
+    const [copyArgs, fallbackArgs] = instance.execHistory;
+    // The fallback keeps the trim window and re-encodes it.
+    expect(copyArgs).toEqual([
+      "-ss",
+      "1.5",
+      "-to",
+      "5.5",
+      "-i",
+      "input.mov",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "output.mp4",
+    ]);
+    // The fallback re-seeks the same window, then re-encodes via
+    // buildBrowserTranscodeArgs — which supplies the single "-i" itself, so
+    // the trim window stays an input seek ahead of that one input.
+    expect(fallbackArgs).toEqual([
+      "-y",
+      "-ss",
+      "1.5",
+      "-to",
+      "5.5",
+      ...buildBrowserTranscodeArgs("input.mov", "output.mp4", {
+        preserveAspect: true,
+      }),
+    ]);
+    expect(fallbackArgs.filter((arg) => arg === "-i")).toHaveLength(1);
+    expect(fallbackArgs.indexOf("-ss")).toBeLessThan(fallbackArgs.indexOf("-i"));
+    expect(fallbackArgs).toContain("libx264");
+    expect(fallbackArgs).toContain("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    expect(instance.terminated).toBe(true);
+  });
+
+  it("propagates trim failures when both passes fail", async () => {
+    ffmpegState.execCode = 1;
+    await expect(
+      trimVideoInBrowser(new Blob(["video"]), "clip.mp4", { startSec: 0, endSec: 3 }),
+    ).rejects.toThrow("The browser video converter failed.");
+    ffmpegState.execCode = 0;
+  });
+
+  it("reports ffmpeg progress as a plain 0-1 ratio", async () => {
+    const onProgress = vi.fn();
+    await trimVideoInBrowser(
+      new Blob(["video"], { type: "video/mp4" }),
+      "clip.mp4",
+      { startSec: 0, endSec: 3 },
+      onProgress,
+    );
+    const instance = ffmpegState.instances[0];
+    instance.handlers.progress[0]({ progress: 0.25 });
+    instance.handlers.progress[0]({ progress: 5 });
+    expect(onProgress).toHaveBeenNthCalledWith(1, 0.25);
+    expect(onProgress).toHaveBeenNthCalledWith(2, 1);
   });
 });
 
