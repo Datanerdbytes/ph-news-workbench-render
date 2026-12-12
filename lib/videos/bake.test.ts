@@ -1140,6 +1140,11 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     return element;
   }
 
+  let createdObjectUrls: string[];
+  let revokedObjectUrls: string[];
+  let originalCreateObjectUrl: typeof URL.createObjectURL;
+  let originalRevokeObjectUrl: typeof URL.revokeObjectURL;
+
   beforeEach(() => {
     hidden = false;
     frames = [];
@@ -1151,6 +1156,21 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     aRoll = makeVideo(2);
     bRollElements = [];
     createdVideos = [];
+    createdObjectUrls = [];
+    revokedObjectUrls = [];
+
+    originalCreateObjectUrl = URL.createObjectURL;
+    originalRevokeObjectUrl = URL.revokeObjectURL;
+    let objectUrlCounter = 0;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      expect(blob).toBeInstanceOf(Blob);
+      const url = `blob:owned-${(objectUrlCounter += 1)}`;
+      createdObjectUrls.push(url);
+      return url;
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedObjectUrls.push(url);
+    }) as typeof URL.revokeObjectURL;
 
     originalCreateElement = document.createElement;
     vi.spyOn(document, "createElement").mockImplementation(((
@@ -1218,6 +1238,8 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     globalThis.AudioContext = originalAudioContext as typeof AudioContext;
     globalThis.requestAnimationFrame = originalRaf;
     globalThis.cancelAnimationFrame = originalCaf;
+    URL.createObjectURL = originalCreateObjectUrl;
+    URL.revokeObjectURL = originalRevokeObjectUrl;
   });
 
   // Drive ticks by setting video.currentTime and performance.now() together,
@@ -1508,5 +1530,90 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     const bEl = bRollElements[0];
     expect(bEl.removeAttribute).toHaveBeenCalledWith("src");
     expect(bEl.load).toHaveBeenCalled();
+  });
+
+  it("b-roll loads from clip.file via a bake-owned URL and revokes only that URL", async () => {
+    aRoll.duration = 2;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      // Simulates the editor-owned URL, already revoked by the controls.
+      previewUrl: "blob:editor-owned-revoked",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // The bake created its own object URL from clip.file — not from
+    // previewUrl — and pointed the b-roll element at it.
+    expect(createdObjectUrls).toEqual(["blob:owned-1"]);
+    expect(URL.createObjectURL).toHaveBeenCalledWith(fakeFile);
+    expect(bRollElements[0].src).toBe("blob:owned-1");
+
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+
+    // Exactly the bake-owned URL is revoked on cleanup; the editor's
+    // previewUrl is never touched.
+    expect(revokedObjectUrls).toEqual(["blob:owned-1"]);
+    expect(revokedObjectUrls).not.toContain(clip.previewUrl);
+  });
+
+  it("succeeds when the editor-owned previewUrl is already revoked", async () => {
+    aRoll.duration = 2;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:dead-and-revoked",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // The element got the bake-owned URL, not the dead editor URL, so the
+    // load succeeded even though previewUrl points at nothing.
+    expect(bRollElements[0].src).toBe(createdObjectUrls[0]);
+    expect(createdObjectUrls).toHaveLength(1);
+    expect(bRollElements[0].src).not.toBe(clip.previewUrl);
+
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    expect(revokedObjectUrls).toEqual(createdObjectUrls);
   });
 });

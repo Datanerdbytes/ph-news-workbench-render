@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emptyTimeline,
   type EditorTimeline,
@@ -31,12 +31,37 @@ function props(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// Capture and manually drive requestAnimationFrame so tests can advance the
+// per-frame preview-sync loop deterministically.
+const rafCallbacks = new Map<number, FrameRequestCallback>();
+let rafId = 0;
+
+function flushFrames(times = 1) {
+  for (let i = 0; i < times; i += 1) {
+    const pending = Array.from(rafCallbacks.values());
+    rafCallbacks.clear();
+    for (const callback of pending) callback(performance.now());
+  }
+}
+
 beforeAll(() => {
   HTMLElement.prototype.setPointerCapture = vi.fn();
   HTMLElement.prototype.releasePointerCapture = vi.fn();
   HTMLElement.prototype.hasPointerCapture = vi.fn(() => true);
   HTMLMediaElement.prototype.pause = vi.fn();
   HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    rafId += 1;
+    rafCallbacks.set(rafId, callback);
+    return rafId;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    rafCallbacks.delete(id);
+  });
+});
+
+beforeEach(() => {
+  rafCallbacks.clear();
 });
 
 afterEach(cleanup);
@@ -220,5 +245,75 @@ describe("VideoEditor", () => {
     };
     render(<VideoEditor {...props({ timeline: timelineWith({ bRoll: [clip] }) })} />);
     expect(screen.queryByLabelText("B-roll preview")).toBeNull();
+  });
+
+  it("seeks the visible A-roll preview to the timeline playhead when scrubbed", async () => {
+    const editorProps = props();
+    render(<VideoEditor {...editorProps} />);
+
+    const preview = screen.getByLabelText(
+      "Edited video preview",
+    ) as HTMLVideoElement;
+    Object.defineProperty(preview, "currentTime", {
+      writable: true,
+      value: 0,
+      configurable: true,
+    });
+
+    // Scrub: advance the hidden timeline video's clock, which is what the
+    // timeline's timeupdate handler mirrors into the playhead.
+    const timelineVideo = document.querySelector(
+      'video[data-testid="timeline-a-roll"]',
+    ) as HTMLVideoElement;
+    Object.defineProperty(timelineVideo, "currentTime", {
+      writable: true,
+      value: 16,
+      configurable: true,
+    });
+    await act(async () => {
+      fireEvent.timeUpdate(timelineVideo);
+    });
+    // State and effects have flushed; now let the per-frame loop run.
+    await act(async () => {
+      flushFrames(2);
+    });
+
+    expect(preview.currentTime).toBeCloseTo(16, 1);
+  });
+
+  it("seeks the visible A-roll preview with the trim offset applied", async () => {
+    const editorProps = props({
+      timeline: timelineWith({
+        aRoll: { trim: { startSec: 5, endSec: 25 } },
+      }),
+    });
+    render(<VideoEditor {...editorProps} />);
+
+    const preview = screen.getByLabelText(
+      "Edited video preview",
+    ) as HTMLVideoElement;
+    Object.defineProperty(preview, "currentTime", {
+      writable: true,
+      value: 0,
+      configurable: true,
+    });
+
+    // Playhead 6s into the trimmed timeline = source second 11.
+    const timelineVideo = document.querySelector(
+      'video[data-testid="timeline-a-roll"]',
+    ) as HTMLVideoElement;
+    Object.defineProperty(timelineVideo, "currentTime", {
+      writable: true,
+      value: 11,
+      configurable: true,
+    });
+    await act(async () => {
+      fireEvent.timeUpdate(timelineVideo);
+    });
+    await act(async () => {
+      flushFrames(2);
+    });
+
+    expect(preview.currentTime).toBeCloseTo(11, 1);
   });
 });

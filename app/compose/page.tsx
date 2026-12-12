@@ -1125,8 +1125,11 @@ function ComposeWorkspace() {
           },
         });
       } catch (error) {
-        // Muting must fail closed: never fall back to the audible clip.
-        if (muteOriginalAudio) throw error;
+        // Fail closed when the render carries user intent: a mute must never
+        // fall back to the audible clip, and real edits (trim/B-roll/text)
+        // must never be silently dropped by posting the untouched original.
+        // Only a decorative animation failure may fall back to the original.
+        if (muteOriginalAudio || hasEdits) throw error;
         return fallBackToOriginal(error);
       } finally {
         rendersInFlight.current -= 1;
@@ -1143,10 +1146,12 @@ function ComposeWorkspace() {
       } catch (error) {
         // The render succeeded; only the upload failed. Retrying the publish
         // renders again, so surface it as a retryable failure instead of
-        // discarding the muted result or posting the audible original.
-        if (muteOriginalAudio) {
+        // discarding the edited result or posting the untouched original.
+        if (muteOriginalAudio || hasEdits) {
           throw new Error(
-            'The muted video rendered, but uploading it failed. Try publishing again.'
+            hasEdits
+              ? 'Your edited video rendered, but uploading it failed. Try publishing again.'
+              : 'The muted video rendered, but uploading it failed. Try publishing again.'
           );
         }
         return fallBackToOriginal(error);

@@ -54,9 +54,19 @@ export default function VideoEditor({
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
+  const aRollPreviewRef = useRef<HTMLVideoElement | null>(null);
   const bRollVideoRef = useRef<HTMLVideoElement | null>(null);
   const [selected, setSelected] = useState<TrackSelection | null>(null);
   const [timelineTime, setTimelineTime] = useState(0);
+  // Keep the latest trim start available to the per-frame loop without a
+  // stale closure; the playhead is relative to the trimmed timeline start.
+  const trimStartRef = useRef(0);
+  useEffect(() => {
+    trimStartRef.current = timeline.aRoll.trim?.startSec ?? 0;
+  }, [timeline.aRoll.trim?.startSec]);
+  // Mirror playback state so the visible preview plays/pauses with the
+  // timeline's hidden A-roll element (which actually drives playback).
+  const aRollPlayingRef = useRef(false);
 
   useDismissable(open, (reason) => {
     if (reason === "escape") onClose();
@@ -79,17 +89,64 @@ export default function VideoEditor({
     : 0;
 
   // The timeline owns the A-roll <video> element (its playhead drives time).
-  // Sample it each frame so the preview composites on the same clock.
+  // Sample it each frame so the preview composites on the same clock, and
+  // seek the visible preview A-roll to trimStart + playhead so scrubbing
+  // moves the actual frame (the element never advances on its own).
   useEffect(() => {
     if (!open) return;
     let raf = 0;
     const loop = () => {
       const handle = timelineHandleRef.current;
-      if (handle) setTimelineTime(handle.playhead);
+      const preview = aRollPreviewRef.current;
+      if (handle) {
+        const playhead = handle.playhead;
+        setTimelineTime((previous) =>
+          Math.abs(previous - playhead) > 0.01 ? playhead : previous,
+        );
+        if (preview) {
+          const target = trimStartRef.current + playhead;
+          // Widen the tolerance during playback so the advancing preview
+          // clock isn't re-seeked by tiny per-frame drift; keep it tight when
+          // paused so a scrub lands exactly on the playhead.
+          const playing = aRollPlayingRef.current;
+          const tolerance = playing ? 0.3 : 0.08;
+          if (Math.abs(preview.currentTime - target) > tolerance) {
+            preview.currentTime = target;
+          }
+          if (playing) {
+            if (preview.paused) void preview.play().catch(() => {});
+          } else if (!preview.paused) {
+            preview.pause();
+          }
+        }
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  // Mirror play/pause from the timeline's hidden A-roll <video> to the visible
+  // preview. The timeline drives playback; this keeps the frame advancing in
+  // sync instead of being re-seeked by the rAF loop on every frame.
+  useEffect(() => {
+    if (!open) return;
+    const timelineVideo = panelRef.current?.querySelector<HTMLVideoElement>(
+      'video[data-testid="timeline-a-roll"]',
+    );
+    if (!timelineVideo) return;
+    const sync = () => {
+      aRollPlayingRef.current = !timelineVideo.paused;
+    };
+    timelineVideo.addEventListener("play", sync);
+    timelineVideo.addEventListener("pause", sync);
+    timelineVideo.addEventListener("ended", sync);
+    sync();
+    return () => {
+      timelineVideo.removeEventListener("play", sync);
+      timelineVideo.removeEventListener("pause", sync);
+      timelineVideo.removeEventListener("ended", sync);
+    };
   }, [open]);
 
   // Sync the B-roll preview <video> to the active clip's source time and
@@ -151,6 +208,7 @@ export default function VideoEditor({
             >
               {/* A-roll base layer */}
               <video
+                ref={aRollPreviewRef}
                 src={aRollUrl}
                 playsInline
                 preload="metadata"

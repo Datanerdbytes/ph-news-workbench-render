@@ -138,10 +138,25 @@ export function drawText(
   ctx.restore();
 }
 
-/** Loads a hidden, muted <video> for one b-roll clip and waits for metadata. */
-async function loadBRollVideo(clip: BRollClip): Promise<HTMLVideoElement> {
+/**
+ * Loads a hidden, muted <video> for one b-roll clip and waits for metadata.
+ *
+ * The bake MUST NOT depend on the editor-owned `clip.previewUrl` — the editor
+ * revokes it when a clip is removed or the controls unmount, which would
+ * otherwise leave the bake with a dead blob: URL by publish time. Instead we
+ * create our own object URL from `clip.file` and hand the owned URL back so
+ * the caller can revoke exactly what we created during cleanup. We never
+ * revoke `clip.previewUrl`.
+ */
+async function loadBRollVideo(
+  clip: BRollClip,
+): Promise<{ element: HTMLVideoElement; ownedUrl: string }> {
+  if (!(clip.file instanceof Blob)) {
+    throw new Error('Could not read a b-roll clip.');
+  }
+  const ownedUrl = URL.createObjectURL(clip.file);
   const el = document.createElement('video');
-  el.src = clip.previewUrl;
+  el.src = ownedUrl;
   el.playsInline = true;
   el.preload = 'auto';
   el.muted = true;
@@ -149,11 +164,23 @@ async function loadBRollVideo(clip: BRollClip): Promise<HTMLVideoElement> {
   // and to guard against future autoplay policy requiring the flag.
   el.setAttribute('muted', '');
   el.setAttribute('playsinline', '');
-  await new Promise<void>((resolve, reject) => {
-    el.onloadedmetadata = () => resolve();
-    el.onerror = () => reject(new Error('Could not read a b-roll clip.'));
-  });
-  return el;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      el.onloadedmetadata = () => resolve();
+      el.onerror = () => reject(new Error('Could not read a b-roll clip.'));
+    });
+  } catch (error) {
+    // Release our own URL immediately on failure so a failed load doesn't
+    // leak; the caller only has to clean up successfully loaded clips.
+    el.onloadedmetadata = null;
+    el.onerror = null;
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+    URL.revokeObjectURL(ownedUrl);
+    throw error;
+  }
+  return { element: el, ownedUrl };
 }
 
 /**
@@ -278,17 +305,31 @@ export async function bakeVideoAnimation(
   const avatar = loadedAvatar?.video;
   // Preload one muted hidden <video> per b-roll clip. They are visual-only:
   // createAudioMix below never sees them, so they can never feed the mix.
+  // Each clip gets a bake-owned object URL from clip.file (NOT the editor-
+  // owned previewUrl, which the editor may have already revoked); the owned
+  // URLs are tracked so cleanup can revoke exactly what we created.
   const bRollVideos = new Map<BRollClip, HTMLVideoElement>();
+  const bRollOwnedUrls = new Map<BRollClip, string>();
   if (timeline?.bRoll.length) {
     try {
       for (const clip of timeline.bRoll) {
-        bRollVideos.set(clip, await loadBRollVideo(clip));
+        const { element, ownedUrl } = await loadBRollVideo(clip);
+        bRollVideos.set(clip, element);
+        bRollOwnedUrls.set(clip, ownedUrl);
       }
     } catch (error) {
-      for (const el of bRollVideos.values()) {
-        el.src = '';
+      // Release any already-loaded clips and revoke only the URLs we created.
+      for (const [clip, el] of bRollVideos) {
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        const owned = bRollOwnedUrls.get(clip);
+        if (owned) URL.revokeObjectURL(owned);
       }
       bRollVideos.clear();
+      bRollOwnedUrls.clear();
       video.src = '';
       throw error;
     }
@@ -730,15 +771,20 @@ export async function bakeVideoAnimation(
     audioMix.stop();
     loadedAvatar?.release();
     // Release b-roll elements with the same pause + removeAttribute + load
-    // idiom used by avatar-video, so the browser drops the decode buffers.
-    for (const el of bRollVideos.values()) {
+    // idiom used by avatar-video, so the browser drops the decode buffers,
+    // and revoke exactly the object URLs the bake created from clip.file.
+    // The editor-owned clip.previewUrl is never revoked here.
+    for (const [clip, el] of bRollVideos) {
       el.onloadedmetadata = null;
       el.onerror = null;
       el.pause();
       el.removeAttribute('src');
       el.load();
+      const owned = bRollOwnedUrls.get(clip);
+      if (owned) URL.revokeObjectURL(owned);
     }
     bRollVideos.clear();
+    bRollOwnedUrls.clear();
     await audioCtx.close().catch(() => {});
     video.src = '';
   }
