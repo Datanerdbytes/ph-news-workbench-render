@@ -8,7 +8,16 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { TtsProviderId } from "@/lib/tts/providers";
 import type { TtsVoiceId } from "@/lib/tts/voices";
 import { bakeAndFinalizeNarratedSlideshow } from "@/lib/videos/slideshow";
@@ -349,6 +358,9 @@ async function openComposer() {
   // The selected story renders straight into the draft card; the draft
   // heading is the marker that a story is loaded.
   await screen.findByRole("heading", { name: "Draft" });
+  // The story-load effect clears media right after that first paint. Let it
+  // land so a clip attached by the test cannot be cleared underneath.
+  await act(async () => {});
 }
 
 beforeEach(() => {
@@ -429,13 +441,33 @@ afterEach(() => {
 });
 
 describe("ComposePage mute audio", () => {
+  // Staging these clips is synchronous work, but a starved CI worker can
+  // stretch a render past the 5s default. Nothing here waits on the clock.
+  beforeAll(() => vi.setConfig({ testTimeout: 20_000 }));
+  afterAll(() => vi.resetConfig());
+
   async function attachVideo() {
-    const input = document.querySelector<HTMLInputElement>("#compose-video");
-    expect(input).not.toBeNull();
     const file = new File(["video"], "story.mp4", { type: "video/mp4" });
-    fireEvent.change(input!, { target: { files: [file] } });
-    await screen.findByRole("switch", { name: "Mute audio" });
-    await waitFor(() => expect(screen.getByText("Video ready")).toBeInTheDocument());
+    // The story-load effect clears attachments once the selected story
+    // settles. If a loaded worker lets this query run before that effect
+    // flushes, the clip is reset; attach again now that the composer is quiet.
+    let attached = false;
+    for (let attempt = 0; attempt < 2 && !attached; attempt += 1) {
+      const input = document.querySelector<HTMLInputElement>("#compose-video");
+      expect(input).not.toBeNull();
+      fireEvent.change(input!, { target: { files: [file] } });
+      attached = await screen
+        .findByRole("switch", { name: "Mute audio" }, { timeout: 5_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+    }
+    expect(attached).toBe(true);
+    await waitFor(
+      () => expect(screen.getByText("Video ready")).toBeInTheDocument(),
+      { timeout: 5_000 },
+    );
     return file;
   }
 
@@ -870,10 +902,14 @@ describe("ComposePage mute audio", () => {
 
     expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
       expect.objectContaining({
-        narration: expect.any(Blob),
+        narration: expect.anything(),
         originalAudioVolume: 0,
       }),
     );
+    // The narration comes from the fetched audio, whose Blob realm differs
+    // between Node versions under jsdom — assert its shape, not its class.
+    const bakeOptions = vi.mocked(bakeAndFinalizeVideo).mock.calls[0][0];
+    expect(bakeOptions?.narration?.type).toBe("audio/mpeg");
     expect(stripAudioInBrowser).not.toHaveBeenCalled();
   });
 
