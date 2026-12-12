@@ -501,7 +501,7 @@ export function TalkingAvatarPanel({
                 channel as black; open it in a video editor to see the transparency.
               </p>
             ) : null}
-            {downloadError ? (
+            {downloadError && !preview.error ? (
               <p role="alert" className="text-xs leading-5 text-destructive">
                 {downloadError}
               </p>

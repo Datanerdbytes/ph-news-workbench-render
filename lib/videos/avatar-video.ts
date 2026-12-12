@@ -219,9 +219,20 @@ export async function fetchValidatedAvatarBlob(
 
 export async function prepareAvatarVideoSource(
   source: string,
+  options: { progressive?: boolean } = {},
 ): Promise<PreparedAvatarVideoSource> {
   const current = new URL(source, window.location.href);
   if (current.protocol === "blob:") {
+    return { url: current.href, owned: false };
+  }
+  if (options.progressive && current.origin === window.location.origin) {
+    // Same-origin avatar media routes validate the stream server-side
+    // (status, content-type, size cap, and MP4/WebM magic bytes). Handing the
+    // route to the video element lets the browser start playing as bytes
+    // arrive instead of downloading the entire avatar into a Blob first —
+    // a large avatar would otherwise exceed the load timeout on a slow
+    // connection before the preview ever shows a frame. The video element
+    // attaches the session cookie automatically.
     return { url: current.href, owned: false };
   }
   const blob = await fetchValidatedAvatarBlob(source);

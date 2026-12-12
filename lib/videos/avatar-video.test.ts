@@ -333,6 +333,42 @@ describe("loadAvatarVideo", () => {
     ).rejects.toThrow("The avatar video redirect could not be verified.");
   });
 
+  it("streams a same-origin media route progressively when asked", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { prepareAvatarVideoSource: freshPrepare } = await import(
+      "./avatar-video"
+    );
+
+    const prepared = await freshPrepare("/api/avatar/syntheses/job-1/video", {
+      progressive: true,
+    });
+
+    expect(prepared.owned).toBe(false);
+    expect(prepared.url).toBe(
+      new URL("/api/avatar/syntheses/job-1/video", window.location.href).href,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("still buffers cross-origin sources even in progressive mode", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mp4Response());
+    vi.stubGlobal("fetch", fetchMock);
+    const { prepareAvatarVideoSource: freshPrepare } = await import(
+      "./avatar-video"
+    );
+
+    const prepared = await freshPrepare(
+      "https://store.public.blob.vercel-storage.com/avatar/source.mp4",
+      { progressive: true },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(prepared.owned).toBe(true);
+    URL.revokeObjectURL(prepared.url);
+  });
+
   it("coalesces concurrent managed loads without sharing owned object URLs", async () => {
     vi.resetModules();
     const { prepareAvatarVideoSource: freshPrepareAvatarVideoSource } =

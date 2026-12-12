@@ -171,4 +171,16 @@ describe("GET /api/avatar/syntheses/[id]/video", () => {
     expect(response.status).toBe(502);
     expect(await response.text()).not.toContain(BLOB_URL);
   });
+
+  it("maps a missing stored blob to 404 with a regenerate hint", async () => {
+    openStagedBlobMock.mockRejectedValue(
+      new Error("Vercel Blob: The requested blob does not exist"),
+    );
+
+    const response = await get();
+
+    expect(response.status).toBe(404);
+    const body = (await response.json()) as { error: string };
+    expect(body.error).toMatch(/regenerate/i);
+  });
 });
