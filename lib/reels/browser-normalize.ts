@@ -212,7 +212,8 @@ export async function transcodeInBrowser(
 export async function stripAudioInBrowser(
   blob: Blob,
   name: string,
-  onProgress?: (ratio: number) => void
+  onProgress?: (ratio: number) => void,
+  options: Pick<BrowserTranscodeOptions, 'preserveAspect'> = {}
 ): Promise<File> {
   return runFfmpegInBrowser(
     blob,
@@ -221,7 +222,7 @@ export async function stripAudioInBrowser(
     onProgress,
     (inputName, outputName) =>
       buildBrowserTranscodeArgs(inputName, outputName, {
-        aspectRatio: "9:16",
+        preserveAspect: options.preserveAspect,
         muteAudio: true,
       })
   );

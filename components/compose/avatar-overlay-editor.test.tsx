@@ -102,6 +102,27 @@ describe("AvatarOverlayEditor", () => {
     await waitFor(() => expect(base.volume).toBe(1));
   });
 
+  it("keeps avatar speech audible when the attached video is muted", async () => {
+    render(
+      <AvatarOverlayEditor
+        {...props({ baseVideoUrl: "blob:attached-video", muteOriginalAudio: true })}
+      />,
+    );
+    const avatar = document.querySelector('video[aria-hidden="true"]') as HTMLVideoElement;
+    const base = screen.getByLabelText("Attached video beneath the avatar") as HTMLVideoElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "Play overlay preview" }));
+
+    await waitFor(() => {
+      expect(base.volume).toBe(0);
+      expect(avatar.muted).toBe(false);
+    });
+    Object.defineProperty(avatar, "ended", { configurable: true, value: true });
+    fireEvent.ended(avatar);
+    await waitFor(() => expect(base.volume).toBe(0));
+    expect(screen.queryByLabelText(/Original video volume/)).toBeNull();
+  });
+
   it("keeps avatar audio enabled for a photo attachment", () => {
     const { container } = render(<AvatarOverlayEditor {...props()} />);
     const avatar = container.querySelector(

@@ -266,6 +266,40 @@ describe("createAudioMix", () => {
     mix.stop();
   });
 
+  it("keeps explicitly muted footage silent after the avatar ends", async () => {
+    const { context, gains } = makeContext();
+    const mix = await createAudioMix(context, {
+      video: makeVideo(),
+      avatar: makeVideo(),
+      originalVolume: 0,
+    });
+
+    mix.startAvatar();
+    mix.restoreOriginalAudio();
+
+    // A mute needs no duck-and-restore bookkeeping: no ramp can raise the gain.
+    expect(gains[0].gain.value).toBe(0);
+    expect(gains[0].gain.setValueAtTime).not.toHaveBeenCalled();
+    expect(gains[0].gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    mix.stop();
+  });
+
+  it("treats a near-zero original volume as muted", async () => {
+    const { context, gains } = makeContext();
+    const mix = await createAudioMix(context, {
+      video: makeVideo(),
+      avatar: makeVideo(),
+      originalVolume: 1e-9,
+    });
+
+    mix.startAvatar();
+    mix.restoreOriginalAudio();
+
+    expect(gains[0].gain.value).toBe(1e-9);
+    expect(gains[0].gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    mix.stop();
+  });
+
   it("stops and disconnects narration when the mix stops", async () => {
     const { context, narrationSources } = makeContext();
     const mix = await createAudioMix(context, {
