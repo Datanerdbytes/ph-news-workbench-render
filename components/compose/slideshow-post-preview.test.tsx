@@ -399,6 +399,46 @@ describe("SlideshowCanvasFrame", () => {
     expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
   });
 
+  it("reuses the offscreen design canvas across narration playback frames", async () => {
+    // Spy before render: the design canvas is first allocated by the initial
+    // paint effect, and spying later would miss that allocation. Count only
+    // the effect's own allocations — React also createElement's the visible
+    // host <canvas> during the render commit.
+    const createElement = vi.spyOn(document, "createElement");
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+      />,
+    );
+    await photosLoaded();
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+
+    // Each tick moves the playhead and re-runs the paint effect; the 1920×1080
+    // design canvas must be allocated once, not once per frame.
+    for (let tick = 1; tick <= 5; tick += 1) {
+      audio.currentTime = tick * 0.1;
+      await act(async () => pushFrame());
+    }
+
+    // Exactly two canvases: React's host <canvas> created during the render
+    // commit, plus the paint effect's offscreen design canvas allocated once
+    // on the first paint and reused for every subsequent frame. Before the
+    // fix each playhead tick allocated a fresh 1920×1080 design canvas.
+    const canvases = createElement.mock.calls.filter(
+      ([tag]) => tag === "canvas",
+    );
+    expect(canvases).toHaveLength(2);
+  });
+
   it("renders one static frame under prefers-reduced-motion", async () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
       matches: true,

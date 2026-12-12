@@ -91,6 +91,10 @@ export function SlideshowCanvasFrame({
   captionStyleId?: NarrationCaptionStyleId;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Offscreen design canvas reused across paints: with narration the paint
+  // effect re-runs on every playhead tick, so allocating a 1920×1080 canvas
+  // per frame would churn ~8MB of backing store 60 times a second.
+  const designCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const hasNarration = Boolean(narrationUrl);
   const [playhead, setPlayhead] = useState(0);
@@ -194,9 +198,13 @@ export function SlideshowCanvasFrame({
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    const design = document.createElement("canvas");
-    design.width = DESIGN.w;
-    design.height = DESIGN.h;
+    let design = designCanvasRef.current;
+    if (!design) {
+      design = document.createElement("canvas");
+      design.width = DESIGN.w;
+      design.height = DESIGN.h;
+      designCanvasRef.current = design;
+    }
     const designContext = design.getContext("2d");
     if (!designContext) return;
 

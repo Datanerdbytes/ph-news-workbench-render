@@ -182,6 +182,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     onVoiceChange,
     onGenerate,
     onPlay,
+    onOriginalVolumeChange,
     children,
   }: {
     provider: TtsProviderId;
@@ -198,6 +199,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     onVoiceChange: (voiceId: string) => void;
     onGenerate: () => void;
     onPlay?: () => void;
+    onOriginalVolumeChange?: (volume: number) => void;
     children?: ReactNode;
   }) => (
     <section aria-label="Voice-over panel">
@@ -218,6 +220,13 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
         aria-label="Voice-over preview"
         onPlay={() => onPlay?.()}
       />
+      {/* Lets tests move the original-video-volume slider like a user. */}
+      <button
+        type="button"
+        onClick={() => onOriginalVolumeChange?.(0.75)}
+      >
+        Raise original volume
+      </button>
       <button
         type="button"
         onClick={onGenerate}
@@ -1156,6 +1165,44 @@ describe("ComposePage slideshow animation preset", () => {
     fireEvent.play(screen.getByTestId("voice-over-preview"));
     await waitFor(() => expect(videoPause).toHaveBeenCalled());
     expect(audioPlay.mock.calls.length).toBe(playsAfterStart);
+  });
+
+  it("keeps narration playing when the original-volume slider moves mid-playback", async () => {
+    await openComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Attach video" }));
+    await generateTimedVoiceOver();
+
+    const audio = (await screen.findByLabelText(
+      "Narration preview audio",
+    )) as HTMLAudioElement;
+    const video = document.querySelector("video")!;
+    const audioPlay = vi.fn(() => Promise.resolve());
+    const audioPause = vi.fn();
+    Object.defineProperty(audio, "play", {
+      configurable: true,
+      value: audioPlay,
+    });
+    Object.defineProperty(audio, "pause", {
+      configurable: true,
+      value: audioPause,
+    });
+
+    fireEvent.play(video);
+    await waitFor(() => expect(audioPlay).toHaveBeenCalled());
+    expect(video.volume).toBeCloseTo(0.25);
+
+    // Moving the slider updates the video's volume but must not tear down the
+    // narration listeners: the old cleanup paused the audio mid-playback while
+    // the video kept playing, freezing the captions at the slider's frame.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Raise original volume" }),
+    );
+    await waitFor(() => expect(video.volume).toBeCloseTo(0.75));
+    expect(audioPause).not.toHaveBeenCalled();
+
+    // The listeners are still attached: pausing the video pauses narration.
+    fireEvent.pause(video);
+    expect(audioPause).toHaveBeenCalledTimes(1);
   });
 
   it("omits disabled subtitles from the narrated photo bake", async () => {

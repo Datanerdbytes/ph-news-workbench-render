@@ -131,6 +131,7 @@ import {
 } from '@/lib/videos/presets';
 import {
   buildNarrationCaptionCues,
+  type NarrationCaptionCue,
   type NarrationCaptionStyleId,
 } from '@/lib/narration-captions';
 import {
@@ -141,6 +142,10 @@ import type {
   VideoSlotLoops,
   VideoSlotSelection,
 } from '@/components/videos/video-animation-picker';
+
+// Stable identity: a fresh `[]` each render would re-run the preview overlay
+// and slideshow paint effects on every keystroke while subtitles are off.
+const NO_CAPTION_CUES: NarrationCaptionCue[] = [];
 
 const MAX_IMAGES = 10;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -1723,6 +1728,9 @@ function ComposeWorkspace() {
     const video = previewVideoRef.current;
     const audio = previewNarration;
     if (!video || !audio || !videoPreviewUrl) return;
+    // Volume lives in the effect above: rebinding this one on an
+    // `originalVolume` change would pause the narration mid-playback while the
+    // video keeps playing, freezing the captions at the slider's frame.
     const syncPlay = () => {
       if (Number.isFinite(audio.duration) && video.currentTime >= audio.duration) {
         return;
@@ -1750,16 +1758,14 @@ function ComposeWorkspace() {
     video.addEventListener('pause', pauseNarration);
     video.addEventListener('seeked', syncSeek);
     video.addEventListener('ended', syncSeek);
-    video.volume = originalVolume;
     return () => {
       video.removeEventListener('play', syncPlay);
       video.removeEventListener('pause', pauseNarration);
       video.removeEventListener('seeked', syncSeek);
       video.removeEventListener('ended', syncSeek);
       audio.pause();
-      video.volume = 1;
     };
-  }, [previewNarration, videoPreviewUrl, originalVolume]);
+  }, [previewNarration, videoPreviewUrl]);
 
   let narrationUnavailableReason: string | undefined;
   if (narrationMode === 'avatar') {
@@ -2570,7 +2576,9 @@ function ComposeWorkspace() {
                           audioRef={
                             previewSubtitles ? previewNarrationRef : undefined
                           }
-                          captionCues={previewSubtitles ? captionCues : []}
+                          captionCues={
+                            previewSubtitles ? captionCues : NO_CAPTION_CUES
+                          }
                           captionStyleId={captionStyleId}
                         />
                         {previewNarrationUrl ? (
@@ -2608,7 +2616,9 @@ function ComposeWorkspace() {
                             narrationDuration={
                               voiceOverReady ? narration?.duration : 0
                             }
-                            captionCues={previewSubtitles ? captionCues : []}
+                            captionCues={
+                              previewSubtitles ? captionCues : NO_CAPTION_CUES
+                            }
                             captionStyleId={captionStyleId}
                           />
                         ) : undefined
