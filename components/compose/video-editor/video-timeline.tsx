@@ -93,7 +93,10 @@ export function VideoTimeline({
     startSec: 0,
     endSec: aRollDuration,
   };
-  const contentWidth = Math.max(totalDuration * pixelsPerSecond, 1);
+  // Size the lane from the full source duration so the trim region is just a
+  // highlighted window inside it — otherwise source outside the trim is
+  // unreachable and the handles can't re-extend the trim.
+  const contentWidth = Math.max(aRollDuration * pixelsPerSecond, 1);
 
   function timelineToSource(t: number): number {
     return trim.startSec + t;
@@ -128,7 +131,7 @@ export function VideoTimeline({
     if (!lane) return 0;
     const rect = lane.getBoundingClientRect();
     if (!rect.width) return 0;
-    return clamp((clientX - rect.left) / pixelsPerSecond, 0, totalDuration);
+    return clamp((clientX - rect.left) / pixelsPerSecond, 0, aRollDuration);
   }
 
   function beginDrag(event: ReactPointerEvent<HTMLElement>, state: DragState) {
@@ -139,17 +142,19 @@ export function VideoTimeline({
     dragRef.current = { ...state, pointerId: event.pointerId };
   }
 
-  function moveDrag(event: ReactPointerEvent<HTMLDivElement>) {
+  function moveDrag(event: ReactPointerEvent<HTMLElement>) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const t = timeAtClientX(event.clientX);
+    const sourceTime = timeAtClientX(event.clientX);
+    // Overlay windows live in trimmed coordinates; trim handles and the scrub
+    // playhead use source coordinates over the full source-width lane.
+    const t = sourceTime - trim.startSec;
 
     if (drag.kind === "scrub") {
       seekTo(t);
       return;
     }
     if (drag.kind === "trim-start" || drag.kind === "trim-end") {
-      const sourceTime = trim.startSec + t;
       const next =
         drag.kind === "trim-start"
           ? clampTrim({ ...drag.original, startSec: sourceTime }, aRollDuration)
@@ -213,7 +218,7 @@ export function VideoTimeline({
     );
   }
 
-  function endDrag(event: ReactPointerEvent<HTMLDivElement>) {
+  function endDrag(event: ReactPointerEvent<HTMLElement>) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
@@ -250,7 +255,7 @@ export function VideoTimeline({
   }
 
   const playheadStyle: CSSProperties = {
-    left: `${time * pixelsPerSecond}px`,
+    left: `${(trim.startSec + time) * pixelsPerSecond}px`,
   };
 
   // Playhead follows the A-roll video. Keep the B-roll sources in sync with
@@ -339,12 +344,15 @@ export function VideoTimeline({
             aria-disabled={disabled}
             onPointerDown={(e) => {
               beginDrag(e, { kind: "scrub", pointerId: e.pointerId });
-              seekTo(timeAtClientX(e.clientX));
+              seekTo(timeAtClientX(e.clientX) - trim.startSec);
             }}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
             onKeyDown={(e) => nudge(e, (delta) => seekTo(time + delta))}
             className="relative h-7 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {Array.from({ length: Math.max(1, Math.ceil(totalDuration) + 1) }, (_, i) => (
+            {Array.from({ length: Math.max(1, Math.ceil(aRollDuration) + 1) }, (_, i) => (
               <span
                 key={i}
                 className="pointer-events-none absolute top-0 h-full border-l border-border/70 pl-1 text-[10px] leading-7 text-muted-foreground"
@@ -375,13 +383,16 @@ export function VideoTimeline({
                 A-roll
               </span>
               <div
+                data-testid="a-roll-trim-region"
                 className="absolute top-5 h-6 rounded bg-primary/25"
-                style={{ left: 0, width: contentWidth }}
+                style={{
+                  left: trim.startSec * pixelsPerSecond,
+                  width: Math.max(0, (trim.endSec - trim.startSec) * pixelsPerSecond),
+                }}
                 aria-hidden="true"
               />
               {(["start", "end"] as const).map((which) => {
                 const sourceSec = which === "start" ? trim.startSec : trim.endSec;
-                const timelineSec = which === "start" ? 0 : totalDuration;
                 return (
                   <div
                     key={which}
@@ -420,8 +431,8 @@ export function VideoTimeline({
                     style={{
                       left:
                         which === "start"
-                          ? 0
-                          : Math.max(0, timelineSec * pixelsPerSecond - 12),
+                          ? trim.startSec * pixelsPerSecond
+                          : Math.max(0, trim.endSec * pixelsPerSecond - 12),
                     }}
                   >
                     <span className="h-3 w-px bg-primary-foreground/80" aria-hidden="true" />
@@ -436,7 +447,7 @@ export function VideoTimeline({
                 B-roll
               </span>
               {timeline.bRoll.map((clip) => {
-                const left = clip.timelineStartSec * pixelsPerSecond;
+                const left = (trim.startSec + clip.timelineStartSec) * pixelsPerSecond;
                 const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
                 return (
                   <div
@@ -451,7 +462,8 @@ export function VideoTimeline({
                         kind: "broll-move",
                         pointerId: e.pointerId,
                         clip,
-                        grabOffsetSec: timeAtClientX(e.clientX) - clip.timelineStartSec,
+                        grabOffsetSec:
+                          timeAtClientX(e.clientX) - trim.startSec - clip.timelineStartSec,
                       })
                     }
                     onKeyDown={(e) =>
@@ -523,9 +535,13 @@ export function VideoTimeline({
                             } else {
                               next = {
                                 ...clip,
-                                durationSec: Math.max(
-                                  MIN_CLIP_SECONDS,
+                                durationSec: clamp(
                                   clip.durationSec + delta,
+                                  MIN_CLIP_SECONDS,
+                                  Math.max(
+                                    MIN_CLIP_SECONDS,
+                                    totalDuration - clip.timelineStartSec,
+                                  ),
                                 ),
                               };
                             }
@@ -557,7 +573,7 @@ export function VideoTimeline({
                 Text
               </span>
               {timeline.texts.map((overlay) => {
-                const left = overlay.startSec * pixelsPerSecond;
+                const left = (trim.startSec + overlay.startSec) * pixelsPerSecond;
                 const width = Math.max(
                   (overlay.endSec - overlay.startSec) * pixelsPerSecond,
                   12,
@@ -575,7 +591,8 @@ export function VideoTimeline({
                         kind: "text-move",
                         pointerId: e.pointerId,
                         overlay,
-                        grabOffsetSec: timeAtClientX(e.clientX) - overlay.startSec,
+                        grabOffsetSec:
+                          timeAtClientX(e.clientX) - trim.startSec - overlay.startSec,
                       })
                     }
                     onKeyDown={(e) =>

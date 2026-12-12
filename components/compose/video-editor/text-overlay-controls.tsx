@@ -2,7 +2,7 @@
 
 import { Plus, Trash2, Type } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { EditorTimeline, TextOverlay } from "@/lib/videos/edits";
+import { timelineDuration, type EditorTimeline, type TextOverlay } from "@/lib/videos/edits";
 import type { TimelineHandle } from "./video-timeline";
 
 const FONT_MIN = 0.02;
@@ -42,12 +42,13 @@ export function TextOverlayControls({
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
         : `text-${Date.now()}`;
-    const start = Math.min(handleRef.current?.playhead ?? 0, aRollDuration);
+    const totalDuration = timelineDuration(timeline, aRollDuration);
+    const start = Math.min(handleRef.current?.playhead ?? 0, Math.max(0, totalDuration - 0.1));
     const overlay: TextOverlay = {
       id,
       text: "Your text",
       startSec: start,
-      endSec: Math.min(aRollDuration, start + 3),
+      endSec: Math.min(totalDuration, start + 3),
       x: 0.5,
       y: 0.8,
       fontScale: 0.05,

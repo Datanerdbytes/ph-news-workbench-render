@@ -526,17 +526,19 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (performance.now() - playbackStartedAt) / 1000;
-        // With a trim the A-roll is "done" once the playhead reaches trim.endSec
-        // (mapped back to source seconds) even though the element itself has
-        // not reached its natural end. A b-roll/text tail may still need to be
-        // drawn past the A-roll end; renderDuration covers that case.
+        // A b-roll/text tail outlives the A-roll trim. Once that trim has
+        // ended, keep rendering on the wall clock until the full timeline
+        // extent has been captured instead of cutting the tail off.
+        const aRollDone = trim
+          ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
+          : videoEnded;
         const timelineDone = hasNarration
-          ? narrationElapsed() >= audioMix.duration - 0.02
+          ? narrationElapsed() >= renderDuration - 0.02
           : holdForAudio
-            ? elapsed >= audioMix.duration - 0.02
-            : trim
-              ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
-              : videoEnded;
+            ? elapsed >= renderDuration - 0.02
+            : renderDuration > timelineSourceDuration
+              ? aRollDone && elapsed >= renderDuration - 0.02
+              : aRollDone;
         if (timelineDone && (!avatar || avatarEnded)) finish();
       }
       function onVisibility() {
@@ -559,7 +561,12 @@ export async function bakeVideoAnimation(
         // effects/text/b-roll (videoTime is relative to the trim).
         const playhead = videoEnded
           ? videoDuration
-          : Math.min(video.currentTime, videoDuration || video.currentTime);
+          : trim
+            ? Math.min(
+                Math.max(trim.startSec, video.currentTime),
+                Math.min(aRollSourceStop, videoDuration || aRollSourceStop),
+              )
+            : Math.min(video.currentTime, videoDuration || video.currentTime);
         const avatarPlayhead =
           avatar && !avatarEnded
             ? Math.min(avatar.currentTime, avatarDuration || avatar.currentTime)
@@ -570,12 +577,17 @@ export async function bakeVideoAnimation(
             : (now - playbackStartedAt) / 1000;
         // Timeline time: relative to the trim in-point when one is set, so all
         // effect/text/b-roll windows are expressed in trimmed coordinates.
+        const aRollReachedEnd = trim
+          ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
+          : videoEnded;
         const timelineTime =
           hasNarration
             ? narrationElapsed()
             : holdForAudio
               ? elapsed
-              : playhead - trimStartOffset;
+              : renderDuration > timelineSourceDuration && aRollReachedEnd
+                ? Math.min(elapsed, renderDuration)
+                : playhead - trimStartOffset;
         // Active b-roll for this timeline time, if any.
         const activeBRoll = timeline?.bRoll.length
           ? activeBRollAt(timeline.bRoll, timelineTime)
@@ -643,7 +655,7 @@ export async function bakeVideoAnimation(
         // Stall guards only count time after playback starts; a slow play()
         // must not be mistaken for stopped media.
         const progressStart = playbackStartedAt ?? loopStartedAt;
-        if (!videoEnded && playhead > lastPlayhead + 0.01) {
+        if (!videoEnded && (aRollReachedEnd || playhead > lastPlayhead + 0.01)) {
           lastPlayhead = playhead;
           lastProgressAt = now;
         } else if (

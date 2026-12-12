@@ -4,7 +4,11 @@ import { Film, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { MAX_BROWSER_AUDIO_STRIP_BYTES } from "@/lib/reels/limits";
-import type { BRollClip, EditorTimeline } from "@/lib/videos/edits";
+import {
+  timelineDuration,
+  type BRollClip,
+  type EditorTimeline,
+} from "@/lib/videos/edits";
 import type { TimelineHandle } from "./video-timeline";
 
 function formatBytes(bytes: number): string {
@@ -95,8 +99,17 @@ export function BRollTrackControls({
       probe.onerror = () => resolve(3);
       probe.src = previewUrl;
     });
-    const start = Math.min(handleRef.current?.playhead ?? 0, aRollDuration);
-    const clipDuration = Math.max(0.1, Math.min(duration, aRollDuration - start));
+    const totalDuration = timelineDuration(timeline, aRollDuration);
+    const playhead = handleRef.current?.playhead ?? 0;
+    if (playhead >= totalDuration) {
+      URL.revokeObjectURL(previewUrl);
+      ownedUrlsRef.current.delete(previewUrl);
+      setError(
+        "The playhead is past the A-roll trim end. Extend the trim or move the playhead before adding B-roll.",
+      );
+      return;
+    }
+    const clipDuration = Math.min(duration, totalDuration - playhead);
     const id =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
@@ -106,7 +119,7 @@ export function BRollTrackControls({
       file,
       previewUrl,
       sourceStartSec: 0,
-      timelineStartSec: start,
+      timelineStartSec: playhead,
       durationSec: clipDuration,
     };
     onChange({ ...timeline, bRoll: [...timeline.bRoll, clip] }, { kind: "bRoll", id });

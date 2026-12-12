@@ -1495,6 +1495,66 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     await expect(bake).resolves.toBeInstanceOf(Blob);
   });
 
+  it("keeps rendering B-roll and text tails after the A-roll trim ends", async () => {
+    aRoll.duration = 10;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clip = {
+      id: "tail-b-roll",
+      file: new File(["x"], "tail.mp4", { type: "video/mp4" }),
+      previewUrl: "blob:tail",
+      sourceStartSec: 0,
+      timelineStartSec: 0.5,
+      durationSec: 2,
+    };
+    const progressSamples: number[] = [];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      timeline: {
+        aRoll: { trim: { startSec: 2, endSec: 3 } },
+        bRoll: [clip],
+        texts: [
+          {
+            id: "tail-text",
+            text: "Still here",
+            startSec: 1,
+            endSec: 3,
+            x: 0.5,
+            y: 0.8,
+            fontScale: 0.06,
+            color: "#fff",
+          },
+        ],
+      },
+      onProgress: (fraction) => progressSamples.push(fraction),
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The trim ends at timeline t=1. The recorder must remain active, and
+    // the frozen A-roll playhead must not keep the tail's clock stuck at 1.
+    aRoll.currentTime = 3;
+    now = 1_500;
+    frames.shift()?.(1_500);
+    expect(recorders[0].state).toBe("recording");
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bRollElements[0]);
+    expect(fillTextCalls.at(-1)?.[0]).toBe("Still here");
+
+    now = 2_100;
+    frames.shift()?.(2_100);
+    expect(recorders[0].state).toBe("recording");
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bRollElements[0]);
+    expect(fillTextCalls.at(-1)?.[0]).toBe("Still here");
+
+    now = 3_100;
+    frames.shift()?.(3_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    expect(progressSamples.at(-1)).toBe(1);
+  });
+
   it("b-roll elements are released in the finally block", async () => {
     aRoll.duration = 2;
     let now = 0;

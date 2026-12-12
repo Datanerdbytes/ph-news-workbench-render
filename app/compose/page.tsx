@@ -1080,6 +1080,14 @@ function ComposeWorkspace() {
     }
     if (!animations.length && !hasEdits) return mutedVideoUrl(isCurrent);
     if (!videoPreviewUrl || videoPreviewFailed) {
+      // Fail closed on this early path too: with B-roll/text (or trim +
+      // animation) edits but no preview to bake from, posting videoUrl would
+      // silently publish the ORIGINAL unedited video.
+      if (hasEdits) {
+        throw new Error(
+          'Your video edits could not be rendered because the video preview is unavailable. Reattach the clip or remove the edits before publishing.'
+        );
+      }
       if (muteOriginalAudio) throw new Error(MUTED_PREVIEW_ERROR);
       return videoUrl;
     }

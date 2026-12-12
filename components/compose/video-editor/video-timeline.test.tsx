@@ -253,6 +253,102 @@ describe("VideoTimeline", () => {
     expect(currentTimeSpy.mock.calls.at(-1)![0]).toBeCloseTo(5, 1);
   });
 
+  it("sizes the lane from the full source duration with the trim region highlighted (#8)", () => {
+    const timeline = timelineWith({
+      aRoll: { trim: { startSec: 5, endSec: 10 } },
+    });
+    render(<VideoTimeline {...props({ timeline })} />);
+    const region = screen.getByTestId("a-roll-trim-region");
+    // aRollDuration=30, pixelsPerSecond=100 → trim start 500px, width 500px.
+    expect(region.style.left).toBe("500px");
+    expect(region.style.width).toBe("500px");
+    // The scrollable content spans the full 30s source, not the 5s trim.
+    const scrollContent = region.closest(".overflow-x-auto")!
+      .firstElementChild as HTMLElement;
+    expect(scrollContent.style.width).toBe("3000px");
+  });
+
+  it("lets the trim end handle drag back out past the current trim (#3)", () => {
+    const timeline = timelineWith({
+      aRoll: { trim: { startSec: 0, endSec: 10 } },
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    const handle = screen.getByRole("slider", { name: "Trim end" });
+    // Drag outward to source x=2500 → 25s, beyond the current 10s trim end.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 20, clientX: 1000 });
+    fireEvent.pointerMove(screen.getByTestId("timeline-lane"), {
+      pointerId: 20,
+      clientX: 2500,
+    });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.trim!.endSec).toBe(25);
+    expect(next.aRoll.trim!.startSec).toBe(0);
+  });
+
+  it("lets the trim start handle drag back out to an earlier source time (#3)", () => {
+    const timeline = timelineWith({
+      aRoll: { trim: { startSec: 10, endSec: 20 } },
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    const handle = screen.getByRole("slider", { name: "Trim start" });
+    // Drag outward to source x=300 → 3s, before the current 10s trim start.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 21, clientX: 1000 });
+    fireEvent.pointerMove(screen.getByTestId("timeline-lane"), {
+      pointerId: 21,
+      clientX: 300,
+    });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.trim!.startSec).toBe(3);
+    expect(next.aRoll.trim!.endSec).toBe(20);
+  });
+
+  it("captures the scrub pointer on the ruler and scrubs on ruler pointermove (#4)", () => {
+    const p = props();
+    const { container } = render(<VideoTimeline {...p} />);
+    const ruler = screen.getByRole("slider", { name: "Timeline playhead" });
+    const lane = screen.getByTestId("timeline-lane");
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, right: 3000, bottom: 144, width: 3000, height: 144,
+      toJSON: () => ({}),
+    });
+    const video = container.querySelector("video") as HTMLVideoElement;
+    const currentTimeSpy = vi.spyOn(video, "currentTime", "set");
+    const captureSpy = vi.spyOn(ruler, "setPointerCapture");
+
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 22, clientX: 0 });
+    // Capture target must be the ruler — the element that receives pointermove.
+    expect(captureSpy).toHaveBeenCalledWith(22);
+
+    fireEvent.pointerMove(ruler, { pointerId: 22, clientX: 800 });
+    expect(currentTimeSpy.mock.calls.at(-1)![0]).toBeCloseTo(8, 1);
+
+    fireEvent.pointerUp(ruler, { pointerId: 22 });
+  });
+
+  it("clamps keyboard B-roll end-resize to the timeline duration (#7)", () => {
+    const clip = makeClip({ timelineStartSec: 28, durationSec: 1 });
+    const timeline = timelineWith({ bRoll: [clip] });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+
+    const handle = screen.getAllByRole("slider", { name: "Resize B-roll end" })[0];
+    // 28 + 1 (existing end 29) + repeated +1 shift nudges must not exceed 30.
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll[0].timelineStartSec + next.bRoll[0].durationSec).toBeLessThanOrEqual(30);
+  });
+
   it("blocks all editing while disabled", () => {
     const timeline = timelineWith({
       bRoll: [makeClip()],
