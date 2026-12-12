@@ -114,6 +114,7 @@ import { VideoAnimationOverlay } from '@/components/videos/video-animation-overl
 import { bakeAndFinalizeVideo } from '@/lib/videos/bake';
 import { flattenTransparentAvatar } from '@/lib/videos/avatar-video';
 import { bakeAndFinalizeNarratedSlideshow } from '@/lib/videos/slideshow';
+import { downloadVideoFile } from '@/lib/videos/download';
 import { DEFAULT_SLIDESHOW_PRESET_ID } from '@/lib/videos/slideshow-presets';
 import {
   DEFAULT_AVATAR_PLACEMENT,
@@ -245,6 +246,9 @@ function ComposeWorkspace() {
   const [animValues, setAnimValues] = useState<Record<string, PresetValues>>({});
   const [baking, setBaking] = useState(false);
   const [bakePct, setBakePct] = useState<number | null>(null);
+  const [avatarDownloading, setAvatarDownloading] = useState(false);
+  const [avatarDownloadPct, setAvatarDownloadPct] = useState<number | null>(null);
+  const [avatarDownloadError, setAvatarDownloadError] = useState('');
   const animations = attachmentsFromSlots(animSlots, animLoops);
   const [narrationMode, setNarrationMode] = useState<NarrationMode>('off');
   const voiceOverEnabled = narrationMode === 'voice';
@@ -1137,6 +1141,56 @@ function ComposeWorkspace() {
     }
   }
 
+  async function downloadAvatarOverlay() {
+    if (!avatarReady || !avatarJob?.videoUrl || avatarDownloading || baking) return;
+    if (!videoFile && !images.length) {
+      toast.error('Attach a photo or video before downloading the avatar overlay.');
+      return;
+    }
+    setAvatarDownloading(true);
+    setAvatarDownloadPct(0);
+    setAvatarDownloadError('');
+    try {
+      // Same render inputs as publishing, but the File is saved locally instead
+      // of being staged — no cloud blob is created and nothing is published.
+      const onProgress = (pct: number) => setAvatarDownloadPct(pct);
+      const finalized =
+        videoUrl && videoPreviewUrl
+          ? await bakeAndFinalizeVideo({
+              videoUrl: videoPreviewUrl,
+              attachments: animations,
+              values: animValues,
+              aspectRatio: '16:9',
+              avatarUrl: avatarMediaUrl(avatarJob.id),
+              avatarPlacement,
+              originalAudioVolume: originalVolume,
+              onProgress,
+            })
+          : await bakeAndFinalizeNarratedSlideshow({
+              images,
+              avatarUrl: avatarMediaUrl(avatarJob.id),
+              avatarPlacement,
+              presetId: slideshowPresetId,
+              loopPhotos,
+              onProgress,
+            });
+      downloadVideoFile(finalized);
+      toast.success('Avatar overlay downloaded', {
+        description: finalized.name,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'The avatar overlay could not be rendered in this browser.';
+      setAvatarDownloadError(message);
+      toast.error('Avatar overlay download failed', { description: message });
+    } finally {
+      setAvatarDownloading(false);
+      setAvatarDownloadPct(null);
+    }
+  }
+
   async function postMediaUrl(isCurrent?: () => boolean): Promise<string | null> {
     if (avatarReady && avatarJob?.videoUrl) {
       return avatarCompositeMediaUrl(isCurrent);
@@ -1946,6 +2000,10 @@ function ComposeWorkspace() {
                             scheduling ||
                             deleting
                           }
+                          onDownload={downloadAvatarOverlay}
+                          downloading={avatarDownloading}
+                          downloadProgress={avatarDownloadPct}
+                          downloadError={avatarDownloadError || null}
                         />
                       ) : null}
                       </div>

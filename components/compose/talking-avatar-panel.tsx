@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import {
   AlertTriangle,
+  Download,
   Info,
   Loader2,
   PersonStanding,
@@ -29,6 +31,8 @@ import {
   type TtsVoiceId,
 } from "@/lib/tts/voices";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
+import { fetchValidatedAvatarBlob } from "@/lib/videos/avatar-video";
+import { downloadVideoFile } from "@/lib/videos/download";
 import {
   formatAllowanceReset,
   useAvatarUsage,
@@ -103,6 +107,34 @@ export function TalkingAvatarPanel({
   const photoAvatarId = selectedAvatar?.kind === "photo" ? avatarId : "";
   const canRemoveBackground = supportsAvatarTransparency(selectedAvatar);
   const transparentPreview = Boolean(job?.hasAlpha);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  async function downloadAvatar() {
+    if (!job?.videoUrl || downloading) return;
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      // Download the stored source bytes, not a canvas or media recording.
+      // Transparent jobs are stored as VP9 WebM with an alpha channel, so the
+      // file keeps the same transparency the preview shows. Players without
+      // alpha support (e.g. QuickTime) render that alpha as solid black; an
+      // editor such as Premiere, After Effects, or DaVinci Resolve shows it.
+      const blob = await fetchValidatedAvatarBlob(avatarMediaUrl(job.id));
+      const format = job.outputFormat === "webm" ? "webm" : "mp4";
+      downloadVideoFile(
+        new File([blob], `avatar-${job.id}.${format}`, { type: blob.type }),
+      );
+    } catch (error) {
+      setDownloadError(
+        error instanceof Error
+          ? error.message
+          : "The avatar video could not be downloaded.",
+      );
+    } finally {
+      setDownloading(false);
+    }
+  }
   const status = busy
     ? "Starting the avatar job…"
     : error
@@ -403,6 +435,38 @@ export function TalkingAvatarPanel({
               Loading avatar preview…
             </div>
           )
+        ) : null}
+        {job?.status === "completed" && job.videoUrl ? (
+          <div className="space-y-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void downloadAvatar()}
+              disabled={disabled || busy || downloading}
+              className="min-h-11"
+            >
+              {downloading ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              )}
+              {downloading
+                ? "Preparing download…"
+                : `Download avatar (.${job.outputFormat === "webm" ? "webm" : "mp4"})`}
+            </Button>
+            {transparentPreview ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                WebM keeps the transparent background. Some players show its alpha
+                channel as black; open it in a video editor to see the transparency.
+              </p>
+            ) : null}
+            {downloadError ? (
+              <p role="alert" className="text-xs leading-5 text-destructive">
+                {downloadError}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {job?.durationSeconds ? (
           <p className="text-xs tabular-nums text-muted-foreground">

@@ -76,6 +76,43 @@ describe("AvatarOverlayEditor", () => {
     expect(overlay.classList.contains("bg-black")).toBe(false);
   });
 
+  it("downloads the rendered overlay and reports render progress", () => {
+    const onDownload = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AvatarOverlayEditor
+        {...props({ onDownload, downloading: true, downloadProgress: 0.42 })}
+      />,
+    );
+
+    const button = screen.getByRole("button", {
+      name: "Download avatar overlay",
+    }) as HTMLButtonElement;
+    expect(button.textContent).toContain("Rendering 42%");
+    expect(button.disabled).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Play overlay preview" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("keep this tab open");
+  });
+
+  it("invokes the overlay download handler and shows failures", () => {
+    const onDownload = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <AvatarOverlayEditor {...props({ onDownload })} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Download avatar overlay" }));
+    expect(onDownload).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AvatarOverlayEditor
+        {...props({ onDownload, downloadError: "render failed" })}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("render failed");
+  });
+
   it("plays avatar audio and ducks the attached video until the avatar ends", async () => {
     const { container } = render(
       <AvatarOverlayEditor {...props({ baseVideoUrl: "blob:attached-video" })} />,

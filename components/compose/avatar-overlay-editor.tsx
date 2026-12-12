@@ -8,6 +8,8 @@ import {
   CornerDownLeft,
   CornerDownRight,
   Crosshair,
+  Download,
+  Loader2,
   Maximize2,
   Move,
   Pause,
@@ -48,6 +50,10 @@ type AvatarOverlayEditorProps = {
   onOriginalAudioVolumeChange: (volume: number) => void;
   transparent?: boolean;
   disabled: boolean;
+  onDownload?: () => Promise<void>;
+  downloading?: boolean;
+  downloadProgress?: number | null;
+  downloadError?: string | null;
 };
 
 type DragState = {
@@ -88,6 +94,10 @@ export function AvatarOverlayEditor({
   onOriginalAudioVolumeChange,
   transparent = false,
   disabled,
+  onDownload,
+  downloading = false,
+  downloadProgress = null,
+  downloadError = null,
 }: AvatarOverlayEditorProps) {
   const previewRef = useRef<HTMLDivElement>(null);
   const baseVideoRef = useRef<HTMLVideoElement>(null);
@@ -263,23 +273,58 @@ export function AvatarOverlayEditor({
             Position the avatar over your attachment, then bake both into one 16:9 video.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={togglePlayback}
-          disabled={disabled || !avatarPreviewUrl}
-          className="min-h-11 shrink-0"
-          aria-label={isPlaying ? "Pause overlay preview" : "Play overlay preview"}
-        >
-          {isPlaying ? (
-            <Pause className="mr-2 h-4 w-4" aria-hidden="true" />
-          ) : (
-            <Play className="mr-2 h-4 w-4" aria-hidden="true" />
-          )}
-          {isPlaying ? "Pause" : "Preview"}
-        </Button>
+        <div className="flex shrink-0 items-start gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={togglePlayback}
+            disabled={disabled || downloading || !avatarPreviewUrl}
+            className="min-h-11 shrink-0"
+            aria-label={isPlaying ? "Pause overlay preview" : "Play overlay preview"}
+          >
+            {isPlaying ? (
+              <Pause className="mr-2 h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Play className="mr-2 h-4 w-4" aria-hidden="true" />
+            )}
+            {isPlaying ? "Pause" : "Preview"}
+          </Button>
+          {onDownload ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void onDownload()}
+              disabled={disabled || downloading || !avatarPreviewUrl}
+              className="min-h-11 shrink-0"
+              aria-label="Download avatar overlay"
+            >
+              {downloading ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              )}
+              {downloading
+                ? downloadProgress !== null
+                  ? `Rendering ${Math.round(downloadProgress * 100)}%`
+                  : "Rendering…"
+                : "Download"}
+            </Button>
+          ) : null}
+        </div>
       </div>
+      {downloadError ? (
+        <p role="alert" className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive">
+          {downloadError}
+        </p>
+      ) : null}
+      {downloading ? (
+        <p role="status" className="mt-2 text-xs leading-5 text-muted-foreground">
+          Rendering the overlay into an MP4 with your current placement and volume.
+          The download starts when it finishes — keep this tab open.
+        </p>
+      ) : null}
 
       <div
         ref={previewRef}
