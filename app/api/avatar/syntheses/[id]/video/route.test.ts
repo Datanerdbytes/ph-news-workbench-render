@@ -63,6 +63,15 @@ function get(id = "job-1") {
   );
 }
 
+function getWithRange(range: string, id = "job-1") {
+  return GET(
+    new Request(`http://localhost/api/avatar/syntheses/${id}/video`, {
+      headers: { Range: range },
+    }),
+    { params: Promise.resolve({ id }) },
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   requireWorkspaceMock.mockResolvedValue(access);
@@ -97,8 +106,84 @@ describe("GET /api/avatar/syntheses/[id]/video", () => {
     expect(response.headers.get("content-type")).toBe("video/mp4");
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
     expect(getAvatarJobMock).toHaveBeenCalledWith("job-1", "ws-1");
-    expect(openStagedBlobMock).toHaveBeenCalledWith(BLOB_URL);
+    expect(openStagedBlobMock).toHaveBeenCalledWith(BLOB_URL, {});
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_HEADER);
+  });
+
+  it("forwards a byte range and serves the store's 206 response", async () => {
+    const range = "bytes=0-";
+    const upstream = new Response(MP4_HEADER, {
+      status: 206,
+      headers: {
+        "content-range": `bytes 0-${MP4_HEADER.byteLength - 1}/${MP4_HEADER.byteLength}`,
+        "content-length": String(MP4_HEADER.byteLength),
+      },
+    });
+    openStagedBlobMock.mockResolvedValue(upstream);
+
+    const response = await getWithRange(range);
+
+    expect(response.status).toBe(206);
+    expect(openStagedBlobMock).toHaveBeenCalledWith(BLOB_URL, { range });
+    expect(response.headers.get("content-range")).toBe(
+      `bytes 0-${MP4_HEADER.byteLength - 1}/${MP4_HEADER.byteLength}`,
+    );
+    expect(response.headers.get("content-length")).toBe(String(MP4_HEADER.byteLength));
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    // The range starts at byte 0, so the container header is still checked.
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_HEADER);
+  });
+
+  it("serves a mid-file range without expecting the container header", async () => {
+    getAvatarJobMock.mockResolvedValue(row({ file_size: 1000 }));
+    const slice = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    openStagedBlobMock.mockResolvedValue(
+      new Response(slice, {
+        status: 206,
+        headers: { "content-range": "bytes 100-109/1000", "content-length": "10" },
+      }),
+    );
+
+    const response = await getWithRange("bytes=100-109");
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe("bytes 100-109/1000");
+    // No magic bytes at this offset — the body must still stream through.
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(slice);
+  });
+
+  it("answers 416 for a range past the end of the stored object", async () => {
+    const response = await getWithRange("bytes=100-");
+
+    expect(response.status).toBe(416);
+    expect(response.headers.get("content-range")).toBe(`bytes */${MP4_HEADER.byteLength}`);
+    expect(openStagedBlobMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["bytes=0-1,5-9", "items=0-", "bytes=abc-", "bytes=-"])(
+    "ignores an unsupported range header (%s) and serves the full file",
+    async (range) => {
+      const response = await getWithRange(range);
+
+      expect(response.status).toBe(200);
+      expect(openStagedBlobMock).toHaveBeenCalledWith(BLOB_URL, {});
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_HEADER);
+    },
+  );
+
+  it("falls back to a full response when storage ignores the range", async () => {
+    getAvatarJobMock.mockResolvedValue(row({ file_size: 1000 }));
+    // A store that does not honour Range answers 200 with the whole file.
+    openStagedBlobMock.mockResolvedValue(new Response(MP4_HEADER));
+
+    const response = await getWithRange("bytes=100-");
+
+    expect(response.status).toBe(200);
+    expect(openStagedBlobMock).toHaveBeenCalledWith(BLOB_URL, { range: "bytes=100-" });
+    expect(response.headers.get("content-range")).toBeNull();
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_HEADER);
   });
 

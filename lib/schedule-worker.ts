@@ -40,6 +40,7 @@ import {
   ensureFreshYouTubeToken,
   fetchYouTubeVideoStatus,
 } from "@/lib/youtube";
+import { sweepOrphanedUploads } from "@/lib/storage";
 
 /** How many times the local executor will try a post before giving up. */
 const MAX_ATTEMPTS = 3;
@@ -224,6 +225,8 @@ export async function publishDuePosts(
 ): Promise<ScheduleRunResult> {
   const synced = await syncNativeSchedules();
   await requeueStuckPosts();
+  // Reclaim storage from uploads whose sessions ended before publish.
+  void sweepOrphanedUploads();
 
   // Candidate selection only — the real claim happens per row, immediately
   // before its publish, so a slow publish (Instagram's container polling)

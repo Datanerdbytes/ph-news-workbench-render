@@ -5,6 +5,7 @@ import {
   getStorageDriver,
   presignStagedUpload,
   stageFileToRepo,
+  trackStagedUpload,
   type StorageDriver,
 } from '@/lib/storage';
 
@@ -113,6 +114,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json({ error: problem }, { status: 400 });
     }
     const url = await stageFileToRepo(pathname, file);
+    void trackStagedUpload(url, user.id);
     return NextResponse.json({ url });
   } catch (error) {
     return NextResponse.json(

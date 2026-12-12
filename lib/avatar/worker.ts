@@ -257,6 +257,12 @@ export async function processAvatarJob(job: AvatarJobRow): Promise<void> {
         return;
       }
     }
+    console.error("processAvatarJob failed", {
+      jobId: job.id,
+      workspaceId: job.workspace_id,
+      synthesisId,
+      error,
+    });
     const failure = safeError(error);
     const status = await failAndCleanupProvider(job, synthesisId, failure).catch(
       () => null,

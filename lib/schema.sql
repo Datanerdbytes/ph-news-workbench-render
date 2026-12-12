@@ -408,3 +408,15 @@ CREATE TABLE IF NOT EXISTS voiceovers (
 
 CREATE INDEX IF NOT EXISTS voiceovers_workspace_idx
   ON voiceovers (workspace_id, created_at DESC);
+
+-- Tracks every file staged into blob storage so orphaned uploads (sessions
+-- that ended before publish) can be swept after a TTL.  Rows are deleted
+-- together with their blob by sweepOrphanedUploads in lib/schedule-worker.ts.
+CREATE TABLE IF NOT EXISTS staged_uploads (
+  url TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS staged_uploads_created_idx
+  ON staged_uploads (created_at);
