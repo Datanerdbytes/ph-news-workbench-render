@@ -28,12 +28,14 @@ async function main(): Promise<void> {
         const job = await claimNextAvatarJob(workerId);
         if (!job) break;
         const task = processAvatarJob(job)
-          .catch(() => {
+          .catch((error) => {
             console.error(
               JSON.stringify({
                 event: "avatar_job_failed",
                 jobId: job.id,
-                error: "The avatar job could not be processed.",
+                error:
+                  error instanceof Error ? error.message : "The avatar job could not be processed.",
+                stack: error instanceof Error ? error.stack : undefined,
               }),
             );
           })

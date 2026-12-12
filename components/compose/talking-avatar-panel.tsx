@@ -37,6 +37,7 @@ import {
   formatAllowanceReset,
   useAvatarUsage,
 } from "@/lib/avatar/use-avatar-usage";
+import { TransparentVideoPreview } from "@/components/compose/transparent-video-preview";
 import { cn } from "@/lib/utils";
 
 type TalkingAvatarPanelProps = {
@@ -454,13 +455,21 @@ export function TalkingAvatarPanel({
                 backgroundPosition: transparentPreview ? "0 0, 0 8px, 8px -8px, -8px 0" : undefined,
               }}
             >
-              <video
-                controls
-                preload="metadata"
-                src={preview.url}
-                className="aspect-video w-full"
-                aria-label={hasMedia ? "Source talking avatar preview" : "Talking avatar preview"}
-              />
+              {transparentPreview ? (
+                <TransparentVideoPreview
+                  src={preview.url}
+                  className="rounded-lg"
+                  aria-label={hasMedia ? "Source talking avatar preview" : "Talking avatar preview"}
+                />
+              ) : (
+                <video
+                  controls
+                  preload="metadata"
+                  src={preview.url}
+                  className="aspect-video w-full"
+                  aria-label={hasMedia ? "Source talking avatar preview" : "Talking avatar preview"}
+                />
+              )}
             </div>
           ) : preview.error ? (
             <p

@@ -15,9 +15,57 @@ const MAX_AVATAR_BYTES = 256 * 1024 * 1024;
 
 type Context = { params: Promise<{ id: string }> };
 
+type ByteRange = {
+  /** First requested byte; 0 for suffix ranges until resolved against a size. */
+  start: number;
+  /** Inclusive end, or null for an open-ended `bytes=N-` range. */
+  end: number | null;
+  /** Set for suffix (`bytes=-N`) ranges that count back from the end. */
+  suffix: number | null;
+};
+
+const SINGLE_BYTE_RANGE = /^bytes=(\d*)-(\d*)$/;
+
+/**
+ * Parse a client `Range` header. Only single byte ranges are honoured;
+ * malformed and multipart ranges return `"invalid"` so the caller serves the
+ * full file instead (RFC 9110 lets a server ignore any Range it dislikes).
+ */
+function parseRangeHeader(value: string): ByteRange | "invalid" {
+  const match = SINGLE_BYTE_RANGE.exec(value.trim());
+  if (!match) return "invalid";
+  const [, startRaw, endRaw] = match;
+  if (startRaw === "" && endRaw === "") return "invalid";
+  if (startRaw === "") {
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    return { start: 0, end: null, suffix };
+  }
+  const start = Number(startRaw);
+  if (!Number.isSafeInteger(start)) return "invalid";
+  if (endRaw === "") return { start, end: null, suffix: null };
+  const end = Number(endRaw);
+  if (!Number.isSafeInteger(end) || end < start) return "invalid";
+  return { start, end, suffix: null };
+}
+
+/** First byte a range will serve, resolved against a known object size. */
+function rangeStart(range: ByteRange, size: number): number {
+  if (range.suffix !== null) return Math.max(0, size - range.suffix);
+  return range.start;
+}
+
+function unsatisfiableRange(range: ByteRange, size: number): boolean {
+  // A missing or zero size in the job row is unreliable metadata; let the
+  // store decide rather than refusing every range up front.
+  if (size <= 0) return false;
+  return rangeStart(range, size) >= size;
+}
+
 function validatedAvatarBody(
   body: ReadableStream<Uint8Array>,
   outputFormat: AvatarOutputFormat,
+  options: { validateHeader: boolean },
 ): ReadableStream<Uint8Array> {
   let size = 0;
   let header = new Uint8Array(0);
@@ -29,7 +77,9 @@ function validatedAvatarBody(
           controller.error(new Error("The avatar video is too large."));
           return;
         }
-        if (header.length < 8) {
+        // A partial response that does not start at byte 0 begins mid-file,
+        // so its first bytes can never match the container header.
+        if (options.validateHeader && header.length < 8) {
           const needed = 8 - header.length;
           const combined = new Uint8Array(
             header.length + Math.min(needed, chunk.byteLength),
@@ -41,7 +91,7 @@ function validatedAvatarBody(
         controller.enqueue(chunk);
       },
       flush(controller) {
-        if (!hasAvatarHeader(header, outputFormat)) {
+        if (options.validateHeader && !hasAvatarHeader(header, outputFormat)) {
           controller.error(
             new Error(
               `The avatar source is not a valid ${outputFormat === "webm" ? "WebM" : "MP4"} video.`,
@@ -66,8 +116,35 @@ export async function GET(request: Request, context: Context) {
     );
   }
 
+  const rangeHeader = request.headers.get("range");
+  const range = rangeHeader ? parseRangeHeader(rangeHeader) : null;
+  const fileSizeValue = Number(job.file_size);
+  const knownSize =
+    Number.isFinite(fileSizeValue) && fileSizeValue >= 0 ? fileSizeValue : null;
+
+  // Storage reports an unsatisfiable range as a generic read failure, which
+  // would surface as a 502. Refuse it here so seeking past the end answers
+  // 416 the way RFC 9110 expects.
+  if (range && range !== "invalid" && knownSize !== null && unsatisfiableRange(range, knownSize)) {
+    return new Response(
+      JSON.stringify({ error: "The requested range is outside the avatar video." }),
+      {
+        status: 416,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Range": `bytes */${knownSize}`,
+          "Cache-Control": "private, no-store",
+        },
+      },
+    );
+  }
+
   try {
-    const upstream = await openStagedBlob(job.blob_url);
+    const forwardRange = range && range !== "invalid" ? rangeHeader : null;
+    const upstream = await openStagedBlob(
+      job.blob_url,
+      forwardRange ? { range: forwardRange } : {},
+    );
     if (!upstream.body) throw new Error("The avatar video is empty.");
     const lengthHeader = upstream.headers.get("content-length");
     const contentLength = lengthHeader === null ? NaN : Number(lengthHeader);
@@ -83,19 +160,43 @@ export async function GET(request: Request, context: Context) {
       );
     }
     const outputFormat = job.output_format === "webm" ? "webm" : "mp4";
+    // An honoured range answers 206 with the served offset; a store that
+    // ignores Range answers 200 with the whole file from byte 0.
+    const partial = upstream.status === 206;
+    const contentRange = partial ? upstream.headers.get("content-range") : null;
+    const offsetMatch = contentRange ? /^bytes (\d+)-/.exec(contentRange) : null;
+    const offset = offsetMatch ? Number(offsetMatch[1]) : 0;
+    // Magic-byte validation is only possible when the body includes the
+    // first 8 bytes of the file.
+    const coversStart =
+      offset === 0 &&
+      (range === null ||
+        range === "invalid" ||
+        range.suffix !== null ||
+        range.end === null ||
+        range.end >= 7);
     const headers = new Headers({
       "Content-Type": avatarMediaType(outputFormat),
       "Cache-Control": "private, no-store",
       "Content-Disposition": `inline; filename="avatar.${avatarMediaExtension(outputFormat)}"`,
       "X-Content-Type-Options": "nosniff",
+      // Without this the browser treats the avatar as an unseekable stream:
+      // it cannot resume after a stall or seek, and playback keeps buffering.
+      "Accept-Ranges": "bytes",
     });
+    if (contentRange) headers.set("Content-Range", contentRange);
     if (Number.isFinite(contentLength) && contentLength >= 0) {
       headers.set("Content-Length", String(contentLength));
     }
-    return new Response(validatedAvatarBody(upstream.body, outputFormat), {
-      status: 200,
-      headers,
-    });
+    return new Response(
+      validatedAvatarBody(upstream.body, outputFormat, {
+        validateHeader: coversStart,
+      }),
+      {
+        status: partial ? 206 : 200,
+        headers,
+      },
+    );
   } catch (error) {
     // A stale job row whose blob was removed (e.g. regenerated avatar) must
     // not look like a network failure — the client would keep retrying until

@@ -2,6 +2,7 @@ import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
 import { NextResponse } from 'next/server';
 import { requireUser, unauthorized } from '@/lib/session';
 import { assertStagedBlob, deleteStagedBlobs } from '@/lib/blob';
+import { trackStagedUpload } from '@/lib/storage';
 
 export const runtime = 'nodejs';
 
@@ -51,7 +52,9 @@ export async function POST(request: Request): Promise<NextResponse> {
           addRandomSuffix: true,
         };
       },
-      onUploadCompleted: async () => {},
+      onUploadCompleted: async ({ blob }) => {
+        await trackStagedUpload(blob.url, user.id);
+      },
     });
     return NextResponse.json(result);
   } catch (error) {

@@ -642,6 +642,69 @@ export async function deleteStagedBlobsInFolder(urls: string[]): Promise<void> {
 }
 
 /**
+ * Record a staged upload URL so the orphan sweep can delete it if the session
+ * ends before the file is published. Called server-side immediately after the
+ * file lands in storage.
+ *
+ * Failures are swallowed — a missing row means the file won't be swept, but
+ * that is better than failing the upload itself.
+ */
+export async function trackStagedUpload(url: string, userId: string): Promise<void> {
+  try {
+    const { sql } = await import('@/lib/db');
+    await sql`
+      INSERT INTO staged_uploads (url, user_id)
+      VALUES (${url}, ${userId})
+      ON CONFLICT (url) DO NOTHING
+    `;
+  } catch {
+    // Best-effort: a failed insert means the row is missing, not that
+    // the upload failed. The upload already succeeded at this point.
+  }
+}
+
+/**
+ * Delete staged upload blobs that are older than ttlMs and whose URL is not
+ * referenced by any scheduled post, avatar job, download job, or voiceover.
+ *
+ * Runs in the schedule worker on every cron tick so orphaned files from
+ * abandoned sessions are reclaimed automatically.
+ */
+export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<number> {
+  try {
+    const { sql } = await import('@/lib/db');
+    const cutoff = new Date(Date.now() - ttlMs).toISOString();
+
+    // Find uploads older than the TTL that are not referenced by any live row.
+    const rows = (await sql`
+      DELETE FROM staged_uploads
+      WHERE created_at < ${cutoff}
+        AND url NOT IN (
+          SELECT image_url   FROM scheduled_posts WHERE image_url IS NOT NULL
+          UNION ALL
+          SELECT unnest(ARRAY(SELECT jsonb_array_elements_text(image_urls)))
+            FROM scheduled_posts WHERE image_urls IS NOT NULL
+          UNION ALL
+          SELECT blob_url FROM avatar_jobs   WHERE blob_url IS NOT NULL
+          UNION ALL
+          SELECT blob_url FROM download_jobs WHERE blob_url IS NOT NULL
+          UNION ALL
+          SELECT blob_url FROM voiceovers    WHERE blob_url IS NOT NULL
+        )
+      RETURNING url
+    `) as unknown as { url: string }[];
+
+    if (rows.length === 0) return 0;
+
+    const urls = rows.map((r) => r.url);
+    await deleteStagedBlobs(urls);
+    return urls.length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Mint a short-lived direct-upload URL for the s3 driver — the browser PUTs
  * the file straight to the bucket, so multi-hundred-MB reels never cross the
  * app server.
