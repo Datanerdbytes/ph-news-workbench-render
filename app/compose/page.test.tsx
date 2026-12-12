@@ -106,7 +106,20 @@ vi.mock("@/components/facebook-preview", () => ({
   FacebookPreview: ({ media }: { media?: ReactNode }) => <div>{media}</div>,
 }));
 vi.mock("@/components/compose/avatar-overlay-editor", () => ({
-  AvatarOverlayEditor: () => null,
+  AvatarOverlayEditor: ({
+    onDownload,
+    disabled,
+  }: {
+    onDownload: () => Promise<void>;
+    disabled: boolean;
+  }) => (
+    <>
+      <output data-testid="avatar-editor-locked">{String(disabled)}</output>
+      <button type="button" onClick={() => void onDownload()} disabled={disabled}>
+        Download avatar overlay
+      </button>
+    </>
+  ),
 }));
 vi.mock("@/components/videos/video-animation-picker", () => ({
   VideoAnimationPicker: ({
@@ -178,6 +191,8 @@ vi.mock("@/lib/videos/slideshow", () => ({
 vi.mock("@/lib/videos/avatar-video", () => ({
   flattenTransparentAvatar: vi.fn(),
 }));
+const { downloadMock } = vi.hoisted(() => ({ downloadMock: vi.fn() }));
+vi.mock("@/lib/videos/download", () => ({ downloadVideoFile: downloadMock }));
 vi.mock("@/lib/stage-client", () => ({
   stageUpload: vi.fn().mockResolvedValue({ url: "https://example.com/narration.mp4" }),
 }));
@@ -267,13 +282,18 @@ vi.mock("@/components/compose/talking-avatar-panel", () => ({
     voiceId,
     speed,
     onVoiceChange,
+    onGenerate,
   }: {
     voiceId: TtsVoiceId;
     speed: number;
     onVoiceChange: (voiceId: TtsVoiceId) => void;
+    onGenerate: () => void;
   }) => (
     <section aria-label="Talking avatar panel">
       <output data-testid="avatar-speed">{speed}</output>
+      <button type="button" onClick={onGenerate}>
+        Generate avatar
+      </button>
       <label>
         Avatar voice
         <select value={voiceId} onChange={(event) => onVoiceChange(event.target.value as TtsVoiceId)}>
@@ -310,6 +330,64 @@ function audioResponse() {
     status: 200,
     headers: { "content-type": "audio/mpeg" },
   });
+}
+
+function readyAvatarResponse() {
+  return jsonResponse({
+    id: "avatar-1",
+    avatarId: "meg-formal",
+    voiceId: "en-PH-RosaNeural",
+    speed: 1,
+    text: "A draft for the overlay download.",
+    status: "completed",
+    statusMessage: "",
+    progress: 1,
+    videoUrl: "https://example.com/avatar.mp4",
+    outputFormat: "mp4",
+    hasAlpha: false,
+    durationSeconds: 1,
+    error: null,
+    publishState: "ready",
+    createdAt: "2026-12-12T00:00:00.000Z",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+  });
+}
+
+async function prepareAvatarDownload() {
+  await openComposer();
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+    target: { value: "A draft for the overlay download." },
+  });
+  await attachImage();
+  fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Talking avatar" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          url === "/api/avatar/syntheses" &&
+          (init as RequestInit | undefined)?.method !== "POST",
+      ).length,
+    ).toBeGreaterThan(0),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Generate avatar" }));
+  await waitFor(
+    () =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            url === "/api/avatar/syntheses" &&
+            (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toBe(true),
+    { timeout: GENERATION_TIMEOUT_MS },
+  );
+  return screen.findByRole("button", { name: "Download avatar overlay" });
 }
 
 // The tts mock resolves in a microtask, but on a loaded CI runner the render
@@ -402,6 +480,9 @@ beforeEach(() => {
       return response;
     }
     if (url === "/api/tts") return audioResponse();
+    if (url === "/api/avatar/syntheses" && init?.method === "POST") {
+      return readyAvatarResponse();
+    }
     if (url === "/api/avatar/syntheses") return jsonResponse([]);
     if (url === "/api/publish") {
       return jsonResponse({ page: { name: "Test Page" } });
@@ -1381,6 +1462,91 @@ describe("ComposePage voice-over settings", () => {
     );
     expect(toastMock.error).not.toHaveBeenCalled();
     expect(revokeObjectURLMock).not.toHaveBeenCalledWith("blob:narration");
+  });
+});
+
+describe("ComposePage avatar overlay downloads", () => {
+  it("locks publishing and duplicate clicks until its shared render slot is released", async () => {
+    let finishRender!: (file: File) => void;
+    vi.mocked(bakeAndFinalizeNarratedSlideshow).mockReturnValue(
+      new Promise<File>((resolve) => {
+        finishRender = resolve;
+      }),
+    );
+    const download = await prepareAvatarDownload();
+
+    fireEvent.click(download);
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(download);
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Schedule" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove attachment 1" })).toBeDisabled();
+    expect(
+      fetchMock.mock.calls.some(([url]) => url === "/api/publish"),
+    ).toBe(false);
+
+    await act(async () => {
+      finishRender(new File(["video"], "overlay.mp4", { type: "video/mp4" }));
+      await Promise.resolve();
+    });
+    expect(downloadMock).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled(),
+    );
+    expect(screen.getByRole("button", { name: "Schedule" })).toBeEnabled();
+  });
+
+  it("discards a download that finishes after the attachment is removed", async () => {
+    vi.mocked(bakeAndFinalizeNarratedSlideshow).mockImplementation(
+      async ({ onProgress }) => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Remove attachment 1" }),
+        );
+        onProgress?.(0.5);
+        return new File(["video"], "stale.mp4", { type: "video/mp4" });
+      },
+    );
+    const download = await prepareAvatarDownload();
+    fireEvent.click(download);
+
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledTimes(1),
+    );
+    expect(screen.queryByRole("button", { name: "Download avatar overlay" })).toBeNull();
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps locked attachment removal from changing the active download", async () => {
+    let finishRender!: (file: File) => void;
+    vi.mocked(bakeAndFinalizeNarratedSlideshow).mockReturnValue(
+      new Promise<File>((resolve) => {
+        finishRender = resolve;
+      }),
+    );
+    const download = await prepareAvatarDownload();
+    fireEvent.click(download);
+    await waitFor(() =>
+      expect(bakeAndFinalizeNarratedSlideshow).toHaveBeenCalledTimes(1),
+    );
+
+    const remove = screen.getByRole("button", { name: "Remove attachment 1" });
+    expect(remove).toBeDisabled();
+    fireEvent.click(remove);
+    expect(screen.getByTestId("avatar-editor-locked")).toHaveTextContent("true");
+    expect(screen.getByAltText("Attachment 1")).toBeInTheDocument();
+
+    await act(async () => {
+      finishRender(new File(["video"], "overlay.mp4", { type: "video/mp4" }));
+      await Promise.resolve();
+    });
+    expect(downloadMock).toHaveBeenCalledTimes(1);
+    expect(toastMock.error).not.toHaveBeenCalled();
   });
 });
 

@@ -1,7 +1,9 @@
 "use client";
 
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Download,
   Info,
   Loader2,
   PersonStanding,
@@ -29,6 +31,8 @@ import {
   type TtsVoiceId,
 } from "@/lib/tts/voices";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
+import { fetchValidatedAvatarBlob } from "@/lib/videos/avatar-video";
+import { downloadVideoFile } from "@/lib/videos/download";
 import {
   formatAllowanceReset,
   useAvatarUsage,
@@ -103,6 +107,74 @@ export function TalkingAvatarPanel({
   const photoAvatarId = selectedAvatar?.kind === "photo" ? avatarId : "";
   const canRemoveBackground = supportsAvatarTransparency(selectedAvatar);
   const transparentPreview = Boolean(job?.hasAlpha);
+  const jobId = job?.id ?? null;
+  const downloadSequence = useRef(0);
+  const downloadingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const [downloadState, setDownloadState] = useState<{
+    jobId: string;
+    downloading: boolean;
+    error: string | null;
+  } | null>(null);
+  const downloading = Boolean(
+    jobId && downloadState?.jobId === jobId && downloadState.downloading,
+  );
+  const downloadError =
+    jobId && downloadState?.jobId === jobId ? downloadState.error : null;
+
+  // Publish the current job before a fetch continuation can run. State keyed
+  // by job id hides the previous download's progress and error immediately.
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    downloadSequence.current += 1;
+    downloadingRef.current = false;
+    return () => {
+      mountedRef.current = false;
+      downloadSequence.current += 1;
+      downloadingRef.current = false;
+    };
+  }, [jobId]);
+
+  async function downloadAvatar() {
+    if (!job?.videoUrl || downloadingRef.current) return;
+    const downloadId = ++downloadSequence.current;
+    const downloadJobId = job.id;
+    const isCurrent = () =>
+      mountedRef.current &&
+      jobId === downloadJobId &&
+      downloadId === downloadSequence.current;
+    downloadingRef.current = true;
+    let downloadError: string | null = null;
+    setDownloadState({ jobId: downloadJobId, downloading: true, error: null });
+    try {
+      // Download the stored source bytes, not a canvas or media recording.
+      // Transparent jobs are stored as VP9 WebM with an alpha channel, so the
+      // file keeps the same transparency the preview shows. Players without
+      // alpha support (e.g. QuickTime) render that alpha as solid black; an
+      // editor such as Premiere, After Effects, or DaVinci Resolve shows it.
+      const blob = await fetchValidatedAvatarBlob(avatarMediaUrl(job.id));
+      if (!isCurrent()) return;
+      const format = job.outputFormat === "webm" ? "webm" : "mp4";
+      downloadVideoFile(
+        new File([blob], `avatar-${job.id}.${format}`, { type: blob.type }),
+      );
+    } catch (error) {
+      if (!isCurrent()) return;
+      downloadError =
+        error instanceof Error
+          ? error.message
+          : "The avatar video could not be downloaded.";
+    } finally {
+      if (isCurrent()) {
+        downloadingRef.current = false;
+        setDownloadState({
+          jobId: downloadJobId,
+          downloading: false,
+          error: downloadError,
+        });
+      }
+    }
+  }
   const status = busy
     ? "Starting the avatar job…"
     : error
@@ -403,6 +475,38 @@ export function TalkingAvatarPanel({
               Loading avatar preview…
             </div>
           )
+        ) : null}
+        {job?.status === "completed" && job.videoUrl ? (
+          <div className="space-y-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void downloadAvatar()}
+              disabled={disabled || busy || downloading}
+              className="min-h-11"
+            >
+              {downloading ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              )}
+              {downloading
+                ? "Preparing download…"
+                : `Download avatar (.${job.outputFormat === "webm" ? "webm" : "mp4"})`}
+            </Button>
+            {transparentPreview ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                WebM keeps the transparent background. Some players show its alpha
+                channel as black; open it in a video editor to see the transparency.
+              </p>
+            ) : null}
+            {downloadError ? (
+              <p role="alert" className="text-xs leading-5 text-destructive">
+                {downloadError}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {job?.durationSeconds ? (
           <p className="text-xs tabular-nums text-muted-foreground">
