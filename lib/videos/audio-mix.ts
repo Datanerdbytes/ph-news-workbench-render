@@ -1,5 +1,8 @@
 export const MAX_NARRATED_SECONDS = 600;
 const AUDIO_START_TIMEOUT_MS = 3000;
+// Gains are clamped to [0, 1]; anything this close to silence is a mute. An
+// exact === 0 check would ramp a denormal back to full volume.
+const MUTED_VOLUME_EPSILON = 1e-6;
 
 export type AudioMix = {
   destination: MediaStreamAudioDestinationNode;
@@ -47,6 +50,7 @@ export async function createAudioMix(
   const originalVolume = Number.isFinite(requestedVolume)
     ? Math.max(0, Math.min(1, requestedVolume))
     : 1;
+  const mutesOriginalAudio = originalVolume <= MUTED_VOLUME_EPSILON;
   const monitors: GainNode[] = [];
   let videoSource: MediaElementAudioSourceNode | undefined;
   let originalGain: GainNode | undefined;
@@ -119,6 +123,9 @@ export async function createAudioMix(
     startAvatar: () => {
       if (avatarStarted) return;
       if (!originalGain || !avatarDuration) return;
+      // A muted track needs no duck-and-restore bookkeeping: it stays silent
+      // for the whole bake, including after the avatar stops speaking.
+      if (mutesOriginalAudio) return;
       avatarStarted = true;
       // Duck now that the avatar is actually playing. The restore is driven
       // by the avatar's ended event, not by a duration-based deadline, so a
@@ -133,7 +140,12 @@ export async function createAudioMix(
       const now = context.currentTime;
       originalGain.gain.cancelScheduledValues(now);
       originalGain.gain.setValueAtTime(originalVolume, now);
-      originalGain.gain.linearRampToValueAtTime(1, now + 0.2);
+      // An explicit mute applies to the entire footage, not just the avatar's
+      // speaking window. Other volumes keep the original duck-and-restore.
+      originalGain.gain.linearRampToValueAtTime(
+        mutesOriginalAudio ? 0 : 1,
+        now + 0.2,
+      );
     },
     stop: () => {
       if (narrationStarted) narrationSource?.stop();

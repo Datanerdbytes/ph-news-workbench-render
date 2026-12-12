@@ -23,7 +23,7 @@ export function useAvatarPreview(source: string | null | undefined) {
     let active = true;
     let ownedUrl: string | null = null;
 
-    void prepareAvatarVideoSource(source)
+    void prepareAvatarVideoSource(source, { progressive: true })
       .then((prepared) => {
         if (!active) {
           if (prepared.owned) URL.revokeObjectURL(prepared.url);

@@ -257,6 +257,21 @@ describe("stripAudioInBrowser", () => {
     expect(instance.terminated).toBe(true);
   });
 
+  it("can preserve Compose footage dimensions during the fallback transcode", async () => {
+    ffmpegState.execCodes = [1, 0];
+    await stripAudioInBrowser(
+      new Blob(["video"], { type: "video/mp4" }),
+      "landscape.mp4",
+      undefined,
+      { preserveAspect: true },
+    );
+
+    const args = ffmpegState.instances[0].lastArgs;
+    expect(args).toContain("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    expect(args).not.toContain("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920");
+    expect(args).toContain("-an");
+  });
+
   it("propagates stripping failures", async () => {
     ffmpegState.execCode = 1;
     await expect(
