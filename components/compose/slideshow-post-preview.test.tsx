@@ -252,6 +252,153 @@ describe("SlideshowCanvasFrame", () => {
     );
   });
 
+  it("repaints a paused narration canvas when caption style or waveform changes", async () => {
+    const { rerender } = render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="bounce"
+      />,
+    );
+    await photosLoaded();
+    vi.mocked(drawNarrationCaptions).mockClear();
+    vi.mocked(drawNarrationWaveform).mockClear();
+
+    // Change the caption style while paused: no rAF tick runs, so the paint
+    // effect must re-run from the changed props themselves.
+    rerender(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.any(Array),
+        0,
+        expect.objectContaining({ styleId: "wave" }),
+      ),
+    );
+
+    // Toggling the waveform on while paused repaints too.
+    vi.mocked(drawNarrationWaveform).mockClear();
+    rerender(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={[0.2, 0.8]}
+        showWaveform
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionCues={[]}
+        captionStyleId="wave"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(drawNarrationWaveform).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ peaks: [0.2, 0.8] }),
+      ),
+    );
+  });
+
+  it("disables Play until the narration duration is known, then uses audio metadata", async () => {
+    // VoiceOverPanel hasn't reported a duration yet (prop is 0): the playhead
+    // must not fall back to the 4s photo-loop duration and stop mid-narration.
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={0}
+      />,
+    );
+    await photosLoaded();
+    const play = screen.getByRole("button", { name: "Play" });
+    expect(play).toBeDisabled();
+
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    Object.defineProperty(audio, "duration", { configurable: true, value: 12 });
+    fireEvent.loadedMetadata(audio);
+
+    expect(play).toBeEnabled();
+    expect(screen.getByText(/\/ 12\.0s/)).toBeInTheDocument();
+  });
+
+  it("pauses the other narration players when the slideshow audio starts", async () => {
+    const { container } = render(
+      <>
+        {/* Stands in for VoiceOverPanel's visible player on the same URL. */}
+        <audio src="blob:narration" aria-label="Voice-over preview" />
+        <SlideshowCanvasFrame
+          images={["photo-1"]}
+          presetId="straight"
+          peaks={null}
+          showWaveform={false}
+          loopPhotos={false}
+          narrationUrl="blob:narration"
+          narrationDuration={4}
+        />
+      </>,
+    );
+    await photosLoaded();
+    const [panelAudio, slideshowAudio] = Array.from(
+      container.querySelectorAll("audio"),
+    );
+    // Own instance mocks: spying on a prototype-only `pause` just re-registers
+    // the shared prototype spy (calls would be attributed to both elements).
+    const panelPause = vi.fn();
+    const slideshowPause = vi.fn();
+    Object.defineProperty(panelAudio, "pause", {
+      configurable: true,
+      value: panelPause,
+    });
+    Object.defineProperty(slideshowAudio, "pause", {
+      configurable: true,
+      value: slideshowPause,
+    });
+
+    fireEvent.play(slideshowAudio);
+    // The other player is paused; the playing element itself is skipped.
+    expect(panelPause).toHaveBeenCalledTimes(1);
+    expect(slideshowPause).not.toHaveBeenCalled();
+
+    fireEvent.pause(slideshowAudio);
+    expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
+  });
+
   it("renders one static frame under prefers-reduced-motion", async () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
       matches: true,

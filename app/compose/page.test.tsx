@@ -181,6 +181,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale,
     onVoiceChange,
     onGenerate,
+    onPlay,
     children,
   }: {
     provider: TtsProviderId;
@@ -196,6 +197,7 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
     stale: boolean;
     onVoiceChange: (voiceId: string) => void;
     onGenerate: () => void;
+    onPlay?: () => void;
     children?: ReactNode;
   }) => (
     <section aria-label="Voice-over panel">
@@ -209,6 +211,13 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
       <output data-testid="voice-over-language">{language}</output>
       <output data-testid="voice-over-speed">{speed}</output>
       <output data-testid="voice-over-text">{audio?.text ?? ""}</output>
+      {/* Stand-in for the real panel's player: it starts the same narration
+          URL and fires the host's onPlay so Compose pauses its paired video. */}
+      <audio
+        data-testid="voice-over-preview"
+        aria-label="Voice-over preview"
+        onPlay={() => onPlay?.()}
+      />
       <button
         type="button"
         onClick={onGenerate}
@@ -1095,6 +1104,58 @@ describe("ComposePage slideshow animation preset", () => {
         ],
       }),
     );
+  });
+
+  it("keeps narration playing across re-renders and pauses the video when the panel player starts", async () => {
+    await openComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Attach video" }));
+    await generateTimedVoiceOver();
+
+    const audio = (await screen.findByLabelText(
+      "Narration preview audio",
+    )) as HTMLAudioElement;
+    const video = document.querySelector("video")!;
+    // Own instance mocks: the prototype-level `play`/`pause` spies are already
+    // registered in beforeEach, so an instance `spyOn` only re-registers those
+    // and per-element call counts collapse into one shared mock.
+    const audioPlay = vi.fn(() => Promise.resolve());
+    const audioPause = vi.fn();
+    const videoPause = vi.fn();
+    Object.defineProperty(audio, "play", {
+      configurable: true,
+      value: audioPlay,
+    });
+    Object.defineProperty(audio, "pause", {
+      configurable: true,
+      value: audioPause,
+    });
+    Object.defineProperty(video, "pause", {
+      configurable: true,
+      value: videoPause,
+    });
+
+    // Start video playback: the sync effect seeks and plays the hidden audio.
+    fireEvent.play(video);
+    await waitFor(() => expect(audioPlay).toHaveBeenCalled());
+    const playsAfterStart = audioPlay.mock.calls.length;
+
+    // A compose re-render (e.g. the caption style change) must not toggle the
+    // narration ref null→element: that churn pauses audio mid-playback while
+    // the video keeps going and the captions freeze.
+    fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
+      target: { value: "typewriter" },
+    });
+    await waitFor(() =>
+      expect(overlayProps.at(-1)!.captionStyleId).toBe("typewriter"),
+    );
+    expect(audioPause).not.toHaveBeenCalled();
+    expect(audioPlay.mock.calls.length).toBe(playsAfterStart);
+
+    // The visible VoiceOverPanel player plays the same narration URL: starting
+    // it pauses the hidden audio AND the paired video, so captions stop too.
+    fireEvent.play(screen.getByTestId("voice-over-preview"));
+    await waitFor(() => expect(videoPause).toHaveBeenCalled());
+    expect(audioPlay.mock.calls.length).toBe(playsAfterStart);
   });
 
   it("omits disabled subtitles from the narrated photo bake", async () => {

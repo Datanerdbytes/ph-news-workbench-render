@@ -74,6 +74,7 @@ import {
 } from '@/lib/format';
 import { stageUpload } from '@/lib/stage-client';
 import { deleteStagedBlob } from '@/lib/blob-cleanup';
+import { pauseOtherAudio } from '@/lib/media-playback';
 import {
   DEFAULT_AVATAR_ID,
   getAvatar,
@@ -1700,6 +1701,17 @@ function ComposeWorkspace() {
   const [previewNarration, setPreviewNarration] =
     useState<HTMLAudioElement | null>(null);
   const previewNarrationUrl = voiceOverReady ? narration?.url : null;
+  // Stable ref callback: an inline one is re-created every render, so React
+  // detaches and reattaches it each time — a null pass through the
+  // sync-effect cleanup pauses the narration while the video keeps playing
+  // and the captions freeze mid-playback.
+  const handlePreviewNarrationRef = useCallback(
+    (audio: HTMLAudioElement | null) => {
+      previewNarrationRef.current = audio;
+      setPreviewNarration(audio);
+    },
+    []
+  );
 
   useEffect(() => {
     const video = previewVideoRef.current;
@@ -1715,6 +1727,9 @@ function ComposeWorkspace() {
       if (Number.isFinite(audio.duration) && video.currentTime >= audio.duration) {
         return;
       }
+      // VoiceOverPanel's visible player and the slideshow frame play this same
+      // narration URL: pause them so only one element speaks at once.
+      pauseOtherAudio(audio);
       audio.currentTime = video.currentTime;
       void audio.play().catch(() => {
         // VoiceOverPanel's visible audio player remains available when browser
@@ -2014,6 +2029,7 @@ function ComposeWorkspace() {
                               current ? { ...current, duration } : current
                             )
                           }
+                          onPlay={() => previewVideoRef.current?.pause()}
                         >
                           {providerSupportsWordBoundaries(
                             ttsProvider,
@@ -2560,10 +2576,7 @@ function ComposeWorkspace() {
                         {previewNarrationUrl ? (
                           <audio
                             key={previewNarrationUrl}
-                            ref={(audio) => {
-                              previewNarrationRef.current = audio;
-                              setPreviewNarration(audio);
-                            }}
+                            ref={handlePreviewNarrationRef}
                             src={previewNarrationUrl}
                             preload="metadata"
                             className="sr-only"
