@@ -5,7 +5,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -412,6 +411,12 @@ function ComposeWorkspace() {
     'creating' | 'canceling' | 'removing' | null
   >(null);
   const [avatarError, setAvatarError] = useState('');
+  // Word boundaries for the avatar voice — fetched once per completed job so
+  // the caption canvas has timing data even though the audio lives inside the
+  // avatar video and not in a separate narration blob.
+  const [avatarWordBoundaries, setAvatarWordBoundaries] = useState<
+    TtsWordBoundary[] | null
+  >(null);
   const avatarSequence = useRef(0);
   const avatarAbortRef = useRef<AbortController | null>(null);
   const avatarJobRef = useRef<PublicAvatarJob | null>(null);
@@ -421,6 +426,66 @@ function ComposeWorkspace() {
   useEffect(() => {
     setTransparencySupported(supportsTransparentAvatarPreview());
   }, []);
+
+  // Fetch word boundaries for the avatar voice whenever the completed job
+  // changes. These drive the caption canvas for Talking Avatar mode.
+  // The TTS call is intentionally lightweight: it uses the Azure neural voice
+  // that the avatar already synthesised, so the timing aligns with the video.
+  useEffect(() => {
+    const shouldFetch =
+      subtitlesEnabled &&
+      narrationMode === 'avatar' &&
+      avatarJob?.status === 'completed' &&
+      avatarJob.publishState === 'ready';
+
+    if (!shouldFetch) {
+      // Schedule the reset asynchronously so React Compiler can memoize safely.
+      const id = setTimeout(() => setAvatarWordBoundaries(null), 0);
+      return () => clearTimeout(id);
+    }
+
+    const jobId = avatarJob.id;
+    const text = avatarJob.text;
+    const voiceId = avatarJob.voiceId;
+    const speed = avatarJob.speed;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            voiceId,
+            speed,
+            includeWordBoundaries: true,
+          }),
+        });
+        if (!response.ok || cancelled) return;
+        let boundaries: TtsWordBoundary[] | undefined;
+        if (response.headers.get('Content-Type')?.includes('multipart/form-data')) {
+          const formData = await response.formData();
+          const metadata = formData.get('metadata');
+          if (typeof metadata === 'string') {
+            let parsed: { wordBoundaries?: unknown };
+            try { parsed = JSON.parse(metadata) as { wordBoundaries?: unknown }; }
+            catch { return; }
+            boundaries = normalizeTtsWordBoundaries(parsed.wordBoundaries);
+          }
+        }
+        if (!cancelled && boundaries?.length && avatarJobRef.current?.id === jobId) {
+          setAvatarWordBoundaries(boundaries);
+        }
+      } catch {
+        // Caption timing is best-effort — silent failure is fine.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [
+    subtitlesEnabled,
+    narrationMode,
+    avatarJob,
+  ]);
 
   // Field values are keyed by slot: the same preset can open and close the
   // video with different text. Attaching seeds the slot with preset defaults.
@@ -686,6 +751,7 @@ function ComposeWorkspace() {
   const updateAvatarJob = useCallback((job: PublicAvatarJob | null) => {
     avatarJobRef.current = job;
     setAvatarJob(job);
+    if (!job) setAvatarWordBoundaries(null);
   }, []);
 
   const clearAvatar = useCallback((removeRemote = false) => {
@@ -1398,6 +1464,8 @@ function ComposeWorkspace() {
             timeline: hasEdits ? timeline : undefined,
             avatarUrl: avatarMediaUrl(avatarJob.id),
             avatarPlacement,
+            captionCues: previewSubtitles ? captionCues : undefined,
+            captionStyleId,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1408,6 +1476,8 @@ function ComposeWorkspace() {
             images,
             avatarUrl: avatarMediaUrl(avatarJob.id),
             avatarPlacement,
+            captionCues: previewSubtitles ? captionCues : undefined,
+            captionStyleId,
             presetId: slideshowPresetId,
             loopPhotos,
             onProgress: (pct) => {
@@ -1509,6 +1579,8 @@ function ComposeWorkspace() {
               aspectRatio: '16:9',
               avatarUrl: avatarMediaUrl(avatarJob.id),
               avatarPlacement,
+              captionCues: previewSubtitles ? captionCues : undefined,
+              captionStyleId,
               originalAudioVolume: originalVolume,
               onProgress,
             })
@@ -1516,6 +1588,8 @@ function ComposeWorkspace() {
               images,
               avatarUrl: avatarMediaUrl(avatarJob.id),
               avatarPlacement,
+              captionCues: previewSubtitles ? captionCues : undefined,
+              captionStyleId,
               presetId: slideshowPresetId,
               loopPhotos,
               onProgress,
@@ -2113,17 +2187,21 @@ function ComposeWorkspace() {
   const slideshowPeaks = useNarrationPeaks(
     bakesSlideshow && voiceOverReady && narration ? narration.blob : null
   );
-  const captionCues = useMemo(
-    () =>
-      narration?.wordBoundaries?.length
-        ? buildNarrationCaptionCues(narration.wordBoundaries)
-        : [],
-    [narration]
-  );
+  const captionBoundaries = narration?.wordBoundaries?.length
+    ? narration.wordBoundaries
+    : avatarWordBoundaries?.length
+    ? avatarWordBoundaries
+    : null;
+  const captionCues = captionBoundaries
+    ? buildNarrationCaptionCues(captionBoundaries)
+    : NO_CAPTION_CUES;
   const previewSubtitles = Boolean(
     subtitlesEnabled &&
-      voiceOverReady &&
-      providerSupportsWordBoundaries(ttsProvider, voiceOverVoiceId) &&
+      (
+        (voiceOverReady &&
+          providerSupportsWordBoundaries(ttsProvider, voiceOverVoiceId)) ||
+        (avatarReady && avatarWordBoundaries?.length)
+      ) &&
       captionCues.length
   );
   const previewNarrationRef = useRef<HTMLAudioElement | null>(null);
@@ -3148,6 +3226,11 @@ function ComposeWorkspace() {
         onChange={setTimeline}
         onClose={() => setEditorOpen(false)}
         disabled={editorLocked || baking || videoStaging}
+        avatarUrl={avatarReady && avatarJob?.videoUrl ? avatarMediaUrl(avatarJob.id) : undefined}
+        avatarPlacement={avatarPlacement}
+        avatarTransparent={avatarTransparent}
+        captionCues={previewSubtitles ? captionCues : NO_CAPTION_CUES}
+        captionStyleId={captionStyleId}
       />
       <AssistantChat
         draft={draft}

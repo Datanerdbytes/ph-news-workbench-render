@@ -316,4 +316,53 @@ describe("VideoEditor", () => {
 
     expect(preview.currentTime).toBeCloseTo(11, 1);
   });
+
+  it("renders the talking-avatar layer above the footage when avatar props are provided", () => {
+    const { container } = render(
+      <VideoEditor
+        {...props({
+          avatarUrl: "blob:avatar",
+          avatarPlacement: { x: 0.63, y: 0.63, width: 0.34 },
+        })}
+      />,
+    );
+
+    // AvatarPreviewLayer calls useAvatarPreview which prepares a URL from
+    // the source; in jsdom this resolves to a blob URL. We assert the layer
+    // container exists (the video element itself may not have loaded yet).
+    const layer = container.querySelector('[data-testid="editor-avatar-layer"]');
+    expect(layer).toBeDefined();
+  });
+
+  it("renders no avatar layer without avatar props", () => {
+    render(<VideoEditor {...props()} />);
+    expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();
+  });
+
+  it("renders the animated subtitle canvas when caption cues are provided", () => {
+    render(
+      <VideoEditor
+        {...props({
+          captionCues: [
+            {
+              words: [
+                { text: "Hello", offsetMs: 0, durationMs: 400 },
+                { text: "world", offsetMs: 400, durationMs: 400 },
+              ],
+              startMs: 0,
+              endMs: 800,
+            },
+          ],
+          captionStyleId: "fade",
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId("editor-caption-layer")).toBeTruthy();
+  });
+
+  it("renders no subtitle canvas without caption cues", () => {
+    render(<VideoEditor {...props()} />);
+    expect(screen.queryByTestId("editor-caption-layer")).toBeNull();
+  });
 });

@@ -17,6 +17,13 @@ import {
   timelineDuration,
   type EditorTimeline,
 } from "@/lib/videos/edits";
+import type { AvatarPlacement } from "@/lib/videos/composition";
+import type {
+  NarrationCaptionCue,
+  NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
+import { AvatarPreviewLayer } from "./avatar-preview-layer";
+import { CaptionsPreviewLayer } from "./captions-preview-layer";
 import { BRollTrackControls } from "./broll-track-controls";
 import { TextOverlayControls } from "./text-overlay-controls";
 import { TextOverlayPreview } from "./text-overlay-preview";
@@ -34,6 +41,13 @@ export type VideoEditorProps = {
   onChange: (next: EditorTimeline) => void;
   onClose: () => void;
   disabled?: boolean;
+  /** Generated talking-avatar URL composited above footage/text/captions. */
+  avatarUrl?: string;
+  avatarPlacement?: AvatarPlacement;
+  avatarTransparent?: boolean;
+  /** Timed subtitle cues; when present the preview draws them like the bake. */
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
 };
 
 function formatClock(seconds: number): string {
@@ -51,6 +65,11 @@ export default function VideoEditor({
   onChange,
   onClose,
   disabled = false,
+  avatarUrl,
+  avatarPlacement,
+  avatarTransparent = false,
+  captionCues,
+  captionStyleId = "bounce",
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -67,6 +86,9 @@ export default function VideoEditor({
   // Mirror playback state so the visible preview plays/pauses with the
   // timeline's hidden A-roll element (which actually drives playback).
   const aRollPlayingRef = useRef(false);
+  // React-visible copy of playback state for the avatar layer; kept separate
+  // from the ref so the per-frame seek tolerance stays ref-only and cheap.
+  const [playing, setPlaying] = useState(false);
 
   useDismissable(open, (reason) => {
     if (reason === "escape") onClose();
@@ -136,7 +158,9 @@ export default function VideoEditor({
     );
     if (!timelineVideo) return;
     const sync = () => {
-      aRollPlayingRef.current = !timelineVideo.paused;
+      const next = !timelineVideo.paused;
+      aRollPlayingRef.current = next;
+      setPlaying((previous) => (previous === next ? previous : next));
     };
     timelineVideo.addEventListener("play", sync);
     timelineVideo.addEventListener("pause", sync);
@@ -239,6 +263,24 @@ export default function VideoEditor({
                 disabled={disabled}
                 onPositionChange={updateTextPosition}
               />
+              {/* Animated subtitle layer — same renderer as the bake */}
+              {captionCues?.length ? (
+                <CaptionsPreviewLayer
+                  cues={captionCues}
+                  time={timelineTime}
+                  styleId={captionStyleId}
+                />
+              ) : null}
+              {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
+              {avatarUrl && avatarPlacement ? (
+                <AvatarPreviewLayer
+                  avatarUrl={avatarUrl}
+                  placement={avatarPlacement}
+                  transparent={avatarTransparent}
+                  time={timelineTime}
+                  playing={playing}
+                />
+              ) : null}
             </div>
             <div className="text-xs tabular-nums text-muted-foreground">
               {formatClock(timelineTime)} / {formatClock(totalDuration)}
