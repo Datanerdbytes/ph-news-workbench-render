@@ -33,6 +33,10 @@ import {
   activeBRollAt,
   activeTextsAt,
   bRollSourceTime,
+  resolveSegments,
+  sourceToTimeline,
+  timelineToSource,
+  type ARollSegment,
   type BRollClip,
   type EditorTimeline,
   type TextOverlay,
@@ -265,8 +269,9 @@ export async function bakeVideoAnimation(
     );
   });
   const trim = timeline?.aRoll.trim ?? null;
+  const hasSegments = Boolean(timeline?.aRoll.segments?.length);
   const hasTimeline = Boolean(
-    timeline && (trim || timeline.bRoll.length || timeline.texts.length),
+    timeline && (trim || hasSegments || timeline.bRoll.length || timeline.texts.length),
   );
   if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio && !hasTimeline) {
     throw new Error('Unknown animation preset.');
@@ -369,13 +374,17 @@ export async function bakeVideoAnimation(
     avatar && Number.isFinite(avatar.duration) && avatar.duration > 0
       ? avatar.duration
       : 0;
-  // The rendered length on the A-roll timeline: a trim shortens the clip, and
-  // text/b-roll windows live in these trimmed coordinates.
-  const trimLength =
-    trim && Number.isFinite(trim.endSec) && Number.isFinite(trim.startSec)
-      ? Math.max(0, trim.endSec - trim.startSec)
-      : 0;
-  const timelineSourceDuration = trimLength || videoDuration;
+  // Canonical ordered A-roll segments: a legacy single trim resolves to one
+  // segment, an untouched clip to the full source. All playback below maps
+  // through these so split/reordered segments bake correctly.
+  const segments: ARollSegment[] = timeline
+    ? resolveSegments(timeline.aRoll, videoDuration)
+    : [{ id: 'full', startSec: 0, endSec: videoDuration }];
+  // The rendered length on the A-roll timeline: the sum of kept segment
+  // durations. Text/b-roll windows live in these compacted coordinates.
+  let segmentTotal = 0;
+  for (const segment of segments) segmentTotal += Math.max(0, segment.endSec - segment.startSec);
+  const timelineSourceDuration = segmentTotal || videoDuration;
   const bRollTail =
     timeline?.bRoll.reduce(
       (max, clip) => Math.max(max, clip.timelineStartSec + clip.durationSec),
@@ -436,10 +445,10 @@ export async function bakeVideoAnimation(
     });
 
     video.currentTime = 0;
-    // A trim rewinds the A-roll to its in-point before the take starts, so the
-    // recording opens on the trimmed frame and the audio (captured from this
-    // same element) begins at the trim as well.
-    if (trim) video.currentTime = trim.startSec;
+    // Open the take at the first kept segment's source start, so the recording
+    // opens on the first kept frame and the audio (captured from this same
+    // element) begins there too. For a legacy trim this is trim.startSec.
+    if (hasTimeline) video.currentTime = segments[0]?.startSec ?? 0;
     for (const clip of timeline?.bRoll ?? []) {
       const el = bRollVideos.get(clip);
       if (!el) continue;
@@ -462,14 +471,15 @@ export async function bakeVideoAnimation(
     // Effects are planned against the trimmed length so camera moves and
     // slot-relative overlays land on the visible portion of the clip.
     const effects = planVideoEffects(attachments, timelineSourceDuration, values);
-    // Trim coordinates on the A-roll timeline: videoTime passed to compose is
-    // always relative to trim.startSec so effect/text/b-roll windows are in
-    // trimmed time. The A-roll element itself plays from trim.startSec to
-    // trim.endSec (or the whole clip).
-    const trimStartOffset = trim ? trim.startSec : 0;
-    // Source-clock at which the A-roll element itself stops feeding frames.
-    const aRollSourceStop = trim
-      ? Math.min(trim.endSec, videoDuration || trim.endSec)
+    // The A-roll element plays the kept segments in order; the timeline clock
+    // is the compacted sum of kept segments. videoTime passed to compose is
+    // always in that compacted timeline space, so effect/text/b-roll windows
+    // line up with the edited sequence.
+    // Source-clock at which the A-roll element stops feeding frames: the end
+    // of the last kept segment.
+    const lastSegment = segments[segments.length - 1];
+    const aRollSourceStop = lastSegment
+      ? Math.min(lastSegment.endSec, videoDuration || lastSegment.endSec)
       : videoDuration;
     // Tail: a b-roll or text window may run past the A-roll end. We keep
     // drawing until the later of (a-roll timeline end, last b-roll/text end)
@@ -526,10 +536,10 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (performance.now() - playbackStartedAt) / 1000;
-        // A b-roll/text tail outlives the A-roll trim. Once that trim has
-        // ended, keep rendering on the wall clock until the full timeline
+        // A b-roll/text tail outlives the A-roll. Once the last kept segment
+        // has ended, keep rendering on the wall clock until the full timeline
         // extent has been captured instead of cutting the tail off.
-        const aRollDone = trim
+        const aRollDone = hasTimeline
           ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
           : videoEnded;
         const timelineDone = hasNarration
@@ -556,17 +566,15 @@ export async function bakeVideoAnimation(
       }
       const tick = () => {
         const now = performance.now();
-        // Raw source playhead; a trim rewinds the element so currentTime is in
-        // source seconds from trim.startSec. Map back to timeline time for
-        // effects/text/b-roll (videoTime is relative to the trim).
-        const playhead = videoEnded
-          ? videoDuration
-          : trim
-            ? Math.min(
-                Math.max(trim.startSec, video.currentTime),
-                Math.min(aRollSourceStop, videoDuration || aRollSourceStop),
-              )
-            : Math.min(video.currentTime, videoDuration || video.currentTime);
+        // Raw source playhead clamped into the kept span; the timeline clock is
+        // the inverse segment mapping of that source position.
+        const sourceNow = videoEnded
+          ? aRollSourceStop
+          : Math.min(
+              Math.max(segments[0]?.startSec ?? 0, video.currentTime),
+              Math.min(aRollSourceStop, videoDuration || aRollSourceStop),
+            );
+        const playhead = sourceToTimeline(segments, sourceNow);
         const avatarPlayhead =
           avatar && !avatarEnded
             ? Math.min(avatar.currentTime, avatarDuration || avatar.currentTime)
@@ -575,11 +583,11 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (now - playbackStartedAt) / 1000;
-        // Timeline time: relative to the trim in-point when one is set, so all
-        // effect/text/b-roll windows are expressed in trimmed coordinates.
-        const aRollReachedEnd = trim
-          ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
-          : videoEnded;
+        const aRollReachedEnd =
+          videoEnded || sourceNow >= aRollSourceStop - 0.02;
+        // Timeline time in compacted segment coordinates. With a narration or
+        // an audio/b-roll tail the wall clock drives the tail past the A-roll
+        // end; otherwise the segment-mapped playhead is the timeline clock.
         const timelineTime =
           hasNarration
             ? narrationElapsed()
@@ -587,7 +595,16 @@ export async function bakeVideoAnimation(
               ? elapsed
               : renderDuration > timelineSourceDuration && aRollReachedEnd
                 ? Math.min(elapsed, renderDuration)
-                : playhead - trimStartOffset;
+                : playhead;
+        // Boundary seek: during real playback, when the element's source clock
+        // runs into a cut (past the current segment's end), jump it to the next
+        // kept segment's source start so removed footage is never baked.
+        if (!videoEnded && !video.paused && hasSegments) {
+          const target = timelineToSource(segments, playhead);
+          if (target - video.currentTime > 0.25) {
+            video.currentTime = target;
+          }
+        }
         // Active b-roll for this timeline time, if any.
         const activeBRoll = timeline?.bRoll.length
           ? activeBRollAt(timeline.bRoll, timelineTime)

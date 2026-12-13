@@ -5,6 +5,7 @@ import {
   removeSegment,
   resolveSegments,
   segmentAtTimelineTime,
+  sourceToTimeline,
   splitSegmentAt,
   timelineToSource,
   timelineDuration,
@@ -143,6 +144,44 @@ describe("timelineToSource", () => {
 
   it("clamps a negative time to the first source frame", () => {
     expect(timelineToSource(segments, -3)).toBe(0);
+  });
+});
+
+describe("sourceToTimeline", () => {
+  const segments = [
+    { id: "a", startSec: 0, endSec: 4 }, // timeline 0..4
+    { id: "b", startSec: 10, endSec: 16 }, // timeline 4..10
+  ];
+
+  it("inverts timelineToSource within each segment", () => {
+    for (const t of [0, 2, 3.9, 4, 6, 9.9]) {
+      const source = timelineToSource(segments, t);
+      expect(sourceToTimeline(segments, source)).toBeCloseTo(t, 5);
+    }
+  });
+
+  it("maps a source time inside a later segment to its timeline offset", () => {
+    // source 12 is 2s into segment b (source start 10), which begins at t=4.
+    expect(sourceToTimeline(segments, 12)).toBeCloseTo(6, 5);
+  });
+
+  it("clamps a source time before the first segment to 0", () => {
+    const shifted = [
+      { id: "a", startSec: 5, endSec: 9 },
+      { id: "b", startSec: 20, endSec: 24 },
+    ];
+    expect(sourceToTimeline(shifted, 0)).toBe(0);
+    expect(sourceToTimeline(shifted, 3)).toBe(0);
+  });
+
+  it("clamps a source time past the last segment to the total duration", () => {
+    expect(sourceToTimeline(segments, 99)).toBeCloseTo(10, 5);
+  });
+
+  it("maps a source time in a removed gap to the following segment start", () => {
+    // source 7 is between segment a (ends 4) and segment b (starts 10): the
+    // gap is cut, so the playhead belongs at segment b's timeline start (4).
+    expect(sourceToTimeline(segments, 7)).toBeCloseTo(4, 5);
   });
 });
 

@@ -1,0 +1,206 @@
+// Undo/redo for the compose video editor.
+//
+// Framework-agnostic like lib/videos/edits.ts: plain immutable snapshots of the
+// EditorTimeline with no React or DOM dependency, so the editor component can
+// stay a thin renderer and the history rules stay unit-testable.
+//
+// The model is snapshot based (each entry is a whole timeline). Timelines are
+// small — a trim, a handful of B-roll windows, and some text overlays — so
+// copying them is cheap, and restoring an exact snapshot is far less bug-prone
+// than replaying inverse operations.
+
+import type { EditorTimeline } from "./edits";
+
+/** Maximum number of undo steps retained; the oldest snapshots fall off. */
+export const MAX_HISTORY = 50;
+
+export type EditHistory = {
+  /** Older snapshots, oldest first. */
+  past: EditorTimeline[];
+  /** The timeline currently shown in the editor. */
+  present: EditorTimeline;
+  /** Snapshots undone from `present`, nearest first. */
+  future: EditorTimeline[];
+};
+
+/** Two numbers are "the same" when they differ only by float noise. */
+const EPSILON = 1e-6;
+
+function numbersEqual(a: number, b: number): boolean {
+  return Math.abs(a - b) < EPSILON;
+}
+
+function trimsEqual(a: EditorTimeline["aRoll"]["trim"], b: EditorTimeline["aRoll"]["trim"]): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return numbersEqual(a.startSec, b.startSec) && numbersEqual(a.endSec, b.endSec);
+}
+
+/** Ordered A-roll segment equality: same ids, same order, same bounds. */
+function segmentsEqual(
+  a: EditorTimeline["aRoll"]["segments"],
+  b: EditorTimeline["aRoll"]["segments"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id) return false;
+    if (!numbersEqual(a[i].startSec, b[i].startSec)) return false;
+    if (!numbersEqual(a[i].endSec, b[i].endSec)) return false;
+  }
+  return true;
+}
+
+/** A-roll equality: legacy trim and the ordered segment list both compared. */
+function aRollEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
+  return trimsEqual(a.trim, b.trim) && segmentsEqual(a.segments, b.segments);
+}
+
+function bRollEqual(a: EditorTimeline["bRoll"], b: EditorTimeline["bRoll"]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.id !== right.id) return false;
+    if (left.previewUrl !== right.previewUrl) return false;
+    if (!numbersEqual(left.sourceStartSec, right.sourceStartSec)) return false;
+    if (!numbersEqual(left.timelineStartSec, right.timelineStartSec)) return false;
+    if (!numbersEqual(left.durationSec, right.durationSec)) return false;
+  }
+  return true;
+}
+
+/** Every overlay field except the draggable x/y anchor. */
+function textsEqualExceptPosition(a: EditorTimeline["texts"], b: EditorTimeline["texts"]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.id !== right.id) return false;
+    if (left.text !== right.text) return false;
+    if (!numbersEqual(left.startSec, right.startSec)) return false;
+    if (!numbersEqual(left.endSec, right.endSec)) return false;
+    if (!numbersEqual(left.fontScale, right.fontScale)) return false;
+    if (left.color !== right.color) return false;
+  }
+  return true;
+}
+
+/**
+ * Structural equality for timelines: true when the two snapshots would render
+ * and bake identically. The B-roll `File` object is intentionally ignored —
+ * two snapshots that differ only in which File instance backs a clip are the
+ * same edit, and treating them as different would pollute the undo stack with
+ * no-op entries.
+ */
+export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
+  if (a === b) return true;
+  if (!aRollEqual(a.aRoll, b.aRoll)) return false;
+  if (!bRollEqual(a.bRoll, b.bRoll)) return false;
+  if (a.texts.length !== b.texts.length) return false;
+  if (!textsEqualExceptPosition(a.texts, b.texts)) return false;
+
+  for (let i = 0; i < a.texts.length; i += 1) {
+    if (!numbersEqual(a.texts[i].x, b.texts[i].x)) return false;
+    if (!numbersEqual(a.texts[i].y, b.texts[i].y)) return false;
+  }
+
+  return true;
+}
+
+/**
+ * True when `next` is `previous` with nothing changed except text-overlay
+ * anchors — i.e. the user dragged (or arrow-nudged) text around. Used to fold
+ * a whole drag gesture into one undo step instead of one per pointermove.
+ */
+export function isPositionOnlyChange(previous: EditorTimeline, next: EditorTimeline): boolean {
+  if (previous === next) return false;
+  if (!aRollEqual(previous.aRoll, next.aRoll)) return false;
+  if (!bRollEqual(previous.bRoll, next.bRoll)) return false;
+  if (previous.texts.length !== next.texts.length) return false;
+  if (!textsEqualExceptPosition(previous.texts, next.texts)) return false;
+
+  // Something must actually have moved; identical anchors are no change at all.
+  for (let i = 0; i < previous.texts.length; i += 1) {
+    const before = previous.texts[i];
+    const after = next.texts[i];
+    if (!numbersEqual(before.x, after.x) || !numbersEqual(before.y, after.y)) return true;
+  }
+
+  return false;
+}
+
+export function createHistory(present: EditorTimeline): EditHistory {
+  return { past: [], present, future: [] };
+}
+
+export function canUndo(history: EditHistory): boolean {
+  return history.past.length > 0;
+}
+
+export function canRedo(history: EditHistory): boolean {
+  return history.future.length > 0;
+}
+
+/** Append to `past`, dropping the oldest snapshots beyond MAX_HISTORY. */
+function pushCapped(past: EditorTimeline[], snapshot: EditorTimeline): EditorTimeline[] {
+  const next = [...past, snapshot];
+  if (next.length > MAX_HISTORY) {
+    next.splice(0, next.length - MAX_HISTORY);
+  }
+  return next;
+}
+
+/**
+ * Record a new timeline as the present. Committing a timeline equal to the
+ * present returns the same history object unchanged (no-op edits never create
+ * undo steps), and any pending redo branch is discarded.
+ */
+export function commitHistory(history: EditHistory, next: EditorTimeline): EditHistory {
+  if (timelinesEqual(history.present, next)) return history;
+  return {
+    past: pushCapped(history.past, history.present),
+    present: next,
+    future: [],
+  };
+}
+
+/**
+ * Record a text-position change (drag or arrow nudge). The first move of a
+ * gesture pushes a normal undo entry; later moves in the same gesture replace
+ * the present instead, so one drag collapses into one undo step rather than
+ * one per pointermove.
+ */
+export function commitPosition(history: EditHistory, next: EditorTimeline): EditHistory {
+  if (timelinesEqual(history.present, next)) return history;
+  const previous = history.past[history.past.length - 1];
+  if (previous !== undefined && isPositionOnlyChange(previous, history.present)) {
+    return { past: history.past, present: next, future: [] };
+  }
+  return commitHistory(history, next);
+}
+
+/** Step back one snapshot, moving the present onto the redo stack. */
+export function undoHistory(history: EditHistory): EditHistory {
+  if (!canUndo(history)) return history;
+  const previous = history.past[history.past.length - 1];
+  return {
+    past: history.past.slice(0, -1),
+    present: previous,
+    future: [history.present, ...history.future],
+  };
+}
+
+/** Step forward one snapshot, moving the present back onto the undo stack. */
+export function redoHistory(history: EditHistory): EditHistory {
+  if (!canRedo(history)) return history;
+  const [next, ...rest] = history.future;
+  return {
+    past: pushCapped(history.past, history.present),
+    present: next,
+    future: rest,
+  };
+}

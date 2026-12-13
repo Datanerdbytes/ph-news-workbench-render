@@ -1,6 +1,6 @@
 "use client";
 
-import { Pause, Play } from "lucide-react";
+import { ArrowLeft, ArrowRight, Pause, Play, Scissors, Trash2 } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -13,7 +13,14 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   clampTrim,
+  moveSegment,
+  removeSegment,
+  resolveSegments,
+  sourceToTimeline,
+  splitSegmentAt,
   timelineDuration,
+  timelineToSource,
+  type ARollSegment,
   type BRollClip,
   type EditorTimeline,
   type TextOverlay,
@@ -89,24 +96,31 @@ export function VideoTimeline({
   const latestRef = useRef({ time: 0, totalDuration: 0, trimStart: 0 });
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
-  const trim: TrimRange = timeline.aRoll.trim ?? {
-    startSec: 0,
-    endSec: aRollDuration,
+  // Canonical ordered segments: a single legacy trim resolves to one segment,
+  // an untouched clip to the full source. All source-time mapping below goes
+  // through these so split/reordered segments play back correctly.
+  const segments = resolveSegments(timeline.aRoll, aRollDuration);
+  // Legacy trim bounds, used only to keep the single-trim handles working on
+  // the first/last segment. When segments exist the first segment's start and
+  // the last segment's end define the same outer bounds.
+  const trim: TrimRange = {
+    startSec: segments[0]?.startSec ?? 0,
+    endSec: segments[segments.length - 1]?.endSec ?? aRollDuration,
   };
   // Size the lane from the full source duration so the trim region is just a
   // highlighted window inside it — otherwise source outside the trim is
   // unreachable and the handles can't re-extend the trim.
   const contentWidth = Math.max(aRollDuration * pixelsPerSecond, 1);
 
-  function timelineToSource(t: number): number {
-    return trim.startSec + t;
+  function timelineToSourceTime(t: number): number {
+    return timelineToSource(segments, t);
   }
 
   function seekTo(t: number) {
     const clamped = clamp(t, 0, totalDuration);
     setTime(clamped);
     const video = videoRef.current;
-    if (video) video.currentTime = timelineToSource(clamped);
+    if (video) video.currentTime = timelineToSourceTime(clamped);
   }
 
   useEffect(() => {
@@ -254,41 +268,64 @@ export function VideoTimeline({
     apply(direction * (event.shiftKey ? NUDGE_SHIFT_SECONDS : NUDGE_SECONDS));
   }
 
+  // The lane uses SOURCE coordinates: the full source spans contentWidth, and
+  // every element (segments, B-roll, text, playhead) is positioned at its
+  // source-time pixel. The playhead is the source frame the current timeline
+  // time maps to, so it tracks correctly across split/reordered segments.
+  const playheadSource = timelineToSource(segments, time);
   const playheadStyle: CSSProperties = {
-    left: `${(trim.startSec + time) * pixelsPerSecond}px`,
+    left: `${playheadSource * pixelsPerSecond}px`,
   };
 
-  // Playhead follows the A-roll video. Keep the B-roll sources in sync with
-  // the active clip handled by the preview compositor (it reads currentTime).
+  // Playhead follows the A-roll video. The playhead is the inverse segment
+  // mapping of the element's source clock, so split/reordered segments place
+  // the playhead correctly. During playback the element also seeks across
+  // segment boundaries: when the source clock passes the current segment's
+  // end, jump to the next segment's source start.
+  const segmentsRef = useRef(segments);
+  useEffect(() => {
+    segmentsRef.current = segments;
+  }, [segments]);
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const onTime = () => {
       const sourceTime = video.currentTime;
-      const t = clamp(sourceTime - trim.startSec, 0, totalDuration);
+      const current = segmentsRef.current;
+      const t = clamp(sourceToTimeline(current, sourceTime), 0, totalDuration);
       setTime(t);
-      if (t >= totalDuration && !video.paused) {
+      if (t >= totalDuration - 0.02 && !video.paused) {
         video.pause();
         setPlaying(false);
+        return;
+      }
+      // Boundary jump: if the source clock has run past the segment it was
+      // playing, seek to the source frame the playhead now maps to.
+      if (!video.paused) {
+        const target = timelineToSource(current, t);
+        if (Math.abs(target - sourceTime) > 0.3) {
+          video.currentTime = target;
+        }
       }
     };
     video.addEventListener("timeupdate", onTime);
-    const t = clamp(video.currentTime - trim.startSec, 0, totalDuration);
+    const t = clamp(sourceToTimeline(segmentsRef.current, video.currentTime), 0, totalDuration);
     setTime(t);
     return () => video.removeEventListener("timeupdate", onTime);
-  }, [trim.startSec, totalDuration]);
+  }, [totalDuration]);
 
-  // Sync the element if the timeline/trim changes underneath it.
+  // Sync the element if the timeline/segments change underneath it.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const target = timelineToSource(time);
+    const target = timelineToSourceTime(time);
     if (Math.abs(video.currentTime - target) > 0.25) {
       video.currentTime = target;
     }
-    // Only resync when the trim changes; timeupdate drives normal playback.
+    // Only resync when the segment layout changes; timeupdate drives normal
+    // playback.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trim.startSec]);
+  }, [trim.startSec, trim.endSec, segments.length]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -321,6 +358,23 @@ export function VideoTimeline({
           aria-label={playing ? "Pause preview" : "Play preview"}
         >
           {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          aria-label="Split at playhead"
+          title="Split the segment at the playhead"
+          onClick={() =>
+            onChange({
+              ...timeline,
+              aRoll: splitSegmentAt(timeline.aRoll, time, aRollDuration),
+            })
+          }
+        >
+          <Scissors aria-hidden="true" />
+          Split
         </Button>
         <span className="tabular-nums">
           {timeLabel(time)} / {timeLabel(totalDuration)}
@@ -377,11 +431,15 @@ export function VideoTimeline({
             onPointerCancel={endDrag}
             className="relative"
           >
-            {/* A-roll trim */}
+            {/* A-roll segments, each drawn at its source position. A single
+                legacy trim renders as one block; split/reordered segments show
+                as separate blocks with the removed source as gaps. */}
             <div className="relative h-12 border-b border-border/60 bg-card/40">
               <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
                 A-roll
               </span>
+              {/* Aggregate highlight across the kept source span, retained for
+                  the single-trim layout assertion. */}
               <div
                 data-testid="a-roll-trim-region"
                 className="absolute top-5 h-6 rounded bg-primary/25"
@@ -391,6 +449,87 @@ export function VideoTimeline({
                 }}
                 aria-hidden="true"
               />
+              {segments.map((segment, index) => {
+                const left = segment.startSec * pixelsPerSecond;
+                const width = Math.max(
+                  (segment.endSec - segment.startSec) * pixelsPerSecond,
+                  12,
+                );
+                const label = `Segment ${index + 1}`;
+                return (
+                  <div
+                    key={segment.id}
+                    data-testid={`a-roll-segment-${segment.id}`}
+                    role="group"
+                    aria-label={label}
+                    className="absolute top-5 z-10 flex h-6 items-center gap-0.5 rounded bg-primary/40 px-0.5"
+                    style={{ left, width }}
+                  >
+                    {index > 0 ? (
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={disabled}
+                        aria-label={`Move segment ${segment.id} left`}
+                        title="Move earlier"
+                        onClick={() =>
+                          onChange(
+                            {
+                              ...timeline,
+                              aRoll: moveSegment(timeline.aRoll, segment.id, index - 1, aRollDuration),
+                            },
+                          )
+                        }
+                      >
+                        <ArrowLeft aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                    {index < segments.length - 1 ? (
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={disabled}
+                        aria-label={`Move segment ${segment.id} right`}
+                        title="Move later"
+                        onClick={() =>
+                          onChange(
+                            {
+                              ...timeline,
+                              aRoll: moveSegment(timeline.aRoll, segment.id, index + 1, aRollDuration),
+                            },
+                          )
+                        }
+                      >
+                        <ArrowRight aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                    {segments.length > 1 ? (
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={disabled}
+                        aria-label={`Delete segment ${segment.id}`}
+                        title="Remove this segment"
+                        onClick={() =>
+                          onChange(
+                            {
+                              ...timeline,
+                              aRoll: removeSegment(timeline.aRoll, segment.id, aRollDuration),
+                            },
+                          )
+                        }
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {/* Trim handles operate on the outer bounds (first segment start,
+                  last segment end), preserving the single-trim editing flow. */}
               {(["start", "end"] as const).map((which) => {
                 const sourceSec = which === "start" ? trim.startSec : trim.endSec;
                 return (

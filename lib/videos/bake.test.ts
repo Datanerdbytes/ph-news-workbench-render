@@ -1361,6 +1361,86 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     await expect(bake).rejects.toThrow("Recording failed.");
   });
 
+  it("segments: seeks the A-roll across a cut to the next segment's source", async () => {
+    aRoll.duration = 8;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      timeline: {
+        // Keep source 0..2 and 4..6; drop 2..4. Timeline length = 4s.
+        aRoll: {
+          trim: null,
+          segments: [
+            { id: "a", startSec: 0, endSec: 2 },
+            { id: "b", startSec: 4, endSec: 6 },
+          ],
+        },
+        bRoll: [],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // Opens at the first segment's source start.
+    expect(aRoll.currentTime).toBe(0);
+
+    // Mid first segment: no boundary jump yet.
+    aRoll.currentTime = 1;
+    now = 1_000;
+    frames.shift()?.(1_000);
+
+    // Source clock reaches the end of segment a (2): the bake must seek the
+    // element to segment b's source start (4), skipping the removed region.
+    aRoll.currentTime = 2;
+    now = 2_000;
+    frames.shift()?.(2_000);
+    expect(aRoll.currentTime).toBe(4);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("segments: timeline duration is the sum of kept segments, and finishes at the last segment end", async () => {
+    aRoll.duration = 8;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const progressSamples: number[] = [];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      timeline: {
+        aRoll: {
+          trim: null,
+          segments: [
+            { id: "a", startSec: 0, endSec: 2 },
+            { id: "b", startSec: 4, endSec: 6 },
+          ],
+        },
+        bRoll: [],
+        texts: [],
+      },
+      onProgress: (f) => progressSamples.push(f),
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // Mid second segment (source 5 → timeline 3 of 4 → ~0.75).
+    aRoll.currentTime = 5;
+    now = 3_000;
+    frames.shift()?.(3_000);
+    expect(progressSamples.length).toBeGreaterThan(0);
+    expect(progressSamples.at(-1)!).toBeGreaterThan(0.5);
+    expect(progressSamples.at(-1)!).toBeLessThanOrEqual(1);
+
+    // Reaching the final segment's source end finishes the take.
+    aRoll.currentTime = 6;
+    now = 4_000;
+    frames.shift()?.(4_000);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("b-roll: never connects to the audio mix", async () => {
     aRoll.duration = 2;
     vi.spyOn(performance, "now").mockImplementation(() => 0);

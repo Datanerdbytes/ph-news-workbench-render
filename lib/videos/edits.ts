@@ -220,6 +220,30 @@ export function timelineToSource(segments: ARollSegment[], t: number): number {
   return segments[segments.length - 1].endSec;
 }
 
+/**
+ * Inverse of `timelineToSource`: map an A-roll source time back to the
+ * playhead's timeline position. A source time inside a cut gap (a region no
+ * segment covers) maps to the start of the following segment, so the playhead
+ * never lands in removed footage. Clamped to [0, totalDuration].
+ */
+export function sourceToTimeline(segments: ARollSegment[], sourceTime: number): number {
+  if (segments.length === 0) return 0;
+  let cursor = 0;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    const length = Math.max(0, segment.endSec - segment.startSec);
+    if (sourceTime < segment.startSec) {
+      // Before this segment (or in the gap before it): snap to its start.
+      return cursor;
+    }
+    if (sourceTime <= segment.endSec) {
+      return cursor + (sourceTime - segment.startSec);
+    }
+    cursor += length;
+  }
+  return cursor;
+}
+
 /** Total timeline length of a resolved segment list. */
 function segmentsDuration(segments: ARollSegment[]): number {
   let total = 0;
