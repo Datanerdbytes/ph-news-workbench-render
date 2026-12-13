@@ -5,9 +5,26 @@
 
 export type TrimRange = { startSec: number; endSec: number };
 
+/**
+ * One kept piece of the main clip, in source seconds. Segments are ordered:
+ * the timeline is their concatenation, so splitting, removing, and reordering
+ * segments is how the user cuts and rearranges the A-roll.
+ */
+export type ARollSegment = {
+  id: string;
+  startSec: number;
+  endSec: number;
+};
+
 export type ARollClip = {
   /** Trim of the main attached clip, in source seconds. null = full clip. */
   trim: TrimRange | null;
+  /**
+   * Ordered A-roll segments (Phase 1b). Optional and additive: when absent the
+   * clip resolves from the legacy single `trim` (or the full source), so older
+   * drafts and callers that only know about `trim` keep working unchanged.
+   */
+  segments?: ARollSegment[];
 };
 
 export type BRollClip = {
@@ -70,11 +87,16 @@ export function clampTrim(trim: TrimRange, sourceDuration: number): TrimRange {
   return { startSec, endSec };
 }
 
-/** Total timeline length: trimmed A-roll if trim set, else sourceDuration. */
+/**
+ * Total timeline length: the sum of the A-roll segment durations. With no
+ * edits this is the full source; with a single legacy trim it is the trim
+ * length; with several segments it is their combined length.
+ */
 export function timelineDuration(timeline: EditorTimeline, sourceDuration: number): number {
-  const trim = timeline.aRoll.trim;
-  if (!trim) return sourceDuration;
-  return Math.max(0, trim.endSec - trim.startSec);
+  const segments = resolveSegments(timeline.aRoll, sourceDuration);
+  let total = 0;
+  for (const segment of segments) total += Math.max(0, segment.endSec - segment.startSec);
+  return total;
 }
 
 /** The single b-roll clip covering timeline time t, else null. Topmost wins. */
@@ -100,11 +122,183 @@ export function bRollSourceTime(clip: BRollClip, t: number): number {
   return clip.sourceStartSec + (t - clip.timelineStartSec);
 }
 
-/** True when the timeline is A-roll only with a trim and nothing on other tracks. */
+/**
+ * True when the edit is a single contiguous source range and nothing else —
+ * i.e. exactly one A-roll segment covering a strict sub-range of the source,
+ * with empty B-roll and text tracks. Only this shape can take the fast
+ * ffmpeg.wasm stream-copy path; split/reordered segments must go through the
+ * bake because they are no longer one contiguous range.
+ */
 export function isTrimOnly(timeline: EditorTimeline): boolean {
-  return (
-    timeline.aRoll.trim !== null &&
-    timeline.bRoll.length === 0 &&
-    timeline.texts.length === 0
-  );
+  if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0) return false;
+  const segments = timeline.aRoll.segments;
+  // Legacy shape: a single trim.
+  if (!segments || segments.length === 0) return timeline.aRoll.trim !== null;
+  if (segments.length !== 1) return false;
+  const segment = segments[0];
+  // A single segment that covers the whole clip is not a trim.
+  return !(segment.startSec <= 0 && segment.endSec <= 0);
+}
+
+// ---------------------------------------------------------------------------
+// A-roll segment engine (Phase 1b)
+//
+// Pure, framework-agnostic functions that both the preview timeline and the
+// bake share, so the source-time mapping and the split/remove/reorder rules
+// live in exactly one tested place. Segments are the canonical model; the
+// legacy single `trim` is resolved into a one-element segment list.
+// ---------------------------------------------------------------------------
+
+let segmentIdCounter = 0;
+
+/** Unique-enough id for a segment created in the editor. */
+function newSegmentId(): string {
+  segmentIdCounter += 1;
+  return `seg-${segmentIdCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Resolve an A-roll clip to its canonical ordered segment list, clamped into
+ * [0, sourceDuration] with empty/inverted segments dropped. When the clip has
+ * no usable segments (no edits, or everything degenerate) the whole source is
+ * returned as a single segment, so playback always has something to show.
+ */
+export function resolveSegments(aRoll: ARollClip, sourceDuration: number): ARollSegment[] {
+  const duration = Number.isFinite(sourceDuration) ? Math.max(0, sourceDuration) : 0;
+  const raw: ARollSegment[] | undefined =
+    aRoll.segments && aRoll.segments.length > 0
+      ? aRoll.segments
+      : aRoll.trim
+        ? [{ id: `trim-${aRoll.trim.startSec}-${aRoll.trim.endSec}`, ...aRoll.trim }]
+        : undefined;
+
+  if (!raw) return [{ id: "full", startSec: 0, endSec: duration }];
+
+  const clamped: ARollSegment[] = [];
+  for (const segment of raw) {
+    const startSec = Math.min(duration, Math.max(0, segment.startSec));
+    const endSec = Math.min(duration, Math.max(0, segment.endSec));
+    if (endSec <= startSec) continue; // drop empty/inverted
+    clamped.push({ id: segment.id, startSec, endSec });
+  }
+  if (clamped.length === 0) return [{ id: "full", startSec: 0, endSec: duration }];
+  return clamped;
+}
+
+/**
+ * The segment whose half-open timeline window contains `t`, else null.
+ * Segments are laid end-to-end: segment i starts where segment i-1 ended.
+ */
+export function segmentAtTimelineTime(
+  segments: ARollSegment[],
+  t: number,
+): ARollSegment | null {
+  if (t < 0) return null;
+  let cursor = 0;
+  for (const segment of segments) {
+    const length = Math.max(0, segment.endSec - segment.startSec);
+    if (t >= cursor && t < cursor + length) return segment;
+    cursor += length;
+  }
+  return null;
+}
+
+/**
+ * Map a timeline time to the A-roll source time, accounting for segment
+ * boundaries. Within a segment the mapping is linear from that segment's
+ * source start; past the end it clamps to the final source frame.
+ */
+export function timelineToSource(segments: ARollSegment[], t: number): number {
+  if (segments.length === 0) return 0;
+  if (t <= 0) return segments[0].startSec;
+  let cursor = 0;
+  for (const segment of segments) {
+    const length = Math.max(0, segment.endSec - segment.startSec);
+    if (t < cursor + length) return segment.startSec + (t - cursor);
+    cursor += length;
+  }
+  return segments[segments.length - 1].endSec;
+}
+
+/** Total timeline length of a resolved segment list. */
+function segmentsDuration(segments: ARollSegment[]): number {
+  let total = 0;
+  for (const segment of segments) total += Math.max(0, segment.endSec - segment.startSec);
+  return total;
+}
+
+/** Store an explicit segment list on the clip, dropping the legacy trim. */
+function withSegments(aRoll: ARollClip, segments: ARollSegment[]): ARollClip {
+  return { ...aRoll, trim: null, segments };
+}
+
+/**
+ * Split the segment under the timeline playhead `t` into two at that point.
+ * No-op when the playhead falls outside every segment or exactly on a
+ * boundary (which would create a zero-length piece).
+ */
+export function splitSegmentAt(
+  aRoll: ARollClip,
+  t: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const total = segmentsDuration(segments);
+  if (t <= 0 || t >= total) return aRoll;
+
+  let cursor = 0;
+  const result: ARollSegment[] = [];
+  let split = false;
+  for (const segment of segments) {
+    const length = Math.max(0, segment.endSec - segment.startSec);
+    const localT = t - cursor;
+    if (!split && localT > 0 && localT < length) {
+      const cutSource = segment.startSec + localT;
+      result.push({ id: segment.id, startSec: segment.startSec, endSec: cutSource });
+      result.push({ id: newSegmentId(), startSec: cutSource, endSec: segment.endSec });
+      split = true;
+    } else {
+      result.push(segment);
+    }
+    cursor += length;
+  }
+  return split ? withSegments(aRoll, result) : aRoll;
+}
+
+/**
+ * Remove a segment by id, joining the timeline gap. Removing the only segment
+ * is a no-op so the timeline never becomes empty.
+ */
+export function removeSegment(
+  aRoll: ARollClip,
+  id: string,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  if (segments.length <= 1) return aRoll;
+  const remaining = segments.filter((segment) => segment.id !== id);
+  if (remaining.length === segments.length) return aRoll; // unknown id
+  if (remaining.length === 0) return aRoll;
+  return withSegments(aRoll, remaining);
+}
+
+/**
+ * Move a segment to a new index (drag-reorder). Indices are clamped; moving to
+ * the same index is a no-op.
+ */
+export function moveSegment(
+  aRoll: ARollClip,
+  id: string,
+  targetIndex: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const from = segments.findIndex((segment) => segment.id === id);
+  if (from < 0) return aRoll;
+  const to = Math.min(segments.length - 1, Math.max(0, Math.round(targetIndex)));
+  if (from === to) return aRoll;
+  const next = segments.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return withSegments(aRoll, next);
 }

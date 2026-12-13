@@ -134,9 +134,17 @@ describe("timelineDuration", () => {
     expect(timelineDuration(timeline, 99)).toBe(42);
   });
 
-  it("never returns a negative length", () => {
+  it("treats a degenerate zero-length trim as no cut (full source)", () => {
+    // A zero-length trim carries no cut intent, matching clampTrim: the
+    // segment resolver drops it and the timeline falls back to the full
+    // source rather than reporting a zero-length timeline.
     const timeline = makeTimeline({ aRoll: { trim: { startSec: 10, endSec: 10 } } });
-    expect(timelineDuration(timeline, 42)).toBe(0);
+    expect(timelineDuration(timeline, 42)).toBe(42);
+  });
+
+  it("never returns a negative length for an inverted trim", () => {
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 20, endSec: 10 } } });
+    expect(timelineDuration(timeline, 42)).toBeGreaterThanOrEqual(0);
   });
 });
 

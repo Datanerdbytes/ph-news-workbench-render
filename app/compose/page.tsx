@@ -2611,6 +2611,26 @@ function ComposeWorkspace() {
                           onRemove={() => void removeAvatar()}
                         />
                       ) : null}
+                      {narrationMode === 'avatar' && avatarReady ? (
+                        <NarrationCaptionControls
+                          enabled={subtitlesEnabled}
+                          onEnabledChange={setSubtitlesEnabled}
+                          styleId={captionStyleId}
+                          onStyleChange={setCaptionStyleId}
+                          mediaLabel={
+                            images.length && !videoFile
+                              ? 'photo slideshow'
+                              : 'video'
+                          }
+                          disabled={
+                            editorLocked ||
+                            drafting ||
+                            publishing ||
+                            scheduling ||
+                            deleting
+                          }
+                        />
+                      ) : null}
                       {avatarReady && hasMedia && avatarJob?.videoUrl ? (
                         <AvatarOverlayEditor
                           avatarUrl={avatarMediaUrl(avatarJob.id)}
