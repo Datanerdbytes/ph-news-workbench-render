@@ -20,6 +20,7 @@ import {
   Loader2,
   Newspaper,
   PenLine,
+  Pencil,
   Play,
   RefreshCw,
   Sparkles,
@@ -117,8 +118,13 @@ import {
 import { VideoAnimationPicker } from '@/components/videos/video-animation-picker';
 import { VideoAnimationOverlay } from '@/components/videos/video-animation-overlay';
 import { bakeAndFinalizeVideo } from '@/lib/videos/bake';
-import { stripAudioInBrowser } from '@/lib/reels/browser-normalize';
+import {
+  stripAudioInBrowser,
+  trimVideoInBrowser,
+} from '@/lib/reels/browser-normalize';
 import { MAX_BROWSER_AUDIO_STRIP_BYTES } from '@/lib/reels/limits';
+import { isTrimOnly, type EditorTimeline } from '@/lib/videos/edits';
+import VideoEditor from '@/components/compose/video-editor/video-editor';
 import { flattenTransparentAvatar } from '@/lib/videos/avatar-video';
 import { bakeAndFinalizeNarratedSlideshow } from '@/lib/videos/slideshow';
 import { downloadVideoFile } from '@/lib/videos/download';
@@ -266,6 +272,21 @@ function ComposeWorkspace() {
   // Mutes the attached clip's own audio in the published post. Voice-over and
   // avatar speech stay audible — only the footage's track is removed.
   const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
+  // CapCut-style multi-track edits (A-roll trim + B-roll + timed text). Kept
+  // in ComposeWorkspace state so opening/closing the editor and the publish
+  // pipeline share one source of truth; reset when the clip changes.
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [timeline, setTimeline] = useState<EditorTimeline>({
+    aRoll: { trim: null },
+    bRoll: [],
+    texts: [],
+  });
+  // Source duration of the attached clip, needed to bound trims/windows. Read
+  // from the preview element once its metadata loads.
+  const [aRollDuration, setARollDuration] = useState(0);
+  const hasEdits = Boolean(
+    timeline.aRoll.trim || timeline.bRoll.length || timeline.texts.length
+  );
   const [animSlots, setAnimSlots] = useState<VideoSlotSelection>({
     start: null,
     middle: null,
@@ -1025,6 +1046,12 @@ function ComposeWorkspace() {
     setVideoStagingFailed(false);
     setVideoPreviewFailed(false);
     setMuteOriginalAudio(false);
+    // Multi-track edits belong to the attached clip — never carry them over.
+    // B-roll object URLs are owned by the editor's controls, which revoke
+    // them; dropping the timeline here releases the reference.
+    setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    setARollDuration(0);
+    setEditorOpen(false);
     // Animations belong to the attached clip — never carry them to the next.
     setAnimSlots({ start: null, middle: null, end: null });
     setAnimLoops({ start: false, middle: false, end: false });
@@ -1089,6 +1116,52 @@ function ComposeWorkspace() {
     }
   }
 
+  /** Trim the attached clip with ffmpeg.wasm (stream-copy, no re-encode) and
+   * stage the result. Used only for trim-only edits — anything on a second
+   * track (B-roll/text) or an animation/narration goes through the bake. A
+   * trim failure never silently posts the untrimmed original. */
+  async function trimmedVideoUrl(isCurrent?: () => boolean): Promise<string | null> {
+    if (!videoUrl || !videoFile || !timeline.aRoll.trim) return videoUrl;
+    const trim = timeline.aRoll.trim;
+    if (videoFile.size > MAX_BROWSER_AUDIO_STRIP_BYTES) {
+      throw new Error(
+        'Browser trimming supports clips up to 256 MB. Use a smaller clip, or add an animation, voice-over, or avatar to render the trimmed footage.'
+      );
+    }
+    if (stripsInFlight.current >= MAX_CONCURRENT_STRIPS) {
+      throw new Error(
+        'The previous media render is still finishing — try again in a moment.'
+      );
+    }
+    const bakeId = ++bakeSequence.current;
+    const ownsBake = () => bakeId === bakeSequence.current;
+    setBaking(true);
+    setBakePct(0);
+    stripsInFlight.current += 1;
+    try {
+      let finalized: File;
+      try {
+        finalized = await trimVideoInBrowser(videoFile, videoFile.name, trim, (pct) => {
+          if (ownsBake()) setBakePct(pct);
+        });
+      } finally {
+        stripsInFlight.current -= 1;
+      }
+      if (isCurrent && !isCurrent()) return null;
+      const staged = await stageUpload(
+        `compose/${Date.now()}-${finalized.name.replace(/[^\w.-]+/g, '_')}`,
+        finalized,
+        { contentType: 'video/mp4' }
+      );
+      return staged.url;
+    } finally {
+      if (ownsBake()) {
+        setBaking(false);
+        setBakePct(null);
+      }
+    }
+  }
+
   /**
    * Staged URL of the video that should actually be posted. With animations
    * attached the browser bakes them into the footage first (real-time
@@ -1097,8 +1170,20 @@ function ComposeWorkspace() {
    */
   async function animatedVideoUrl(isCurrent?: () => boolean): Promise<string | null> {
     if (!videoUrl) return videoUrl;
-    if (!animations.length) return mutedVideoUrl(isCurrent);
+    // Trim-only edits take the fast ffmpeg.wasm path (no real-time bake).
+    if (isTrimOnly(timeline) && !animations.length && !muteOriginalAudio && videoFile) {
+      return trimmedVideoUrl(isCurrent);
+    }
+    if (!animations.length && !hasEdits) return mutedVideoUrl(isCurrent);
     if (!videoPreviewUrl || videoPreviewFailed) {
+      // Fail closed on this early path too: with B-roll/text (or trim +
+      // animation) edits but no preview to bake from, posting videoUrl would
+      // silently publish the ORIGINAL unedited video.
+      if (hasEdits) {
+        throw new Error(
+          'Your video edits could not be rendered because the video preview is unavailable. Reattach the clip or remove the edits before publishing.'
+        );
+      }
       if (muteOriginalAudio) throw new Error(MUTED_PREVIEW_ERROR);
       return videoUrl;
     }
@@ -1137,14 +1222,18 @@ function ComposeWorkspace() {
           attachments: animations,
           values: animValues,
           aspectRatio: '16:9',
+          timeline: hasEdits ? timeline : undefined,
           originalAudioVolume: muteOriginalAudio ? 0 : undefined,
           onProgress: (pct) => {
             if (ownsBake()) setBakePct(pct);
           },
         });
       } catch (error) {
-        // Muting must fail closed: never fall back to the audible clip.
-        if (muteOriginalAudio) throw error;
+        // Fail closed when the render carries user intent: a mute must never
+        // fall back to the audible clip, and real edits (trim/B-roll/text)
+        // must never be silently dropped by posting the untouched original.
+        // Only a decorative animation failure may fall back to the original.
+        if (muteOriginalAudio || hasEdits) throw error;
         return fallBackToOriginal(error);
       } finally {
         rendersInFlight.current -= 1;
@@ -1161,10 +1250,12 @@ function ComposeWorkspace() {
       } catch (error) {
         // The render succeeded; only the upload failed. Retrying the publish
         // renders again, so surface it as a retryable failure instead of
-        // discarding the muted result or posting the audible original.
-        if (muteOriginalAudio) {
+        // discarding the edited result or posting the untouched original.
+        if (muteOriginalAudio || hasEdits) {
           throw new Error(
-            'The muted video rendered, but uploading it failed. Try publishing again.'
+            hasEdits
+              ? 'Your edited video rendered, but uploading it failed. Try publishing again.'
+              : 'The muted video rendered, but uploading it failed. Try publishing again.'
           );
         }
         return fallBackToOriginal(error);
@@ -1213,6 +1304,7 @@ function ComposeWorkspace() {
             attachments: animations,
             values: animValues,
             aspectRatio: '16:9',
+            timeline: hasEdits ? timeline : undefined,
             narration: narration.blob,
             captionCues,
             captionStyleId,
@@ -1303,6 +1395,7 @@ function ComposeWorkspace() {
             attachments: animations,
             values: animValues,
             aspectRatio: '16:9',
+            timeline: hasEdits ? timeline : undefined,
             avatarUrl: avatarMediaUrl(avatarJob.id),
             avatarPlacement,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
@@ -2521,7 +2614,11 @@ function ComposeWorkspace() {
                                   ? 'Baking avatar'
                                   : muteOriginalAudio && !animations.length
                                     ? 'Muting audio'
-                                    : 'Baking animation'}${bakePct != null
+                                    : isTrimOnly(timeline) && !animations.length
+                                      ? 'Trimming'
+                                      : hasEdits
+                                        ? 'Rendering edits'
+                                        : 'Baking animation'}${bakePct != null
                                 ? ` ${Math.round(bakePct * 100)}%`
                                 : ''}…`}
                             </>
@@ -2942,9 +3039,21 @@ function ComposeWorkspace() {
                       ready={Boolean(videoUrl)}
                       label="Video"
                       footer={
-                        <p className="truncate text-[12px] font-semibold">
-                          {videoFile.name}
-                        </p>
+                        <>
+                          <p className="truncate text-[12px] font-semibold">
+                            {videoFile.name}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setEditorOpen(true)}
+                            disabled={editorLocked || baking || videoStaging}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-[11px] font-semibold text-foreground transition-colors hover:border-brand/50 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <Pencil className="size-3" aria-hidden />
+                            Edit video
+                            {hasEdits ? ' (edited)' : ''}
+                          </button>
+                        </>
                       }
                     >
                       <MediaPreviewMedia className="aspect-video">
@@ -2956,6 +3065,12 @@ function ComposeWorkspace() {
                           controls
                           playsInline
                           preload="metadata"
+                          onLoadedMetadata={(event) => {
+                            const duration = event.currentTarget.duration;
+                            if (Number.isFinite(duration) && duration > 0) {
+                              setARollDuration(duration);
+                            }
+                          }}
                           onError={() => setVideoPreviewFailed(true)}
                           className="h-full w-full object-contain"
                         />
@@ -3025,6 +3140,15 @@ function ComposeWorkspace() {
       </div>
 
       {scheduleRetry.dialog}
+      <VideoEditor
+        open={editorOpen && Boolean(videoPreviewUrl) && aRollDuration > 0}
+        aRollUrl={videoPreviewUrl ?? ''}
+        aRollDuration={aRollDuration}
+        timeline={timeline}
+        onChange={setTimeline}
+        onClose={() => setEditorOpen(false)}
+        disabled={editorLocked || baking || videoStaging}
+      />
       <AssistantChat
         draft={draft}
         storyId={selected?.id}

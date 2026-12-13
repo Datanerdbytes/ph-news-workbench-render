@@ -184,6 +184,39 @@ vi.mock("@/lib/avatar/use-avatar-job-polling", () => ({
   useAvatarJobPolling: vi.fn(),
 }));
 vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn() }));
+vi.mock("@/components/compose/video-editor/video-editor", () => ({
+  default: ({
+    open,
+    onChange,
+    timeline,
+  }: {
+    open: boolean;
+    onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
+    timeline: import("@/lib/videos/edits").EditorTimeline;
+  }) =>
+    open ? (
+      <button
+        type="button"
+        onClick={() =>
+          onChange({
+            ...timeline,
+            bRoll: [
+              {
+                id: "b-test",
+                file: new File(["x"], "b.mp4", { type: "video/mp4" }),
+                previewUrl: "blob:b-test",
+                sourceStartSec: 0,
+                timelineStartSec: 0,
+                durationSec: 1,
+              },
+            ],
+          })
+        }
+      >
+        Add test B-roll
+      </button>
+    ) : null,
+}));
 vi.mock("@/lib/reels/browser-normalize", () => ({
   stripAudioInBrowser: vi.fn().mockResolvedValue(
     new File(["muted video"], "story.mp4", { type: "video/mp4" }),
@@ -643,6 +676,39 @@ describe("ComposePage mute audio", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
   }
+
+  it("fails closed when B-roll edits exist but the preview is unavailable (no-preview early path)", async () => {
+    await openComposer();
+    await attachVideo();
+    // jsdom never loads video metadata; stub a finite duration so the editor
+    // (gated on aRollDuration > 0) opens.
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    // Open the editor and inject a B-roll clip via the mocked VideoEditor.
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test B-roll" }));
+    // The edited label confirms the timeline now carries B-roll edits.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    // Kill the preview so the no-preview early path is taken on publish.
+    fireEvent.error(document.querySelector("video")!);
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("video preview is unavailable"),
+        }),
+      ),
+    );
+    // Must never post the original unedited video.
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
 
   it("fails closed when a muted animation loses its preview URL", async () => {
     await openComposer();
