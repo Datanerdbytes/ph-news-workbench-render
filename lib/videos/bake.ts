@@ -14,6 +14,7 @@ import {
   DEFAULT_AVATAR_PLACEMENT,
   type AvatarPlacement,
 } from './composition';
+import { ASPECT_RATIO_PRESETS, type VideoFrame } from './frame';
 import {
   drawNarrationCaptions,
   type NarrationCaptionCue,
@@ -70,16 +71,41 @@ export function widescreenSize(maxSide = MAX_SIDE) {
   return outputSize(1920, 1080, maxSide);
 }
 
+/**
+ * Resolve the output canvas size from an optional explicit frame preset.
+ * When a preset is given, its exact social dimensions (e.g. 1080x1920 for
+ * 9:16) win over the source aspect; otherwise the source size is preserved
+ * (capped at maxSide). This is the export-parity half of Phase 3.
+ */
+export function bakeOutputSize(
+  frame: { presetId: string } | undefined,
+  vw: number,
+  vh: number,
+  maxSide = MAX_SIDE,
+): { w: number; h: number } {
+  if (frame) {
+    const preset = ASPECT_RATIO_PRESETS.find((p) => p.id === frame.presetId);
+    if (preset) {
+      const scale = Math.min(1, maxSide / Math.max(preset.width, preset.height));
+      const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+      return { w: even(preset.width * scale), h: even(preset.height * scale) };
+    }
+  }
+  return outputSize(vw, vh, maxSide);
+}
+
 /** Draw the current video frame cover-cropped into the output box. */
 function drawFootage(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   box: AnimationBox,
-  zoom: number
+  zoom: number,
+  contain = false
 ) {
   const vw = video.videoWidth || 16;
   const vh = video.videoHeight || 9;
-  const scale = Math.max(box.w / vw, box.h / vh) * zoom;
+  // Contain letterboxes the footage inside the box; cover crops it to fill.
+  const scale = (contain ? Math.min(box.w / vw, box.h / vh) : Math.max(box.w / vw, box.h / vh)) * zoom;
   const dw = vw * scale;
   const dh = vh * scale;
   ctx.drawImage(video, (box.w - dw) / 2, (box.h - dh) / 2, dw, dh);
@@ -128,6 +154,12 @@ export type BakeVideoOptions = {
   /** Longest output side; defaults to 1920. */
   maxSide?: number;
   aspectRatio?: 'source' | '16:9';
+  /**
+   * Explicit output frame (Phase 3): preset dimensions + fit. When present it
+   * overrides aspectRatio for the canvas size and drawFootage's fit/fill
+   * behavior, so the exported MP4 matches the editor's preview frame.
+   */
+  frame?: VideoFrame;
   /** Generated speech mixed at full volume over the footage. */
   narration?: Blob;
   /** Timed narration words drawn after the footage overlays. */
@@ -294,6 +326,7 @@ export async function bakeVideoAnimation(
     onProgress,
     maxSide,
     aspectRatio = 'source',
+    frame,
     narration,
     captionCues,
     captionStyleId,
@@ -391,10 +424,13 @@ export async function bakeVideoAnimation(
       throw error;
     }
   }
-  const box =
-    aspectRatio === '16:9'
+  const box = frame
+    ? bakeOutputSize(frame, video.videoWidth, video.videoHeight, maxSide)
+    : aspectRatio === '16:9'
       ? widescreenSize(maxSide)
       : outputSize(video.videoWidth, video.videoHeight, maxSide);
+  // Fit letterboxes (contain) inside the frame; fill crops to cover it.
+  const contain = frame?.fit === 'fit';
   const canvas = document.createElement('canvas');
   canvas.width = box.w;
   canvas.height = box.h;
@@ -703,17 +739,17 @@ export async function bakeVideoAnimation(
               if (hasPlacedBRoll) {
                 // Composite A-roll, then each active B-roll bottom-to-top into
                 // its placement rect, so overlapping PiP clips stack correctly.
-                drawFootage(ctx, video, box, zoom);
+                drawFootage(ctx, video, box, zoom, contain);
                 for (const clip of activeClips) {
                   const el = bRollVideos.get(clip);
                   if (el) drawPlacedBRoll(ctx, el, clip, box);
                 }
               } else if (activeBRoll) {
                 const el = bRollVideos.get(activeBRoll);
-                if (el) drawFootage(ctx, el, box, zoom);
-                else drawFootage(ctx, video, box, zoom);
+                if (el) drawFootage(ctx, el, box, zoom, contain);
+                else drawFootage(ctx, video, box, zoom, contain);
               } else {
-                drawFootage(ctx, video, box, zoom);
+                drawFootage(ctx, video, box, zoom, contain);
               }
             },
             box,
@@ -899,16 +935,17 @@ export async function bakeAndFinalizeVideo(
 ): Promise<File> {
   const baked = await bakeVideoAnimation(options);
   const aspectRatio = options.aspectRatio ?? 'source';
+  // An explicit frame preset already sized the canvas exactly; finalize must
+  // preserve those dimensions instead of re-cropping (the MP4 remux is a
+  // lossless stream copy, so preserveAspect is all that's needed).
   return finalizeBakedVideo(baked, options.onProgress, {
-    // Avatar composites need the same lossless source-aspect handling as
-    // narration — the scale-and-crop fallback would cut the overlay away.
-    preserveAspect:
-      aspectRatio === 'source' &&
-      (Boolean(options.narration) ||
-        Boolean(options.captionCues?.length) ||
-        options.originalAudioVolume === 0 ||
-        Boolean(options.avatarUrl)),
-    aspectRatio: aspectRatio === '16:9' ? '16:9' : undefined,
+    preserveAspect: Boolean(options.frame) ||
+      (aspectRatio === 'source' &&
+        (Boolean(options.narration) ||
+          Boolean(options.captionCues?.length) ||
+          options.originalAudioVolume === 0 ||
+          Boolean(options.avatarUrl))),
+    aspectRatio: !options.frame && aspectRatio === '16:9' ? '16:9' : undefined,
     name: options.avatarUrl
       ? 'avatar-composite.mp4'
       : options.narration

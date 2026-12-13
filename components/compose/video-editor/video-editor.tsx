@@ -72,6 +72,13 @@ export type VideoEditorProps = {
   /** Timed subtitle cues; when present the preview draws them like the bake. */
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  /**
+   * Controlled output frame (Phase 3). Compose owns it so the same preset/fit
+   * drives both the preview and the export bake. When omitted the editor keeps
+   * its own local frame state (standalone use).
+   */
+  frame?: VideoFrame;
+  onFrameChange?: (next: VideoFrame) => void;
 };
 
 function formatClock(seconds: number): string {
@@ -105,6 +112,8 @@ export default function VideoEditor({
   avatarTransparent = false,
   captionCues,
   captionStyleId = "bounce",
+  frame: frameProp,
+  onFrameChange,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -126,9 +135,12 @@ export default function VideoEditor({
   // React-visible copy of playback state for the avatar layer; kept separate
   // from the ref so the per-frame seek tolerance stays ref-only and cheap.
   const [playing, setPlaying] = useState(false);
-  // Output frame is preview state, not edit state: it lives here so changing
-  // it never touches the timeline document or the undo stack.
-  const [frame, setFrame] = useState<VideoFrame>(DEFAULT_FRAME);
+  // Output frame is preview/export state, not edit state: it lives outside the
+  // timeline document so changing it never dirties the undo stack. When the
+  // parent supplies `frame`/`onFrameChange` it is controlled (Compose owns it
+  // for export); otherwise the editor keeps local state.
+  const [localFrame, setLocalFrame] = useState<VideoFrame>(DEFAULT_FRAME);
+  const frame = frameProp ?? localFrame;
   const previewAreaRef = useRef<HTMLDivElement | null>(null);
   const [previewArea, setPreviewArea] = useState({ width: 0, height: 0 });
 
@@ -207,6 +219,15 @@ export default function VideoEditor({
   // so the composite matches the frame it is baked into.
   const fitClass =
     frameObjectFit(frame.fit) === "cover" ? "object-cover" : "object-contain";
+
+  function setFrame(next: VideoFrame | ((current: VideoFrame) => VideoFrame)) {
+    if (onFrameChange) {
+      const resolved = typeof next === "function" ? next(frame) : next;
+      onFrameChange(resolved);
+    } else {
+      setLocalFrame(next);
+    }
+  }
 
   function selectAspect(presetId: AspectPresetId) {
     setFrame((current) =>

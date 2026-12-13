@@ -189,10 +189,14 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     open,
     onChange,
     timeline,
+    frame,
+    onFrameChange,
   }: {
     open: boolean;
     onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
     timeline: import("@/lib/videos/edits").EditorTimeline;
+    frame?: import("@/lib/videos/frame").VideoFrame;
+    onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
   }) =>
     open ? (
       <>
@@ -233,6 +237,14 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
           }
         >
           Add test segments
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onFrameChange?.({ ...(frame ?? { presetId: "16:9", fit: "fit" }), presetId: "9:16" })
+          }
+        >
+          Choose portrait frame
         </button>
       </>
     ) : null,
@@ -728,6 +740,32 @@ describe("ComposePage mute audio", () => {
     // Must never post the original unedited video.
     expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("passes the chosen editor frame to the export bake", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    // Pick the portrait preset, then make an edit so the bake path is taken.
+    fireEvent.click(await screen.findByRole("button", { name: "Choose portrait frame" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["portrait edit"], "portrait.mp4", { type: "video/mp4" }),
+    );
+
+    draftAndPublish();
+
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    // The export bake must receive the 9:16 frame, not a hard-coded 16:9.
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ frame: expect.objectContaining({ presetId: "9:16" }) }),
+    );
   });
 
   it("treats a split-only edit as edited and fails closed without a preview", async () => {

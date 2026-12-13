@@ -31,6 +31,7 @@ import {
 import { toast } from 'sonner';
 import { cn } from 'cn';
 import { AppFrame } from '@/components/app-frame';
+import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
   VoiceOverPanel,
@@ -283,6 +284,9 @@ function ComposeWorkspace() {
   // Source duration of the attached clip, needed to bound trims/windows. Read
   // from the preview element once its metadata loads.
   const [aRollDuration, setARollDuration] = useState(0);
+  // Output frame (aspect preset + fit), owned here so the editor preview and
+  // every publish/download bake share the same dimensions.
+  const [videoFrame, setVideoFrame] = useState<VideoFrame>(DEFAULT_FRAME);
   const hasEdits = Boolean(
     timeline.aRoll.trim ||
     timeline.aRoll.segments?.length ||
@@ -1292,7 +1296,7 @@ function ComposeWorkspace() {
           videoUrl: videoPreviewUrl,
           attachments: animations,
           values: animValues,
-          aspectRatio: '16:9',
+          frame: videoFrame,
           timeline: hasEdits ? timeline : undefined,
           originalAudioVolume: muteOriginalAudio ? 0 : undefined,
           onProgress: (pct) => {
@@ -1374,7 +1378,7 @@ function ComposeWorkspace() {
             videoUrl: videoPreviewUrl,
             attachments: animations,
             values: animValues,
-            aspectRatio: '16:9',
+            frame: videoFrame,
             timeline: hasEdits ? timeline : undefined,
             narration: narration.blob,
             captionCues,
@@ -1465,7 +1469,7 @@ function ComposeWorkspace() {
             videoUrl: videoPreviewUrl,
             attachments: animations,
             values: animValues,
-            aspectRatio: '16:9',
+            frame: videoFrame,
             timeline: hasEdits ? timeline : undefined,
             avatarUrl: avatarMediaUrl(avatarJob.id),
             avatarPlacement,
@@ -1581,7 +1585,7 @@ function ComposeWorkspace() {
               videoUrl: videoPreviewUrl,
               attachments: animations,
               values: animValues,
-              aspectRatio: '16:9',
+              frame: videoFrame,
               avatarUrl: avatarMediaUrl(avatarJob.id),
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
@@ -3250,6 +3254,8 @@ function ComposeWorkspace() {
         timeline={timeline}
         onChange={setTimeline}
         onClose={() => setEditorOpen(false)}
+        frame={videoFrame}
+        onFrameChange={setVideoFrame}
         disabled={editorLocked || baking || videoStaging}
         avatarUrl={avatarReady && avatarJob?.videoUrl ? avatarMediaUrl(avatarJob.id) : undefined}
         avatarPlacement={avatarPlacement}

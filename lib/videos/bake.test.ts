@@ -6,6 +6,7 @@ import {
   composeVideoFrame,
   outputSize,
   widescreenSize,
+  bakeOutputSize,
 } from "./bake";
 import { getVideoPreset, type PlannedVideoEffect } from "./presets";
 
@@ -47,6 +48,19 @@ describe("outputSize", () => {
     expect(outputSize(3840, 2160)).toEqual({ w: 1920, h: 1080 });
     expect(outputSize(2160, 3840)).toEqual({ w: 1080, h: 1920 });
     expect(outputSize(2560, 1080, 1280)).toEqual({ w: 1280, h: 540 });
+  });
+
+  it("honors an explicit frame preset regardless of source aspect", () => {
+    // A landscape source baked into the 9:16 preset must output 1080x1920.
+    expect(bakeOutputSize({ presetId: "9:16" }, 1920, 1080)).toEqual({ w: 1080, h: 1920 });
+    expect(bakeOutputSize({ presetId: "1:1" }, 1920, 1080)).toEqual({ w: 1080, h: 1080 });
+    expect(bakeOutputSize({ presetId: "4:5" }, 1920, 1080)).toEqual({ w: 1080, h: 1350 });
+    // 16:9 stays 1920x1080 whatever the source is.
+    expect(bakeOutputSize({ presetId: "16:9" }, 1080, 1920)).toEqual({ w: 1920, h: 1080 });
+  });
+
+  it("caps explicit presets at maxSide", () => {
+    expect(bakeOutputSize({ presetId: "9:16" }, 1920, 1080, 720)).toEqual({ w: 406, h: 720 });
   });
 
   it("rounds to even dimensions — encoders reject odd sizes", () => {
@@ -998,6 +1012,7 @@ describe("bakeVideoAnimation multi-source timeline", () => {
   let aRoll: ReturnType<typeof makeVideo>;
   let bRollElements: Array<ReturnType<typeof makeVideo>>;
   let createdVideos: ReturnType<typeof makeVideo>[];
+  let createdCanvases: HTMLCanvasElement[];
 
   class FakeRecorder {
     static isTypeSupported = () => true;
@@ -1156,6 +1171,7 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     aRoll = makeVideo(2);
     bRollElements = [];
     createdVideos = [];
+    createdCanvases = [];
     createdObjectUrls = [];
     revokedObjectUrls = [];
 
@@ -1184,6 +1200,11 @@ describe("bakeVideoAnimation multi-source timeline", () => {
         createdVideos.push(el);
         if (createdVideos.length > 1) bRollElements.push(el);
         return el as unknown as HTMLElement;
+      }
+      if (tag === "canvas") {
+        const canvas = originalCreateElement.call(document, tag, options) as HTMLCanvasElement;
+        createdCanvases.push(canvas);
+        return canvas;
       }
       return originalCreateElement.call(document, tag, options);
     }) as typeof document.createElement);
@@ -1357,6 +1378,63 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     expect(bEl.pause).toHaveBeenCalled();
     expect(bEl.currentTime).toBe(clip.sourceStartSec);
 
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("frame: sizes the canvas to the preset and letterboxes with fit", async () => {
+    // Landscape source into a 9:16 frame with fit must letterbox: the footage
+    // is height-constrained, leaving empty space above/below.
+    aRoll.videoWidth = 1920;
+    aRoll.videoHeight = 1080;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      frame: { presetId: "9:16", fit: "fit" },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    const canvas = createdCanvases[0];
+    expect(canvas.width).toBe(1080);
+    expect(canvas.height).toBe(1920);
+
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    const last = drawImageCalls.at(-1)!;
+    // drawImage(video, dx, dy, dw, dh): contain → dw=1080, dh=607.5, centered.
+    expect(last[3]).toBeCloseTo(1080, 1);
+    expect(last[4]).toBeCloseTo(607.5, 1);
+    expect(last[1]).toBeCloseTo(0, 1);
+    // dy = (1920 - 607.5) / 2 = 656.25
+    expect(last[2]).toBeCloseTo(656.25, 1);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("frame: fill crops the footage to cover the frame", async () => {
+    aRoll.videoWidth = 1920;
+    aRoll.videoHeight = 1080;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      frame: { presetId: "9:16", fit: "fill" },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    const last = drawImageCalls.at(-1)!;
+    // cover → dh=1920, dw=1920*(1920/1080)=3413.33, dx negative (cropped).
+    expect(last[4]).toBeCloseTo(1920, 1);
+    expect(last[3]).toBeCloseTo(3413.33, 1);
+    expect(last[2]).toBeCloseTo(0, 1);
+    expect(last[1]).toBeLessThan(0);
     recorders[0].onerror?.();
     await expect(bake).rejects.toThrow("Recording failed.");
   });
