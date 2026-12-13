@@ -284,7 +284,10 @@ function ComposeWorkspace() {
   // from the preview element once its metadata loads.
   const [aRollDuration, setARollDuration] = useState(0);
   const hasEdits = Boolean(
-    timeline.aRoll.trim || timeline.bRoll.length || timeline.texts.length
+    timeline.aRoll.trim ||
+    timeline.aRoll.segments?.length ||
+    timeline.bRoll.length ||
+    timeline.texts.length
   );
   const [animSlots, setAnimSlots] = useState<VideoSlotSelection>({
     start: null,

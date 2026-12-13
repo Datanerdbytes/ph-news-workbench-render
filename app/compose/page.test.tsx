@@ -195,26 +195,46 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     timeline: import("@/lib/videos/edits").EditorTimeline;
   }) =>
     open ? (
-      <button
-        type="button"
-        onClick={() =>
-          onChange({
-            ...timeline,
-            bRoll: [
-              {
-                id: "b-test",
-                file: new File(["x"], "b.mp4", { type: "video/mp4" }),
-                previewUrl: "blob:b-test",
-                sourceStartSec: 0,
-                timelineStartSec: 0,
-                durationSec: 1,
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              ...timeline,
+              bRoll: [
+                {
+                  id: "b-test",
+                  file: new File(["x"], "b.mp4", { type: "video/mp4" }),
+                  previewUrl: "blob:b-test",
+                  sourceStartSec: 0,
+                  timelineStartSec: 0,
+                  durationSec: 1,
+                },
+              ],
+            })
+          }
+        >
+          Add test B-roll
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              ...timeline,
+              // Split-only edit: no trim, no B-roll, just two A-roll segments.
+              aRoll: {
+                trim: null,
+                segments: [
+                  { id: "a", startSec: 0, endSec: 2 },
+                  { id: "b", startSec: 4, endSec: 6 },
+                ],
               },
-            ],
-          })
-        }
-      >
-        Add test B-roll
-      </button>
+            })
+          }
+        >
+          Add test segments
+        </button>
+      </>
     ) : null,
 }));
 vi.mock("@/lib/reels/browser-normalize", () => ({
@@ -689,6 +709,37 @@ describe("ComposePage mute audio", () => {
     fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Add test B-roll" }));
     // The edited label confirms the timeline now carries B-roll edits.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    // Kill the preview so the no-preview early path is taken on publish.
+    fireEvent.error(document.querySelector("video")!);
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("video preview is unavailable"),
+        }),
+      ),
+    );
+    // Must never post the original unedited video.
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("treats a split-only edit as edited and fails closed without a preview", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    // Inject a split-only edit (segments, no trim, no B-roll).
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    // The edited label must reflect a segments-only change.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
     );

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ArrowLeft, Redo2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   focusFirstIn,
@@ -17,7 +18,29 @@ import {
   timelineDuration,
   type EditorTimeline,
 } from "@/lib/videos/edits";
+import {
+  canRedo,
+  canUndo,
+  commitHistory,
+  commitPosition,
+  createHistory,
+  redoHistory,
+  timelinesEqual,
+  undoHistory,
+  type EditHistory,
+} from "@/lib/videos/edit-history";
 import type { AvatarPlacement } from "@/lib/videos/composition";
+import {
+  ASPECT_RATIO_PRESETS,
+  DEFAULT_FRAME,
+  aspectPreset,
+  aspectPresetRatio,
+  fitFrameBox,
+  frameObjectFit,
+  type AspectPresetId,
+  type FrameFit,
+  type VideoFrame,
+} from "@/lib/videos/frame";
 import type {
   NarrationCaptionCue,
   NarrationCaptionStyleId,
@@ -57,6 +80,17 @@ function formatClock(seconds: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/**
+ * True when the keystroke landed in a field where the browser's native text
+ * undo should win — hijacking Ctrl/Cmd+Z inside a textarea would undo a whole
+ * timeline edit instead of the last character typed.
+ */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+}
+
 export default function VideoEditor({
   open,
   aRollUrl,
@@ -89,6 +123,42 @@ export default function VideoEditor({
   // React-visible copy of playback state for the avatar layer; kept separate
   // from the ref so the per-frame seek tolerance stays ref-only and cheap.
   const [playing, setPlaying] = useState(false);
+  // Output frame is preview state, not edit state: it lives here so changing
+  // it never touches the timeline document or the undo stack.
+  const [frame, setFrame] = useState<VideoFrame>(DEFAULT_FRAME);
+  const previewAreaRef = useRef<HTMLDivElement | null>(null);
+  const [previewArea, setPreviewArea] = useState({ width: 0, height: 0 });
+
+  // Undo/redo lives here rather than in the parent: the editor is the only
+  // place timeline edits are produced, so history can follow each onChange
+  // without the compose page having to hold a second copy of the document.
+  const [history, setHistory] = useState<EditHistory>(() => createHistory(timeline));
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+
+  // Reconcile edits that did not come from this editor (e.g. the parent
+  // swapping in a new source clip): keep our history when the incoming
+  // timeline is the one we just committed, otherwise start fresh.
+  const lastTimelinePropRef = useRef(timeline);
+  useEffect(() => {
+    if (lastTimelinePropRef.current === timeline) return;
+    lastTimelinePropRef.current = timeline;
+    setHistory((current) =>
+      timelinesEqual(current.present, timeline) ? current : createHistory(timeline),
+    );
+  }, [timeline]);
+
+  function stepHistory(direction: "undo" | "redo") {
+    const current = historyRef.current;
+    const next = direction === "undo" ? undoHistory(current) : redoHistory(current);
+    if (next === current) return;
+    // Advance the ref eagerly so a double-click in the same frame steps twice.
+    historyRef.current = next;
+    setHistory(next);
+    onChange(next.present);
+  }
 
   useDismissable(open, (reason) => {
     if (reason === "escape") onClose();
@@ -104,7 +174,47 @@ export default function VideoEditor({
     return () => returnFocus?.focus();
   }, [open]);
 
+  // Measure the preview area so the frame can be sized to the exact ratio with
+  // fitFrameBox. Without a measurement the frame falls back to CSS
+  // aspect-ratio, which cannot satisfy both width and height caps at once.
+  useEffect(() => {
+    if (!open) return;
+    const node = previewAreaRef.current;
+    if (!node) return;
+    const measure = () =>
+      setPreviewArea((previous) => {
+        const width = node.clientWidth;
+        const height = node.clientHeight;
+        return previous.width === width && previous.height === height
+          ? previous
+          : { width, height };
+      });
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [open]);
+
   const totalDuration = timelineDuration(timeline, aRollDuration);
+  const frameRatio = aspectPresetRatio(frame.presetId);
+  const frameBox = fitFrameBox(previewArea, frameRatio);
+  const framePreset = aspectPreset(frame.presetId);
+  // Fit letterboxes the footage; fill crops it. Shared by both video layers
+  // so the composite matches the frame it is baked into.
+  const fitClass =
+    frameObjectFit(frame.fit) === "cover" ? "object-cover" : "object-contain";
+
+  function selectAspect(presetId: AspectPresetId) {
+    setFrame((current) =>
+      current.presetId === presetId ? current : { ...current, presetId },
+    );
+  }
+
+  function selectFit(fit: FrameFit) {
+    setFrame((current) => (current.fit === fit ? current : { ...current, fit }));
+  }
+
   const activeBRoll = activeBRollAt(timeline.bRoll, timelineTime);
   const activeClipTime = activeBRoll
     ? bRollSourceTime(activeBRoll, timelineTime)
@@ -185,16 +295,34 @@ export default function VideoEditor({
 
   function handleTimelineChange(next: EditorTimeline, sel?: TrackSelection) {
     if (sel) setSelected(sel);
+    setHistory((current) => commitHistory(current, next));
     onChange(next);
   }
 
   function updateTextPosition(id: string, x: number, y: number) {
-    onChange({
+    const next: EditorTimeline = {
       ...timeline,
       texts: timeline.texts.map((text) =>
         text.id === id ? { ...text, x, y } : text,
       ),
-    });
+    };
+    // Drags fire per pointermove; commitPosition folds the whole gesture into
+    // one undo step instead of one entry per frame.
+    setHistory((current) => commitPosition(current, next));
+    onChange(next);
+  }
+
+  /** Handle Ctrl/Cmd+Z (undo) and Ctrl/Cmd+Shift+Z or Ctrl+Y (redo). */
+  function handleHistoryShortcut(event: KeyboardEvent): boolean {
+    if (disabled) return false;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    const wantsRedo = key === "y" || (key === "z" && event.shiftKey);
+    if (!wantsRedo && key !== "z") return false;
+    if (isTextEntryTarget(event.target)) return false;
+    event.preventDefault();
+    stepHistory(wantsRedo ? "redo" : "undo");
+    return true;
   }
 
   if (!open) return null;
@@ -204,87 +332,191 @@ export default function VideoEditor({
     : "Full clip";
 
   return (
-    <div className="fixed inset-0 z-[80] bg-black/70 p-2 sm:p-6">
+    <div className="fixed inset-0 z-[80] flex bg-background">
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Video editor"
         onKeyDown={(event) => {
+          if (handleHistoryShortcut(event.nativeEvent)) return;
           if (panelRef.current) trapTabFocus(panelRef.current, event.nativeEvent);
         }}
-        className="mx-auto flex h-full w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+        className="flex h-full w-full flex-col overflow-hidden bg-card"
         data-testid="video-editor-panel"
       >
-        <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">Video editor</h2>
-          <Button type="button" size="sm" onClick={onClose} disabled={disabled}>
-            Done
-          </Button>
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onClose}
+              disabled={disabled}
+              aria-label="Back to Compose"
+            >
+              <ArrowLeft aria-hidden="true" />
+              Back to Compose
+            </Button>
+            <h2 className="truncate text-sm font-semibold">Video editor</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Aspect ratio"
+              className="flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+            >
+              {ASPECT_RATIO_PRESETS.map((preset) => {
+                const selected = frame.presetId === preset.id;
+                return (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="sm"
+                    variant={selected ? "secondary" : "ghost"}
+                    aria-pressed={selected}
+                    aria-label={preset.id}
+                    title={`${preset.label} · ${preset.width} × ${preset.height}`}
+                    onClick={() => selectAspect(preset.id)}
+                    disabled={disabled}
+                  >
+                    {preset.id}
+                  </Button>
+                );
+              })}
+            </div>
+            <div
+              role="group"
+              aria-label="Frame fit"
+              className="flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+            >
+              {(["fit", "fill"] as const).map((fit) => {
+                const selected = frame.fit === fit;
+                const label = fit === "fit" ? "Fit" : "Fill";
+                return (
+                  <Button
+                    key={fit}
+                    type="button"
+                    size="sm"
+                    variant={selected ? "secondary" : "ghost"}
+                    aria-pressed={selected}
+                    aria-label={label}
+                    title={
+                      fit === "fit"
+                        ? "Show the whole video, letterboxing where needed"
+                        : "Fill the frame, cropping where needed"
+                    }
+                    onClick={() => selectFit(fit)}
+                    disabled={disabled}
+                  >
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => stepHistory("undo")}
+              disabled={disabled || !canUndo(history)}
+            >
+              <Undo2 aria-hidden="true" />
+              Undo
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => stepHistory("redo")}
+              disabled={disabled || !canRedo(history)}
+            >
+              <Redo2 aria-hidden="true" />
+              Redo
+            </Button>
+            <Button type="button" size="sm" onClick={onClose} disabled={disabled}>
+              Done
+            </Button>
+          </div>
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
             <div
-              className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-black"
-              style={{ containerType: "inline-size" }}
-              data-testid="editor-preview"
+              ref={previewAreaRef}
+              className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-border bg-black/40"
             >
-              {/* A-roll base layer */}
-              <video
-                ref={aRollPreviewRef}
-                src={aRollUrl}
-                playsInline
-                preload="metadata"
-                muted
-                className="h-full w-full object-contain"
-                aria-label="Edited video preview"
-              />
-              {/* Active B-roll layer */}
-              {activeBRoll ? (
+              <div
+                className="relative overflow-hidden rounded-md bg-black"
+                style={{
+                  aspectRatio: String(frameRatio),
+                  width: frameBox.width > 0 ? frameBox.width : undefined,
+                  height: frameBox.height > 0 ? frameBox.height : undefined,
+                  containerType: "inline-size",
+                }}
+                data-testid="editor-preview"
+              >
+                {/* A-roll base layer */}
                 <video
-                  key={activeBRoll.id}
-                  ref={bRollVideoRef}
-                  src={activeBRoll.previewUrl}
+                  ref={aRollPreviewRef}
+                  src={aRollUrl}
                   playsInline
-                  preload="auto"
+                  preload="metadata"
                   muted
-                  className="absolute inset-0 h-full w-full object-cover"
-                  aria-label="B-roll preview"
-                  onLoadedData={(event) => {
-                    event.currentTarget.currentTime = activeClipTime;
-                  }}
+                  className={`h-full w-full ${fitClass}`}
+                  aria-label="Edited video preview"
                 />
-              ) : null}
-              {/* Text overlay layer */}
-              <TextOverlayPreview
-                texts={timeline.texts}
-                time={timelineTime}
-                disabled={disabled}
-                onPositionChange={updateTextPosition}
-              />
-              {/* Animated subtitle layer — same renderer as the bake */}
-              {captionCues?.length ? (
-                <CaptionsPreviewLayer
-                  cues={captionCues}
+                {/* Active B-roll layer */}
+                {activeBRoll ? (
+                  <video
+                    key={activeBRoll.id}
+                    ref={bRollVideoRef}
+                    src={activeBRoll.previewUrl}
+                    playsInline
+                    preload="auto"
+                    muted
+                    className={`absolute inset-0 h-full w-full ${fitClass}`}
+                    aria-label="B-roll preview"
+                    onLoadedData={(event) => {
+                      event.currentTarget.currentTime = activeClipTime;
+                    }}
+                  />
+                ) : null}
+                {/* Text overlay layer */}
+                <TextOverlayPreview
+                  texts={timeline.texts}
                   time={timelineTime}
-                  styleId={captionStyleId}
+                  disabled={disabled}
+                  onPositionChange={updateTextPosition}
                 />
-              ) : null}
-              {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
-              {avatarUrl && avatarPlacement ? (
-                <AvatarPreviewLayer
-                  avatarUrl={avatarUrl}
-                  placement={avatarPlacement}
-                  transparent={avatarTransparent}
-                  time={timelineTime}
-                  playing={playing}
-                />
-              ) : null}
+                {/* Animated subtitle layer — same renderer as the bake */}
+                {captionCues?.length ? (
+                  <CaptionsPreviewLayer
+                    cues={captionCues}
+                    time={timelineTime}
+                    styleId={captionStyleId}
+                  />
+                ) : null}
+                {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
+                {avatarUrl && avatarPlacement ? (
+                  <AvatarPreviewLayer
+                    avatarUrl={avatarUrl}
+                    placement={avatarPlacement}
+                    transparent={avatarTransparent}
+                    time={timelineTime}
+                    playing={playing}
+                  />
+                ) : null}
+              </div>
             </div>
-            <div className="text-xs tabular-nums text-muted-foreground">
-              {formatClock(timelineTime)} / {formatClock(totalDuration)}
-              {activeBRoll ? " · B-roll active" : ""}
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
+              <span>
+                {formatClock(timelineTime)} / {formatClock(totalDuration)}
+                {activeBRoll ? " · B-roll active" : ""}
+              </span>
+              <span>
+                {framePreset.label} {framePreset.width} × {framePreset.height}
+              </span>
             </div>
           </div>
 

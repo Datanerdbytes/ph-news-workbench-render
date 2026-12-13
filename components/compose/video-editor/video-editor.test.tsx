@@ -117,10 +117,16 @@ describe("VideoEditor", () => {
     render(<VideoEditor {...props()} />);
     const dialog = screen.getByRole("dialog", { name: "Video editor" });
 
+    // Derive focusables from behavior, not from the helper's private selector:
+    // disabled controls are skipped even when a UI primitive keeps tabindex="0".
     const focusables = Array.from(
       dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'a[href], button, input, select, textarea, [tabindex]',
       ),
+    ).filter(
+      (element) =>
+        !(element as HTMLButtonElement).disabled &&
+        element.getAttribute("tabindex") !== "-1",
     );
     expect(focusables.length).toBeGreaterThan(1);
     const first = focusables[0];
@@ -366,3 +372,280 @@ describe("VideoEditor", () => {
     expect(screen.queryByTestId("editor-caption-layer")).toBeNull();
   });
 });
+
+describe("VideoEditor undo/redo", () => {
+  function renderControlled(initial: EditorTimeline = timelineWith()) {
+    let current = initial;
+    const onChange = vi.fn((next: EditorTimeline) => {
+      current = next;
+      rerender(<VideoEditor {...editorProps} timeline={next} />);
+    });
+    const editorProps = props({ timeline: initial, onChange });
+    const { rerender } = render(<VideoEditor {...editorProps} />);
+    return { onChange, current: () => current, rerender, editorProps };
+  }
+
+  function undoButton() {
+    return screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+  }
+
+  function redoButton() {
+    return screen.getByRole("button", { name: "Redo" }) as HTMLButtonElement;
+  }
+
+  function addText() {
+    fireEvent.click(screen.getByRole("button", { name: /Add text/ }));
+  }
+
+  it("starts with Undo and Redo disabled", () => {
+    render(<VideoEditor {...props()} />);
+    expect(undoButton().disabled).toBe(true);
+    expect(redoButton().disabled).toBe(true);
+  });
+
+  it("undoes the last edit back to the previous timeline", () => {
+    const { current } = renderControlled();
+
+    addText();
+    expect(current().texts).toHaveLength(1);
+    expect(undoButton().disabled).toBe(false);
+
+    fireEvent.click(undoButton());
+    expect(current().texts).toHaveLength(0);
+    expect(redoButton().disabled).toBe(false);
+  });
+
+  it("redoes an undone edit", () => {
+    const { current } = renderControlled();
+    addText();
+    fireEvent.click(undoButton());
+
+    fireEvent.click(redoButton());
+    expect(current().texts).toHaveLength(1);
+    expect(redoButton().disabled).toBe(true);
+  });
+
+  it("drops the redo branch when a new edit follows an undo", () => {
+    const { current } = renderControlled();
+    addText();
+    fireEvent.click(undoButton());
+    expect(redoButton().disabled).toBe(false);
+
+    addText();
+    expect(redoButton().disabled).toBe(true);
+    expect(current().texts).toHaveLength(1);
+  });
+
+  it("undoes several edits in order", () => {
+    const { current } = renderControlled();
+    addText();
+    addText();
+    expect(current().texts).toHaveLength(2);
+
+    fireEvent.click(undoButton());
+    expect(current().texts).toHaveLength(1);
+    fireEvent.click(undoButton());
+    expect(current().texts).toHaveLength(0);
+    expect(undoButton().disabled).toBe(true);
+  });
+
+  it("supports Cmd/Ctrl+Z to undo and Shift to redo", () => {
+    const { current } = renderControlled();
+    addText();
+    const dialog = screen.getByRole("dialog", { name: "Video editor" });
+
+    fireEvent.keyDown(dialog, { key: "z", ctrlKey: true });
+    expect(current().texts).toHaveLength(0);
+
+    fireEvent.keyDown(dialog, { key: "z", metaKey: true, shiftKey: true });
+    expect(current().texts).toHaveLength(1);
+
+    fireEvent.keyDown(dialog, { key: "y", ctrlKey: true });
+    // Redo stack was consumed by the previous redo, so Ctrl+Y is a no-op.
+    expect(current().texts).toHaveLength(1);
+  });
+
+  it("ignores history shortcuts while the editor is locked", () => {
+    const editorProps = props({ disabled: true });
+    render(<VideoEditor {...editorProps} />);
+
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Video editor" }), {
+      key: "z",
+      metaKey: true,
+    });
+    expect(editorProps.onChange).not.toHaveBeenCalled();
+  });
+
+  it("ignores unrelated Cmd/Ctrl chords and Alt combinations", () => {
+    const { onChange } = renderControlled();
+    addText();
+    onChange.mockClear();
+    const dialog = screen.getByRole("dialog", { name: "Video editor" });
+
+    fireEvent.keyDown(dialog, { key: "a", ctrlKey: true });
+    fireEvent.keyDown(dialog, { key: "z", metaKey: true, altKey: true });
+
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves text-field undo to the browser while typing", () => {
+    const { onChange, current } = renderControlled();
+    addText();
+    onChange.mockClear();
+
+    const textarea = screen.getByLabelText("Text content");
+    fireEvent.keyDown(textarea, { key: "z", metaKey: true });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(current().texts).toHaveLength(1);
+  });
+
+  it("coalesces a run of position nudges into a single undo step", () => {
+    const { current } = renderControlled(
+      timelineWith({
+        texts: [
+          {
+            id: "t1",
+            text: "Headline",
+            startSec: 0,
+            endSec: 5,
+            x: 0.5,
+            y: 0.8,
+            fontScale: 0.05,
+            color: "#ffffff",
+          },
+        ],
+      }),
+    );
+
+    const overlay = screen.getByRole("button", { name: /Text overlay: Headline/ });
+    fireEvent.keyDown(overlay, { key: "ArrowRight" });
+    fireEvent.keyDown(overlay, { key: "ArrowRight" });
+    expect(current().texts[0].x).toBeCloseTo(0.52, 5);
+
+    fireEvent.click(undoButton());
+    expect(current().texts[0].x).toBeCloseTo(0.5, 5);
+  });
+
+  it("resets the history when the parent swaps in an unrelated timeline", () => {
+    const { editorProps, rerender } = renderControlled();
+    addText();
+    expect(undoButton().disabled).toBe(false);
+
+    // Parent replaces the whole timeline (e.g. a different source clip), so
+    // the old snapshots no longer describe anything the user can go back to.
+    rerender(
+      <VideoEditor
+        {...editorProps}
+        timeline={timelineWith({ aRoll: { trim: { startSec: 2, endSec: 12 } } })}
+      />,
+    );
+    expect(undoButton().disabled).toBe(true);
+  });
+});
+
+describe("VideoEditor workspace frame", () => {
+  function aspectButtons() {
+    return screen.getAllByRole("button", { name: /^(9:16|1:1|16:9|4:5)$/ });
+  }
+
+  function pressedAspect() {
+    return aspectButtons()
+      .filter((button) => button.getAttribute("aria-pressed") === "true")
+      .map((button) => button.textContent);
+  }
+
+  it("opens as a full-screen workspace rather than a capped modal", () => {
+    render(<VideoEditor {...props()} />);
+    const panel = screen.getByTestId("video-editor-panel");
+
+    // The old modal was a centred max-w-6xl card; the spec wants the editor to
+    // own the whole viewport.
+    expect(panel.className).not.toContain("max-w-6xl");
+    expect(panel.className).toContain("h-full");
+    expect(panel.className).toContain("w-full");
+  });
+
+  it("offers a Back to Compose action that closes the editor", () => {
+    const editorProps = props();
+    render(<VideoEditor {...editorProps} />);
+
+    const back = screen.getByRole("button", { name: "Back to Compose" });
+    expect((back as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(back);
+    expect(editorProps.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the four social aspect presets with landscape selected by default", () => {
+    render(<VideoEditor {...props()} />);
+
+    expect(aspectButtons().map((button) => button.textContent)).toEqual([
+      "9:16",
+      "1:1",
+      "16:9",
+      "4:5",
+    ]);
+    expect(pressedAspect()).toEqual(["16:9"]);
+  });
+
+  it("switches the preview frame to the chosen aspect ratio", () => {
+    render(<VideoEditor {...props()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "9:16" }));
+
+    expect(pressedAspect()).toEqual(["9:16"]);
+    // jsdom serialises `aspect-ratio: 0.5625` as `0.5625 / 1`.
+    expect(screen.getByTestId("editor-preview").style.aspectRatio).toBe(
+      `${1080 / 1920} / 1`,
+    );
+  });
+
+  it("does not write the aspect ratio into the timeline", () => {
+    // Phase 1a keeps the frame preview-only: switching it must not dirty the
+    // edit document or push an undo entry.
+    const editorProps = props();
+    render(<VideoEditor {...editorProps} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "1:1" }));
+
+    expect(editorProps.onChange).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("defaults to fit, which letterboxes instead of cropping the footage", () => {
+    render(<VideoEditor {...props()} />);
+
+    expect(
+      screen.getByRole("button", { name: "Fit" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByLabelText("Edited video preview").className).toContain(
+      "object-contain",
+    );
+  });
+
+  it("crops the footage when fill is selected", () => {
+    render(<VideoEditor {...props()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Fill" }));
+
+    expect(
+      screen.getByRole("button", { name: "Fill" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByLabelText("Edited video preview").className).toContain(
+      "object-cover",
+    );
+  });
+
+  it("keeps aspect and fit controls locked while baking", () => {
+    render(<VideoEditor {...props({ disabled: true })} />);
+
+    for (const name of ["9:16", "1:1", "16:9", "4:5", "Fit", "Fill", "Back to Compose"]) {
+      expect(
+        (screen.getByRole("button", { name }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
+  });
+});
+

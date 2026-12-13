@@ -23,7 +23,10 @@ const FOCUSABLE = [
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
+  // Some UI primitives (e.g. Base UI) keep tabindex="0" on a natively
+  // disabled control, so the tabindex branch must re-check `disabled` or the
+  // trap hands focus to an element that silently ignores it.
+  '[tabindex]:not([tabindex="-1"]):not([disabled])',
 ].join(", ");
 
 /**

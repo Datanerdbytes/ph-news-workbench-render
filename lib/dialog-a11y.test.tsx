@@ -67,6 +67,22 @@ describe("focusFirstIn", () => {
     expect(container.getAttribute("tabindex")).toBe("-1");
     container.remove();
   });
+
+  it("skips disabled controls that still carry a tabindex", () => {
+    // Base UI buttons render `disabled` *and* tabindex="0"; matching them via
+    // the [tabindex] branch would hand focus to an element that ignores it.
+    const container = document.createElement("div");
+    const disabled = document.createElement("button");
+    disabled.disabled = true;
+    disabled.tabIndex = 0;
+    const real = document.createElement("button");
+    container.append(disabled, real);
+    document.body.append(container);
+
+    expect(focusFirstIn(container)).toBe(real);
+    expect(document.activeElement).toBe(real);
+    container.remove();
+  });
 });
 
 describe("trapTabFocus", () => {
@@ -109,6 +125,23 @@ describe("trapTabFocus", () => {
     trapTabFocus(container, event);
     expect(preventDefault).not.toHaveBeenCalled();
     expect(document.activeElement).not.toBe(first);
+    container.remove();
+  });
+
+  it("does not wrap onto a disabled control that still carries a tabindex", () => {
+    const container = document.createElement("div");
+    const disabled = document.createElement("button");
+    disabled.disabled = true;
+    disabled.tabIndex = 0;
+    const first = document.createElement("button");
+    const last = document.createElement("button");
+    container.append(disabled, first, last);
+    document.body.append(container);
+
+    last.focus();
+    trapTabFocus(container, new KeyboardEvent("keydown", { key: "Tab" }));
+
+    expect(document.activeElement).toBe(first);
     container.remove();
   });
 });
