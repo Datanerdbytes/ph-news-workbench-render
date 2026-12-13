@@ -114,6 +114,9 @@ export function TextOverlayPreview({
             top: `${overlay.y * 100}%`,
             fontSize: `${overlay.fontScale * 100}cqw`,
             color: overlay.color,
+            fontFamily: overlay.fontFamily,
+            backgroundColor: overlay.backgroundColor,
+            textAlign: overlay.align ?? "center",
             textShadow: "0 1px 3px rgba(0, 0, 0, 0.8)",
           }}
         >

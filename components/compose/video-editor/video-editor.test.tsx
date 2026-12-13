@@ -225,6 +225,65 @@ describe("VideoEditor", () => {
     container.remove();
   });
 
+  it("renders stacked picture-in-picture B-roll at its normalized placement", () => {
+    const lower = {
+      id: "b1",
+      file: makeFile("drone.mp4"),
+      previewUrl: "blob:drone",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 5,
+      x: 0.3,
+      y: 0.3,
+      width: 0.4,
+      height: 0.3,
+    };
+    const upper = {
+      id: "b2",
+      file: makeFile("street.mp4"),
+      previewUrl: "blob:street",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 5,
+      x: 0.7,
+      y: 0.7,
+      width: 0.25,
+      height: 0.25,
+    };
+    render(
+      <VideoEditor {...props({ timeline: timelineWith({ bRoll: [lower, upper] }) })} />,
+    );
+    const layers = screen.getAllByLabelText("B-roll preview");
+    expect(layers).toHaveLength(2);
+    const [lowerEl, upperEl] = layers as HTMLVideoElement[];
+    expect(lowerEl.parentElement?.style.left).toBe("10%");
+    expect(lowerEl.parentElement?.style.top).toBe("15%");
+    expect(lowerEl.parentElement?.style.width).toBe("40%");
+    expect(lowerEl.parentElement?.style.height).toBe("30%");
+    expect(upperEl.parentElement?.style.left).toBe("57.5%");
+    expect(upperEl.parentElement?.style.top).toBe("57.5%");
+    // Array order = stacking: the later clip renders after the earlier one.
+    expect(lowerEl.compareDocumentPosition(upperEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the legacy full-frame B-roll when no placement is set", () => {
+    const clip = {
+      id: "b1",
+      file: makeFile("drone.mp4"),
+      previewUrl: "blob:drone",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 5,
+    };
+    render(<VideoEditor {...props({ timeline: timelineWith({ bRoll: [clip] }) })} />);
+    const layer = screen.getByLabelText("B-roll preview");
+    const box = layer.parentElement as HTMLElement;
+    expect(box.style.left).toBe("0%");
+    expect(box.style.top).toBe("0%");
+    expect(box.style.width).toBe("100%");
+    expect(box.style.height).toBe("100%");
+  });
+
   it("shows the active B-roll over the A-roll at the current playhead", () => {
     const clip = {
       id: "b1",
@@ -238,6 +297,30 @@ describe("VideoEditor", () => {
 
     // RAF-driven playhead starts at 0, where the clip is active.
     expect(screen.getByLabelText("B-roll preview").getAttribute("src")).toBe("blob:drone");
+  });
+
+  it("plays and pauses the active B-roll with the timeline", () => {
+    const clip = {
+      id: "b1",
+      file: makeFile("drone.mp4"),
+      previewUrl: "blob:drone",
+      sourceStartSec: 1,
+      timelineStartSec: 0,
+      durationSec: 5,
+    };
+    render(<VideoEditor {...props({ timeline: timelineWith({ bRoll: [clip] }) })} />);
+    const bRoll = screen.getByLabelText("B-roll preview") as HTMLVideoElement;
+    const timelineVideo = document.querySelector(
+      'video[data-testid="timeline-a-roll"]',
+    ) as HTMLVideoElement;
+    Object.defineProperty(timelineVideo, "paused", { configurable: true, value: false });
+    Object.defineProperty(bRoll, "paused", { configurable: true, value: true });
+    act(() => fireEvent.play(timelineVideo));
+    expect(bRoll.play).toHaveBeenCalled();
+    Object.defineProperty(timelineVideo, "paused", { configurable: true, value: true });
+    Object.defineProperty(bRoll, "paused", { configurable: true, value: false });
+    act(() => fireEvent.pause(timelineVideo));
+    expect(bRoll.pause).toHaveBeenCalled();
   });
 
   it("shows no B-roll layer when the playhead is outside every clip", () => {

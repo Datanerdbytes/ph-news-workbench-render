@@ -1,9 +1,16 @@
 "use client";
 
-import { Plus, Trash2, Type } from "lucide-react";
+import { Plus, Trash2, Type, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { timelineDuration, type EditorTimeline, type TextOverlay } from "@/lib/videos/edits";
 import type { TimelineHandle } from "./video-timeline";
+
+const FONT_FAMILIES = [
+  { id: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", label: "System" },
+  { id: "Georgia, 'Times New Roman', serif", label: "Serif" },
+  { id: "'Courier New', monospace", label: "Mono" },
+  { id: "'Arial Black', sans-serif", label: "Bold" },
+] as const;
 
 const FONT_MIN = 0.02;
 const FONT_MAX = 0.15;
@@ -61,6 +68,17 @@ export function TextOverlayControls({
   function remove(id: string) {
     onChange({ ...timeline, texts: timeline.texts.filter((text) => text.id !== id) });
     if (selectedTextId === id) onSelectText(null);
+  }
+
+  function move(id: string, direction: "up" | "down") {
+    const index = timeline.texts.findIndex((text) => text.id === id);
+    if (index < 0) return;
+    const target = direction === "up" ? index + 1 : index - 1;
+    if (target < 0 || target >= timeline.texts.length) return;
+    const next = [...timeline.texts];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onChange({ ...timeline, texts: next }, { kind: "text", id });
   }
 
   return (
@@ -137,6 +155,25 @@ export function TextOverlayControls({
               />
             </label>
             <label className="block space-y-1 text-xs font-medium">
+              Font family
+              <select
+                value={selected.fontFamily ?? FONT_FAMILIES[0].id}
+                disabled={disabled}
+                aria-label="Font family"
+                onChange={(event) => update(selected.id, { fontFamily: event.target.value })}
+                className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              >
+                {FONT_FAMILIES.map((font) => (
+                  <option key={font.id} value={font.id}>
+                    {font.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 text-xs font-medium">
               Text color
               <input
                 type="color"
@@ -147,6 +184,65 @@ export function TextOverlayControls({
                 className="h-8 w-full cursor-pointer rounded-md border border-border bg-background p-1 disabled:opacity-50"
               />
             </label>
+            <label className="block space-y-1 text-xs font-medium">
+              Background
+              <input
+                type="color"
+                value={selected.backgroundColor ?? "#000000"}
+                disabled={disabled}
+                aria-label="Background color"
+                onChange={(event) => update(selected.id, { backgroundColor: event.target.value })}
+                className="h-8 w-full cursor-pointer rounded-md border border-border bg-background p-1 disabled:opacity-50"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium">Align</span>
+            <div className="flex items-center gap-0.5 rounded-lg border border-border p-0.5">
+              {([
+                { value: "left", icon: AlignLeft, label: "Left" },
+                { value: "center", icon: AlignCenter, label: "Center" },
+                { value: "right", icon: AlignRight, label: "Right" },
+              ] as const).map(({ value, icon: Icon, label }) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="icon-sm"
+                  variant={(selected.align ?? "center") === value ? "secondary" : "ghost"}
+                  disabled={disabled}
+                  aria-label={`Align ${label.toLowerCase()}`}
+                  aria-pressed={(selected.align ?? "center") === value}
+                  onClick={() => update(selected.id, { align: value })}
+                >
+                  <Icon aria-hidden="true" />
+                </Button>
+              ))}
+            </div>
+            <div className="ml-auto flex items-center gap-0.5">
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                disabled={disabled}
+                aria-label="Bring text forward"
+                title="Bring forward"
+                onClick={() => move(selected.id, "up")}
+              >
+                <ArrowUp aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                disabled={disabled}
+                aria-label="Send text backward"
+                title="Send backward"
+                onClick={() => move(selected.id, "down")}
+              >
+                <ArrowDown aria-hidden="true" />
+              </Button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

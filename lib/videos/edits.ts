@@ -39,6 +39,15 @@ export type BRollClip = {
   timelineStartSec: number;
   /** How long this clip covers the A-roll frame, seconds. */
   durationSec: number;
+  /**
+   * Picture-in-picture placement (Phase 2), normalized 0..1 of the frame.
+   * x/y anchor the CENTER of the overlay; width/height are fractions of the
+   * frame. Absent or unset means the legacy full-frame behavior.
+   */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
 };
 
 export type TextOverlay = {
@@ -54,7 +63,51 @@ export type TextOverlay = {
   fontScale: number;
   /** CSS color string. */
   color: string;
+  /**
+   * Optional styling (Phase 2). Every field is additive with a default that
+   * matches the previous hardcoded renderers, so older drafts keep loading.
+   */
+  fontFamily?: string;
+  /** CSS background color behind the text block; unset draws no box. */
+  backgroundColor?: string;
+  /** Horizontal alignment of multi-line text. Default 'center'. */
+  align?: 'left' | 'center' | 'right';
 };
+
+/** Clamp a normalized placement value into 0..1, rejecting non-finite input. */
+function clamp01(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(1, Math.max(0, value));
+}
+
+/**
+ * Resolve one B-roll clip's picture-in-picture box from its optional
+ * normalized placement. Center-anchored, clamped into the frame, with the
+ * legacy full-frame default (full width and height) when geometry is absent.
+ */
+export function bRollPlacement(
+  clip: Pick<BRollClip, 'x' | 'y' | 'width' | 'height'>,
+): { x: number; y: number; width: number; height: number } {
+  const width = clamp01(clip.width, 1);
+  const height = clamp01(clip.height, 1);
+  return {
+    width,
+    height,
+    x: clamp01(clip.x, 0.5),
+    y: clamp01(clip.y, 0.5),
+  };
+}
+
+/**
+ * The B-roll clips whose half-open window contains t, bottom-to-top in array
+ * order. Unlike activeBRollAt this returns EVERY overlapping clip so stacked
+ * picture-in-picture layers can composite over the A-roll.
+ */
+export function activeBRollsAt(bRoll: BRollClip[], t: number): BRollClip[] {
+  return bRoll.filter(
+    (clip) => t >= clip.timelineStartSec && t < clip.timelineStartSec + clip.durationSec,
+  );
+}
 
 export type EditorTimeline = {
   aRoll: ARollClip;

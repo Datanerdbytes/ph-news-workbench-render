@@ -1,11 +1,12 @@
 "use client";
 
-import { Film, Plus, Trash2 } from "lucide-react";
+import { Film, Plus, Trash2, ArrowUp, ArrowDown, Move, Maximize } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { MAX_BROWSER_AUDIO_STRIP_BYTES } from "@/lib/reels/limits";
 import {
   timelineDuration,
+  bRollPlacement,
   type BRollClip,
   type EditorTimeline,
 } from "@/lib/videos/edits";
@@ -71,6 +72,17 @@ export function BRollTrackControls({
     onChange({ ...timeline, bRoll: timeline.bRoll.filter((item) => item.id !== id) });
   }
 
+  function moveClip(id: string, direction: "up" | "down") {
+    const index = timeline.bRoll.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const target = direction === "up" ? index + 1 : index - 1;
+    if (target < 0 || target >= timeline.bRoll.length) return;
+    const next = [...timeline.bRoll];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onChange({ ...timeline, bRoll: next }, { kind: "bRoll", id });
+  }
+
   async function handleFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -121,6 +133,12 @@ export function BRollTrackControls({
       sourceStartSec: 0,
       timelineStartSec: playhead,
       durationSec: clipDuration,
+      // Default new overlays to a centered picture-in-picture box; users can
+      // switch back to full-frame or drag/resize from the properties below.
+      x: 0.5,
+      y: 0.5,
+      width: 0.4,
+      height: 0.4,
     };
     onChange({ ...timeline, bRoll: [...timeline.bRoll, clip] }, { kind: "bRoll", id });
   }
@@ -215,6 +233,129 @@ export function BRollTrackControls({
                   className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                 />
               </label>
+
+              {/* PiP placement + layer order */}
+              <div className="mt-3 space-y-2 rounded-md border border-border p-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
+                    <Move className="h-3 w-3" aria-hidden="true" />
+                    Placement
+                  </span>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={disabled}
+                    aria-label={`Full frame ${clip.file.name}`}
+                    title="Fill the whole frame"
+                    onClick={() =>
+                      updateClip(clip.id, (current) => ({
+                        ...current,
+                        x: undefined,
+                        y: undefined,
+                        width: undefined,
+                        height: undefined,
+                      }))
+                    }
+                  >
+                    <Maximize aria-hidden="true" />
+                  </Button>
+                </div>
+                {(() => {
+                  const placement = bRollPlacement(clip);
+                  const setPlacement = (patch: Partial<BRollClip>) =>
+                    updateClip(clip.id, (current) => ({ ...current, ...patch }));
+                  return (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1 text-[10px] font-medium">
+                          X
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={placement.x}
+                            disabled={disabled}
+                            aria-label={`B-roll X for ${clip.file.name}`}
+                            onChange={(e) => setPlacement({ x: Number(e.target.value) })}
+                            className="h-1.5 w-full accent-primary"
+                          />
+                        </label>
+                        <label className="block space-y-1 text-[10px] font-medium">
+                          Y
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={placement.y}
+                            disabled={disabled}
+                            aria-label={`B-roll Y for ${clip.file.name}`}
+                            onChange={(e) => setPlacement({ y: Number(e.target.value) })}
+                            className="h-1.5 w-full accent-primary"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1 text-[10px] font-medium">
+                          Width
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={1}
+                            step={0.01}
+                            value={placement.width}
+                            disabled={disabled}
+                            aria-label={`B-roll width for ${clip.file.name}`}
+                            onChange={(e) => setPlacement({ width: Number(e.target.value) })}
+                            className="h-1.5 w-full accent-primary"
+                          />
+                        </label>
+                        <label className="block space-y-1 text-[10px] font-medium">
+                          Height
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={1}
+                            step={0.01}
+                            value={placement.height}
+                            disabled={disabled}
+                            aria-label={`B-roll height for ${clip.file.name}`}
+                            onChange={(e) => setPlacement({ height: Number(e.target.value) })}
+                            className="h-1.5 w-full accent-primary"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <span className="mr-auto text-[10px] text-muted-foreground">Layer order</span>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={disabled}
+                          aria-label={`Bring forward ${clip.file.name}`}
+                          title="Bring forward"
+                          onClick={() => moveClip(clip.id, "up")}
+                        >
+                          <ArrowUp aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={disabled}
+                          aria-label={`Send backward ${clip.file.name}`}
+                          title="Send backward"
+                          onClick={() => moveClip(clip.id, "down")}
+                        >
+                          <ArrowDown aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
             </li>
           ))}
         </ul>

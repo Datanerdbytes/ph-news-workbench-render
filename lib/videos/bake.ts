@@ -31,7 +31,9 @@ import {
 } from './presets';
 import {
   activeBRollAt,
+  activeBRollsAt,
   activeTextsAt,
+  bRollPlacement,
   bRollSourceTime,
   resolveSegments,
   sourceToTimeline,
@@ -83,6 +85,40 @@ function drawFootage(
   ctx.drawImage(video, (box.w - dw) / 2, (box.h - dh) / 2, dw, dh);
 }
 
+/**
+ * Draw a B-roll clip into its picture-in-picture rectangle: the clip covers
+ * its placement box (mirroring the preview's object-cover). Legacy clips
+ * without geometry still cover the entire frame, so old timelines bake
+ * identically to before.
+ */
+export function drawPlacedBRoll(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  clip: BRollClip,
+  box: AnimationBox,
+): void {
+  const placement = bRollPlacement(clip);
+  if (placement.width >= 1 && placement.height >= 1) {
+    drawFootage(ctx, video, box, 1);
+    return;
+  }
+  const dw = placement.width * box.w;
+  const dh = placement.height * box.h;
+  const dx = (placement.x - placement.width / 2) * box.w;
+  const dy = (placement.y - placement.height / 2) * box.h;
+  const vw = video.videoWidth || 16;
+  const vh = video.videoHeight || 9;
+  const scale = Math.max(dw / vw, dh / vh);
+  const sw = vw * scale;
+  const sh = vh * scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dx, dy, dw, dh);
+  ctx.clip();
+  ctx.drawImage(video, dx + (dw - sw) / 2, dy + (dh - sh) / 2, sw, sh);
+  ctx.restore();
+}
+
 export type BakeVideoOptions = {
   /** Blob URL of the source footage. */
   videoUrl: string;
@@ -124,9 +160,10 @@ export function drawText(
   const fontSize = Math.max(1, Math.round(box.w * overlay.fontScale));
   const cx = overlay.x * box.w;
   const cy = overlay.y * box.h;
+  const fontFamily = overlay.fontFamily ?? 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
   ctx.save();
-  ctx.font = `600 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
-  ctx.textAlign = 'center';
+  ctx.font = `600 ${fontSize}px ${fontFamily}`;
+  ctx.textAlign = overlay.align ?? 'center';
   ctx.textBaseline = 'middle';
   // Soft drop shadow first, then a dark stroke for edges, then the fill.
   ctx.shadowColor = 'rgba(0,0,0,0.55)';
@@ -136,6 +173,21 @@ export function drawText(
   ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.08));
   ctx.lineJoin = 'round';
   ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  // Optional background box behind the text.
+  if (overlay.backgroundColor) {
+    const metrics = ctx.measureText(overlay.text);
+    const padding = Math.round(fontSize * 0.2);
+    const textWidth = metrics.width;
+    const boxW = textWidth + padding * 2;
+    const boxH = fontSize + padding * 2;
+    const align = overlay.align ?? 'center';
+    const boxX = align === 'left' ? cx - padding : align === 'right' ? cx - textWidth - padding : cx - textWidth / 2 - padding;
+    ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = overlay.backgroundColor;
+    ctx.fillRect(boxX, cy - boxH / 2, boxW, boxH);
+    ctx.restore();
+  }
   if (ctx.strokeText) ctx.strokeText(overlay.text, cx, cy);
   ctx.fillStyle = overlay.color;
   ctx.fillText(overlay.text, cx, cy);
@@ -605,20 +657,30 @@ export async function bakeVideoAnimation(
             video.currentTime = target;
           }
         }
-        // Active b-roll for this timeline time, if any.
+        // Active b-roll for this timeline time, bottom-to-top. PiP mode keeps
+        // every overlapping clip (each drawn into its own placement rect);
+        // legacy full-frame mode keeps the single-topmost behavior.
+        const activeClips = timeline?.bRoll.length
+          ? activeBRollsAt(timeline.bRoll, timelineTime)
+          : [];
         const activeBRoll = timeline?.bRoll.length
           ? activeBRollAt(timeline.bRoll, timelineTime)
           : null;
+        const hasPlacedBRoll = activeClips.some(
+          (clip) => bRollPlacement(clip).width < 1 || bRollPlacement(clip).height < 1,
+        );
         if (now - lastFrameTime >= minFrameMs) {
           do {
             lastFrameTime += minFrameMs;
           } while (now - lastFrameTime >= minFrameMs);
           ctx.clearRect(0, 0, box.w, box.h);
-          // B-roll playback control: only the one active clip plays; all other
-          // b-roll elements pause outside their window. Within the window the
-          // element is seeked to its own source time.
+          // B-roll playback control: in PiP mode every active clip plays (each
+          // visible simultaneously); in legacy full-frame mode only the single
+          // topmost clip plays. Inactive clips pause and rewind.
           for (const [clip, el] of bRollVideos) {
-            const isActive = clip === activeBRoll;
+            const isActive = hasPlacedBRoll
+              ? activeClips.includes(clip)
+              : clip === activeBRoll;
             if (isActive) {
               const sourceTime = bRollSourceTime(clip, timelineTime);
               if (el.paused) {
@@ -638,7 +700,15 @@ export async function bakeVideoAnimation(
             effects,
             timelineTime,
             (zoom) => {
-              if (activeBRoll) {
+              if (hasPlacedBRoll) {
+                // Composite A-roll, then each active B-roll bottom-to-top into
+                // its placement rect, so overlapping PiP clips stack correctly.
+                drawFootage(ctx, video, box, zoom);
+                for (const clip of activeClips) {
+                  const el = bRollVideos.get(clip);
+                  if (el) drawPlacedBRoll(ctx, el, clip, box);
+                }
+              } else if (activeBRoll) {
                 const el = bRollVideos.get(activeBRoll);
                 if (el) drawFootage(ctx, el, box, zoom);
                 else drawFootage(ctx, video, box, zoom);

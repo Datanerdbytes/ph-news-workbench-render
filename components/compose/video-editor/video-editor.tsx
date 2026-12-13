@@ -13,7 +13,8 @@ import {
   useDismissable,
 } from "@/lib/dialog-a11y";
 import {
-  activeBRollAt,
+  activeBRollsAt,
+  bRollPlacement,
   bRollSourceTime,
   timelineDuration,
   type EditorTimeline,
@@ -108,7 +109,9 @@ export default function VideoEditor({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
   const aRollPreviewRef = useRef<HTMLVideoElement | null>(null);
-  const bRollVideoRef = useRef<HTMLVideoElement | null>(null);
+  // Every visible B-roll element, keyed by clip id, so PiP layers and the
+  // legacy full-frame clip all follow the same play/pause/seek sync.
+  const bRollVideosRef = useRef(new Map<string, HTMLVideoElement>());
   const [selected, setSelected] = useState<TrackSelection | null>(null);
   const [timelineTime, setTimelineTime] = useState(0);
   // Keep the latest trim start available to the per-frame loop without a
@@ -215,10 +218,10 @@ export default function VideoEditor({
     setFrame((current) => (current.fit === fit ? current : { ...current, fit }));
   }
 
-  const activeBRoll = activeBRollAt(timeline.bRoll, timelineTime);
-  const activeClipTime = activeBRoll
-    ? bRollSourceTime(activeBRoll, timelineTime)
-    : 0;
+  const activeBRolls = activeBRollsAt(timeline.bRoll, timelineTime);
+  // Topmost (last) active clip drives the "B-roll active" hint and keeps the
+  // legacy single-clip behaviors intact.
+  const activeBRoll = activeBRolls[activeBRolls.length - 1] ?? null;
 
   // The timeline owns the A-roll <video> element (its playhead drives time).
   // Sample it each frame so the preview composites on the same clock, and
@@ -283,15 +286,23 @@ export default function VideoEditor({
     };
   }, [open]);
 
-  // Sync the B-roll preview <video> to the active clip's source time and
-  // mirror play/pause with the timeline's A-roll element.
+  // Sync every active B-roll <video> to its own clip's source time and mirror
+  // play/pause with the timeline's A-roll element.
   useEffect(() => {
-    const video = bRollVideoRef.current;
-    if (!video || !activeBRoll) return;
-    if (Math.abs(video.currentTime - activeClipTime) > 0.3) {
-      video.currentTime = activeClipTime;
+    for (const clip of activeBRolls) {
+      const video = bRollVideosRef.current.get(clip.id);
+      if (!video) continue;
+      const sourceTime = bRollSourceTime(clip, timelineTime);
+      if (Math.abs(video.currentTime - sourceTime) > 0.3) {
+        video.currentTime = sourceTime;
+      }
+      if (playing) {
+        if (video.paused) void video.play().catch(() => {});
+      } else if (!video.paused) {
+        video.pause();
+      }
     }
-  }, [activeClipTime, activeBRoll]);
+  }, [activeBRolls, timelineTime, playing]);
 
   function handleTimelineChange(next: EditorTimeline, sel?: TrackSelection) {
     if (sel) setSelected(sel);
@@ -466,22 +477,41 @@ export default function VideoEditor({
                   className={`h-full w-full ${fitClass}`}
                   aria-label="Edited video preview"
                 />
-                {/* Active B-roll layer */}
-                {activeBRoll ? (
-                  <video
-                    key={activeBRoll.id}
-                    ref={bRollVideoRef}
-                    src={activeBRoll.previewUrl}
-                    playsInline
-                    preload="auto"
-                    muted
-                    className={`absolute inset-0 h-full w-full ${fitClass}`}
-                    aria-label="B-roll preview"
-                    onLoadedData={(event) => {
-                      event.currentTarget.currentTime = activeClipTime;
-                    }}
-                  />
-                ) : null}
+                {/* Active B-roll layers, bottom-to-top in array order. */}
+                {activeBRolls.map((clip) => {
+                  const placement = bRollPlacement(clip);
+                  const isFullFrame =
+                    placement.width >= 1 && placement.height >= 1;
+                  return (
+                    <div
+                      key={clip.id}
+                      data-testid={`b-roll-layer-${clip.id}`}
+                      className="absolute"
+                      style={{
+                        left: `${(placement.x - placement.width / 2) * 100}%`,
+                        top: `${(placement.y - placement.height / 2) * 100}%`,
+                        width: `${placement.width * 100}%`,
+                        height: `${placement.height * 100}%`,
+                      }}
+                    >
+                      <video
+                        ref={(el) => {
+                          if (el) bRollVideosRef.current.set(clip.id, el);
+                          else bRollVideosRef.current.delete(clip.id);
+                        }}
+                        src={clip.previewUrl}
+                        playsInline
+                        preload="auto"
+                        muted
+                        className={`h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
+                        aria-label="B-roll preview"
+                        onLoadedData={(event) => {
+                          event.currentTarget.currentTime = bRollSourceTime(clip, timelineTime);
+                        }}
+                      />
+                    </div>
+                  );
+                })}
                 {/* Text overlay layer */}
                 <TextOverlayPreview
                   texts={timeline.texts}

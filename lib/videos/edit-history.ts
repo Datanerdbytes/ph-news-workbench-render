@@ -85,6 +85,9 @@ function textsEqualExceptPosition(a: EditorTimeline["texts"], b: EditorTimeline[
     if (!numbersEqual(left.endSec, right.endSec)) return false;
     if (!numbersEqual(left.fontScale, right.fontScale)) return false;
     if (left.color !== right.color) return false;
+    if (left.fontFamily !== right.fontFamily) return false;
+    if (left.backgroundColor !== right.backgroundColor) return false;
+    if (left.align !== right.align) return false;
   }
   return true;
 }

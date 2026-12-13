@@ -367,6 +367,16 @@ describe("timelinesEqual edge cases", () => {
     );
   });
 
+  it("detects text style changes (font family, background, alignment)", () => {
+    const base = makeTimeline({
+      texts: [makeText({ id: "t1", text: "Hello", fontFamily: "Georgia", backgroundColor: "#ff0000", align: "left" })],
+    });
+    const changed = makeTimeline({
+      texts: [makeText({ id: "t1", text: "Hello", fontFamily: "Arial", backgroundColor: "#ff0000", align: "left" })],
+    });
+    expect(timelinesEqual(base, changed)).toBe(false);
+  });
+
   it("treats identical segment lists as equal", () => {
     const a = makeTimeline({
       aRoll: { trim: null, segments: [{ id: "a", startSec: 0, endSec: 4 }] },
