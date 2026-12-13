@@ -160,9 +160,11 @@ export function VideoTimeline({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const sourceTime = timeAtClientX(event.clientX);
-    // Overlay windows live in trimmed coordinates; trim handles and the scrub
-    // playhead use source coordinates over the full source-width lane.
-    const t = sourceTime - trim.startSec;
+    // Overlay windows live in compacted timeline coordinates. Invert the
+    // segment mapping so pointer positions on the source-width lane never
+    // land in removed footage. Single-trim timelines map identically to the
+    // previous sourceTime - trim.startSec calculation.
+    const t = sourceToTimeline(segments, sourceTime);
 
     if (drag.kind === "scrub") {
       seekTo(t);
@@ -398,7 +400,7 @@ export function VideoTimeline({
             aria-disabled={disabled}
             onPointerDown={(e) => {
               beginDrag(e, { kind: "scrub", pointerId: e.pointerId });
-              seekTo(timeAtClientX(e.clientX) - trim.startSec);
+              seekTo(sourceToTimeline(segments, timeAtClientX(e.clientX)));
             }}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
@@ -586,7 +588,7 @@ export function VideoTimeline({
                 B-roll
               </span>
               {timeline.bRoll.map((clip) => {
-                const left = (trim.startSec + clip.timelineStartSec) * pixelsPerSecond;
+                const left = timelineToSource(segments, clip.timelineStartSec) * pixelsPerSecond;
                 const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
                 return (
                   <div
@@ -602,7 +604,7 @@ export function VideoTimeline({
                         pointerId: e.pointerId,
                         clip,
                         grabOffsetSec:
-                          timeAtClientX(e.clientX) - trim.startSec - clip.timelineStartSec,
+                          sourceToTimeline(segments, timeAtClientX(e.clientX)) - clip.timelineStartSec,
                       })
                     }
                     onKeyDown={(e) =>
@@ -712,7 +714,7 @@ export function VideoTimeline({
                 Text
               </span>
               {timeline.texts.map((overlay) => {
-                const left = (trim.startSec + overlay.startSec) * pixelsPerSecond;
+                const left = timelineToSource(segments, overlay.startSec) * pixelsPerSecond;
                 const width = Math.max(
                   (overlay.endSec - overlay.startSec) * pixelsPerSecond,
                   12,
@@ -731,7 +733,7 @@ export function VideoTimeline({
                         pointerId: e.pointerId,
                         overlay,
                         grabOffsetSec:
-                          timeAtClientX(e.clientX) - trim.startSec - overlay.startSec,
+                          sourceToTimeline(segments, timeAtClientX(e.clientX)) - overlay.startSec,
                       })
                     }
                     onKeyDown={(e) =>

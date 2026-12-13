@@ -141,6 +141,81 @@ describe("VideoTimeline", () => {
     expect(next.bRoll[0].durationSec).toBe(4);
   });
 
+  it("maps a B-roll drag through split A-roll segments", () => {
+    const clip = makeClip({ timelineStartSec: 1, durationSec: 1 });
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "a", startSec: 0, endSec: 4 },
+          { id: "b", startSec: 10, endSec: 16 },
+        ],
+      },
+      bRoll: [clip],
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
+    expect(block.style.left).toBe("100px");
+    // Pointer at source 11s maps to compacted timeline 5s. The clip is grabbed
+    // at its left edge, so its next timeline start is exactly 5s.
+    fireEvent.pointerDown(block, { button: 0, pointerId: 51, clientX: 100 });
+    fireEvent.pointerMove(lane, { pointerId: 51, clientX: 1100 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll[0].timelineStartSec).toBeCloseTo(5, 5);
+  });
+
+  it("maps a text drag and its rendered position through split A-roll segments", () => {
+    const overlay = makeText({ startSec: 5, endSec: 7 });
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "a", startSec: 0, endSec: 4 },
+          { id: "b", startSec: 10, endSec: 16 },
+        ],
+      },
+      texts: [overlay],
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const bar = screen.getByRole("button", { name: /Text overlay Hello/ });
+    // Timeline 5s begins at source 11s, not source 5s (which was removed).
+    expect(bar.style.left).toBe("1100px");
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 52, clientX: 1100 });
+    fireEvent.pointerMove(lane, { pointerId: 52, clientX: 1200 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.texts[0].startSec).toBeCloseTo(6, 5);
+    expect(next.texts[0].endSec).toBeCloseTo(8, 5);
+  });
+
+  it("resizes a text overlay start using segment-mapped pointer time", () => {
+    const overlay = makeText({ startSec: 5, endSec: 7 });
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "a", startSec: 0, endSec: 4 },
+          { id: "b", startSec: 10, endSec: 16 },
+        ],
+      },
+      texts: [overlay],
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const handle = screen.getAllByRole("slider", { name: "Resize text start" })[0];
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 53, clientX: 1100 });
+    fireEvent.pointerMove(lane, { pointerId: 53, clientX: 1150 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.texts[0].startSec).toBeCloseTo(5.5, 5);
+  });
+
   it("resizes a B-roll clip by dragging its end edge", () => {
     const clip = makeClip({ timelineStartSec: 2, durationSec: 4 });
     const timeline = timelineWith({ bRoll: [clip] });
