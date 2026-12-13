@@ -92,6 +92,54 @@ describe("VideoEditor", () => {
     expect(editorProps.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("renders the export button only when onExport is provided and calls it", () => {
+    const onExport = vi.fn();
+    const { unmount } = render(<VideoEditor {...props()} />);
+    expect(screen.queryByRole("button", { name: /Export MP4|Export video/i })).toBeNull();
+    unmount();
+
+    render(<VideoEditor {...props({ onExport })} />);
+    fireEvent.click(screen.getByRole("button", { name: /Export/i }));
+    expect(onExport).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows export progress and disables the button while exporting", () => {
+    render(
+      <VideoEditor
+        {...props({
+          onExport: vi.fn(),
+          exportProgress: 0.42,
+        })}
+      />,
+    );
+    const button = screen.getByRole("button", { name: /Rendering/i }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByTestId("export-progress")).toHaveTextContent("42%");
+  });
+
+  it("shows the recorded format on the export control", () => {
+    render(<VideoEditor {...props({ onExport: vi.fn(), exportFormat: "WebM" })} />);
+    expect(screen.getByRole("button", { name: /Export WebM/i })).toBeTruthy();
+  });
+
+  it("surfaces export errors with a retry affordance", () => {
+    const onExport = vi.fn();
+    render(
+      <VideoEditor
+        {...props({
+          onExport,
+          exportError: "The browser could not record the animation.",
+        })}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The browser could not record the animation.",
+    );
+    // Retry re-invokes the same handler.
+    fireEvent.click(screen.getByRole("button", { name: /Export/i }));
+    expect(onExport).toHaveBeenCalledTimes(1);
+  });
+
   it("calls onClose on Escape and returns focus to the trigger", async () => {
     const trigger = document.createElement("button");
     trigger.textContent = "Edit video";

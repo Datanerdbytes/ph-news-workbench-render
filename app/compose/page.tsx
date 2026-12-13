@@ -32,6 +32,8 @@ import { toast } from 'sonner';
 import { cn } from 'cn';
 import { AppFrame } from '@/components/app-frame';
 import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
+import { exportFormatLabel } from '@/lib/videos/export-format';
+import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
   VoiceOverPanel,
@@ -309,6 +311,12 @@ function ComposeWorkspace() {
   const [avatarDownloading, setAvatarDownloading] = useState(false);
   const [avatarDownloadPct, setAvatarDownloadPct] = useState<number | null>(null);
   const [avatarDownloadError, setAvatarDownloadError] = useState('');
+  // In-editor video export (Phase 3): bakes the current timeline+frame and
+  // downloads the MP4/WebM without staging or publishing.
+  const [videoExporting, setVideoExporting] = useState(false);
+  const [videoExportPct, setVideoExportPct] = useState<number | null>(null);
+  const [videoExportError, setVideoExportError] = useState('');
+  const videoExportSequence = useRef(0);
   const imagesBusyRef = useRef(false);
   const imagesRef = useRef(images);
   const videoPreviewUrlRef = useRef(videoPreviewUrl);
@@ -1628,6 +1636,63 @@ function ComposeWorkspace() {
           editorLockedRef.current = false;
           setEditorLocked(false);
         }
+      }
+    }
+  }
+
+  /**
+   * In-editor export (Phase 3): bake the edited timeline at the chosen frame
+   * and download the file directly. Nothing is staged or published. Retry is
+   * simply running the same handler again; each attempt gets a fresh sequence
+   * id so an abandoned render can never write into a newer one.
+   */
+  async function downloadEditedVideo() {
+    if (!videoPreviewUrl || !aRollDuration) {
+      setVideoExportError('Open the editor with a video attached before exporting.');
+      return;
+    }
+    if (rendersInFlight.current >= MAX_CONCURRENT_BAKES) {
+      setVideoExportError('The previous media render is still finishing — try again in a moment.');
+      return;
+    }
+    const exportId = ++videoExportSequence.current;
+    const exportPreviewUrl = videoPreviewUrl;
+    const ownsExport = () =>
+      exportId === videoExportSequence.current &&
+      videoPreviewUrlRef.current === exportPreviewUrl;
+    setVideoExporting(true);
+    setVideoExportPct(0);
+    setVideoExportError('');
+    rendersInFlight.current += 1;
+    try {
+      const finalized = await bakeAndFinalizeVideo({
+        videoUrl: videoPreviewUrl,
+        attachments: animations,
+        values: animValues,
+        frame: videoFrame,
+        timeline: hasEdits ? timeline : undefined,
+        originalAudioVolume: muteOriginalAudio ? 0 : undefined,
+        onProgress: (pct) => {
+          if (ownsExport()) setVideoExportPct(pct);
+        },
+      });
+      if (!ownsExport()) return;
+      downloadVideoFile(finalized);
+      toast.success('Video exported', {
+        description: `${finalized.name} — ${exportFormatLabel(finalized.type)}`,
+      });
+    } catch (error) {
+      if (!ownsExport()) return;
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'The video could not be rendered in this browser.';
+      setVideoExportError(message);
+    } finally {
+      rendersInFlight.current -= 1;
+      if (ownsExport()) {
+        setVideoExporting(false);
+        setVideoExportPct(null);
       }
     }
   }
@@ -3256,6 +3321,10 @@ function ComposeWorkspace() {
         onClose={() => setEditorOpen(false)}
         frame={videoFrame}
         onFrameChange={setVideoFrame}
+        onExport={downloadEditedVideo}
+        exportProgress={videoExportPct}
+        exportError={videoExportError}
+        exportFormat={exportFormatLabel(pickMimeType())}
         disabled={editorLocked || baking || videoStaging}
         avatarUrl={avatarReady && avatarJob?.videoUrl ? avatarMediaUrl(avatarJob.id) : undefined}
         avatarPlacement={avatarPlacement}

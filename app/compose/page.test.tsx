@@ -183,7 +183,7 @@ vi.mock("@/components/compose/slideshow-style-picker", () => ({
 vi.mock("@/lib/avatar/use-avatar-job-polling", () => ({
   useAvatarJobPolling: vi.fn(),
 }));
-vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn() }));
+vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn(), pickMimeType: vi.fn(() => 'video/mp4') }));
 vi.mock("@/components/compose/video-editor/video-editor", () => ({
   default: ({
     open,
@@ -191,12 +191,14 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     timeline,
     frame,
     onFrameChange,
+    onExport,
   }: {
     open: boolean;
     onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
     timeline: import("@/lib/videos/edits").EditorTimeline;
     frame?: import("@/lib/videos/frame").VideoFrame;
     onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
+    onExport?: () => void;
   }) =>
     open ? (
       <>
@@ -245,6 +247,12 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
           }
         >
           Choose portrait frame
+        </button>
+        <button
+          type="button"
+          onClick={() => onExport?.()}
+        >
+          Export MP4
         </button>
       </>
     ) : null,
@@ -739,6 +747,34 @@ describe("ComposePage mute audio", () => {
     );
     // Must never post the original unedited video.
     expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("exports the edited video from the editor without staging or publishing", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["edited export"], "edited-video.mp4", { type: "video/mp4" }),
+    );
+
+    // Reopen the editor (the previous click closed it in this mock? No — the
+    // mock renders buttons while open; the editor is still open) and export.
+    const stageCallsBeforeExport = vi.mocked(stageUpload).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Export MP4/i }));
+
+    await waitFor(() => expect(downloadMock).toHaveBeenCalled());
+    const downloaded = downloadMock.mock.calls.at(-1)![0] as File;
+    expect(downloaded.name).toBe("edited-video.mp4");
+    // Export itself never stages a blob or publishes a post.
+    expect(vi.mocked(stageUpload).mock.calls.length).toBe(stageCallsBeforeExport);
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
   });
 

@@ -79,6 +79,17 @@ export type VideoEditorProps = {
    */
   frame?: VideoFrame;
   onFrameChange?: (next: VideoFrame) => void;
+  /**
+   * Export the edited video as an MP4/WebM download. Compose supplies the
+   * handler (it owns the bake); when omitted no export control is shown.
+   * `exportProgress` (0..1 or null) drives the progress label and disables the
+   * button while rendering; `exportFormat` labels the recorded container;
+   * `exportError` surfaces a retryable failure.
+   */
+  onExport?: () => void;
+  exportProgress?: number | null;
+  exportFormat?: string;
+  exportError?: string;
 };
 
 function formatClock(seconds: number): string {
@@ -114,6 +125,10 @@ export default function VideoEditor({
   captionStyleId = "bounce",
   frame: frameProp,
   onFrameChange,
+  onExport,
+  exportProgress = null,
+  exportFormat,
+  exportError,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -466,6 +481,27 @@ export default function VideoEditor({
               <Redo2 aria-hidden="true" />
               Redo
             </Button>
+            {onExport ? (
+              <>
+                {exportError ? (
+                  <p role="alert" className="max-w-48 text-xs text-destructive">
+                    {exportError}
+                  </p>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onExport}
+                  disabled={disabled || exportProgress !== null}
+                >
+                  {exportProgress !== null ? (
+                    <span data-testid="export-progress">{Math.round(exportProgress * 100)}%</span>
+                  ) : null}
+                  {exportProgress !== null ? "Rendering…" : `Export ${exportFormat ?? "video"}`}
+                </Button>
+              </>
+            ) : null}
             <Button type="button" size="sm" onClick={onClose} disabled={disabled}>
               Done
             </Button>
