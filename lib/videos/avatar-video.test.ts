@@ -145,21 +145,20 @@ describe("loadAvatarVideo", () => {
     loaded.release();
   });
 
-  it("uses same-origin credentials for authenticated avatar media", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(mp4Response());
+  it("uses the same-origin route URL directly without a prefetch for authenticated avatar media", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
     const loaded = await loadAvatarVideo(
       "/api/avatar/syntheses/job-1/video",
     );
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      new URL("/api/avatar/syntheses/job-1/video", window.location.href),
-      expect.objectContaining({
-        credentials: "same-origin",
-        redirect: "error",
-      }),
-    );
+    // Progressive loading hands the route URL straight to the video element
+    // (the browser sends cookies automatically for same-origin src). No
+    // explicit fetch() call is made — that avoids the full-file download
+    // that was causing 60-second timeouts on the live app.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(loaded.video.src).toContain("/api/avatar/syntheses/job-1/video");
     loaded.release();
   });
 

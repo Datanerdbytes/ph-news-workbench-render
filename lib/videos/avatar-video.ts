@@ -246,7 +246,11 @@ export async function loadAvatarVideo(source: string): Promise<LoadedAvatarVideo
   video.preload = "auto";
 
   try {
-    local = await prepareAvatarVideoSource(source);
+    // Use progressive loading so same-origin avatar routes stream directly
+    // into the video element — loadeddata fires when the first frames arrive,
+    // not after the entire file downloads. Canvas compositing (bake/slideshow)
+    // buffers the rest in the background via preload="auto".
+    local = await prepareAvatarVideoSource(source, { progressive: true });
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         video.onloadeddata = null;
