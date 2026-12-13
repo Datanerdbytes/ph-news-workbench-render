@@ -252,7 +252,7 @@ export async function bakeVideoAnimation(
   if (hasAvatar && hasNarration) {
     throw new Error('Choose either a voice-over or an avatar video for the bake.');
   }
-  if (captionCues?.length && !hasNarration) {
+  if (captionCues?.length && !hasNarration && !hasAvatar) {
     throw new Error('Generate a voice-over before adding animated subtitles.');
   }
   const usable = attachments.some((attachment) => {
@@ -631,7 +631,7 @@ export async function bakeVideoAnimation(
             },
             box,
             captionCues,
-            narrationElapsed(),
+            timelineTime,
             captionStyleId,
           );
           // Timed texts, after footage but before the avatar.

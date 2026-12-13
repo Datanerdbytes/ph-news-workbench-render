@@ -449,6 +449,7 @@ function ComposeWorkspace() {
     const voiceId = avatarJob.voiceId;
     const speed = avatarJob.speed;
     let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       try {
         const response = await fetch('/api/tts', {
@@ -460,6 +461,7 @@ function ComposeWorkspace() {
             speed,
             includeWordBoundaries: true,
           }),
+          signal: controller.signal,
         });
         if (!response.ok || cancelled) return;
         let boundaries: TtsWordBoundary[] | undefined;
@@ -480,7 +482,7 @@ function ComposeWorkspace() {
         // Caption timing is best-effort — silent failure is fine.
       }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [
     subtitlesEnabled,
     narrationMode,
