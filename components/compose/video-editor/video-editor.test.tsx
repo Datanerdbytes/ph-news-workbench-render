@@ -117,6 +117,15 @@ describe("VideoEditor", () => {
     expect(screen.getByTestId("export-progress")).toHaveTextContent("42%");
   });
 
+  it("shows elapsed time while exporting", () => {
+    render(
+      <VideoEditor
+        {...props({ onExport: vi.fn(), exportProgress: 0.3, exportElapsedSec: 75 })}
+      />,
+    );
+    expect(screen.getByTestId("export-elapsed")).toHaveTextContent("1:15");
+  });
+
   it("shows the recorded format on the export control", () => {
     render(<VideoEditor {...props({ onExport: vi.fn(), exportFormat: "WebM" })} />);
     expect(screen.getByRole("button", { name: /Export WebM/i })).toBeTruthy();

@@ -12,6 +12,7 @@ import {
   trapTabFocus,
   useDismissable,
 } from "@/lib/dialog-a11y";
+import { formatExportElapsed } from "@/lib/videos/export-format";
 import {
   activeBRollsAt,
   bRollPlacement,
@@ -90,6 +91,8 @@ export type VideoEditorProps = {
   exportProgress?: number | null;
   exportFormat?: string;
   exportError?: string;
+  /** Seconds since the export started; shown alongside progress. */
+  exportElapsedSec?: number;
 };
 
 function formatClock(seconds: number): string {
@@ -129,6 +132,7 @@ export default function VideoEditor({
   exportProgress = null,
   exportFormat,
   exportError,
+  exportElapsedSec,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -497,6 +501,11 @@ export default function VideoEditor({
                 >
                   {exportProgress !== null ? (
                     <span data-testid="export-progress">{Math.round(exportProgress * 100)}%</span>
+                  ) : null}
+                  {exportProgress !== null && exportElapsedSec !== undefined ? (
+                    <span data-testid="export-elapsed" className="text-muted-foreground">
+                      {formatExportElapsed(exportElapsedSec)}
+                    </span>
                   ) : null}
                   {exportProgress !== null ? "Rendering…" : `Export ${exportFormat ?? "video"}`}
                 </Button>

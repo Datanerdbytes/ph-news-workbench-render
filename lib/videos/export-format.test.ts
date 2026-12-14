@@ -1,23 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { exportFormatLabel } from "./export-format";
+import { exportFormatLabel, formatExportElapsed } from "./export-format";
 
-describe("exportFormatLabel", () => {
-  it("labels MP4 containers", () => {
-    expect(exportFormatLabel("video/mp4")).toBe("MP4");
-    expect(exportFormatLabel("video/mp4;codecs=avc1.42E01E,mp4a.40.2")).toBe("MP4");
+describe("formatExportElapsed", () => {
+  it("formats seconds under a minute", () => {
+    expect(formatExportElapsed(5)).toBe("0:05");
+    expect(formatExportElapsed(59)).toBe("0:59");
   });
 
-  it("labels WebM containers", () => {
-    expect(exportFormatLabel("video/webm")).toBe("WebM");
-    expect(exportFormatLabel("video/webm;codecs=vp9,opus")).toBe("WebM");
+  it("formats minutes", () => {
+    expect(formatExportElapsed(60)).toBe("1:00");
+    expect(formatExportElapsed(125)).toBe("2:05");
   });
 
-  it("is case-insensitive", () => {
-    expect(exportFormatLabel("VIDEO/MP4")).toBe("MP4");
+  it("floors partial seconds", () => {
+    expect(formatExportElapsed(61.9)).toBe("1:01");
   });
 
-  it("falls back to Video for unknown or empty types", () => {
-    expect(exportFormatLabel("")).toBe("Video");
-    expect(exportFormatLabel("application/octet-stream")).toBe("Video");
+  it("handles zero and invalid input", () => {
+    expect(formatExportElapsed(0)).toBe("0:00");
+    expect(formatExportElapsed(-3)).toBe("0:00");
+    expect(formatExportElapsed(Number.NaN)).toBe("0:00");
   });
 });

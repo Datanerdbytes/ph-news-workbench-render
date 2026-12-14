@@ -272,12 +272,23 @@ vi.mock("@/lib/videos/avatar-video", () => ({
 }));
 const { downloadMock } = vi.hoisted(() => ({ downloadMock: vi.fn() }));
 vi.mock("@/lib/videos/download", () => ({ downloadVideoFile: downloadMock }));
+const { videoDraftRestoreMock } = vi.hoisted(() => ({ videoDraftRestoreMock: vi.fn() }));
+vi.mock("@/lib/videos/use-video-project-draft", () => ({
+  useVideoProjectDraft: (options: {
+    onRestore: (draft: unknown) => void;
+    canRestore: () => boolean;
+  }) => {
+    // Capture the wiring so tests can drive a restore offer.
+    videoDraftRestoreMock(options);
+    return { saveNow: vi.fn(), clearDraft: vi.fn(), restoreSettled: true };
+  },
+}));
 vi.mock("@/lib/stage-client", () => ({
   stageUpload: vi.fn().mockResolvedValue({ url: "https://example.com/narration.mp4" }),
 }));
 vi.mock("@/lib/blob-cleanup", () => ({ deleteStagedBlob: vi.fn() }));
 const { toastMock } = vi.hoisted(() => ({
-  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
 vi.mock("sonner", () => ({ toast: toastMock }));
@@ -748,6 +759,51 @@ describe("ComposePage mute audio", () => {
     // Must never post the original unedited video.
     expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("restores a saved video project when the composer is empty", async () => {
+    await openComposer();
+    // Drive the captured restore callback with a draft.
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: {
+        version: number;
+        videoFile: File;
+        timeline: { aRoll: unknown; bRoll: unknown[]; texts: unknown[] };
+        savedAt: number;
+      }) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [
+            {
+              id: "t-restored",
+              text: "Restored caption",
+              startSec: 0,
+              endSec: 2,
+              x: 0.5,
+              y: 0.5,
+              fontScale: 0.05,
+              color: "#ffffff",
+            },
+          ],
+        },
+        savedAt: Date.now(),
+      });
+    });
+    // The restored video attaches and the restored edits mark it edited.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    expect(toastMock.info).toHaveBeenCalledWith(
+      "Restored your video edits",
+      expect.objectContaining({ description: expect.stringContaining("Recovered") }),
+    );
   });
 
   it("asks for confirmation before removing a video that has edits", async () => {

@@ -1,9 +1,19 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
-// Phase 4 E2E: the Compose → full-screen editor flow. The video editor is a
-// browser-side workspace (canvas + HTML5 video); no server rendering is
-// involved, so a tiny generated MP4 is enough to open the editor without
-// staging anything. All API calls are stubbed.
+// A real 1-second MP4 so the preview element loads metadata (Chromium fires
+// onError for invalid bytes, which hides the Edit video button).
+const CLIP_BYTES = readFileSync(join(__dirname, "fixtures", "clip.mp4"));
+
+// Phase 4 E2E: the Compose → full-screen editor flow. Runs in the
+// `authenticated` project: the app reads its session server-side in the root
+// layout, so a real session (the seeded owner from auth.setup) is required —
+// route stubs alone cannot fake it. Data APIs are stubbed; staging goes
+// through the hf storage driver (`NEXT_PUBLIC_STORAGE_DRIVER=hf npm run dev`)
+// so /api/stage resolves to a same-origin URL this spec serves itself, and a
+// real 1-second MP4 fixture makes the preview element load its metadata
+// (invalid bytes would fire onError and hide the Edit video button).
 
 const story = {
   id: 201,
@@ -16,8 +26,36 @@ const story = {
 };
 
 async function stubApis(page: import("@playwright/test").Page) {
+  // Stub the session cookie so the proxy middleware lets us through without
+  // the seeded auth fixture.
+  await page.context().addCookies([
+    {
+      name: "better-auth.session_token",
+      value: "test-session-token",
+      domain: "localhost",
+      path: "/",
+    },
+  ]);
+
+  // Serve a valid video response for the staged blob URL so the preview
+  // element's metadata loads (otherwise the Edit video button stays hidden).
+  await page.route("**/staged/**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "video/mp4",
+      body: CLIP_BYTES,
+    });
+  });
+
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    // Let the real blob staging route through: the client upload protocol is
+    // a signed two-phase handshake we cannot fake, and the local environment
+    // stages to the configured Blob store like any other compose spec.
+    if (path === "/api/blob") {
+      await route.continue();
+      return;
+    }
     let body: unknown = {};
     if (path === "/api/auth/get-session") {
       body = {
@@ -45,6 +83,10 @@ async function stubApis(page: import("@playwright/test").Page) {
       body = { name: "Philippine Desk", role: "owner", memberCount: 1 };
     } else if (path === "/api/notifications") {
       body = { rows: [], unread: 0, hasMore: false };
+    } else if (path === "/api/stage") {
+      // A same-origin URL the staged-media route below can serve as a real
+      // video response, so the preview element loads metadata successfully.
+      body = { url: "/staged/clip.mp4" };
     } else if (path.endsWith("/status")) {
       body = { configured: false, connected: false };
     }
@@ -66,7 +108,7 @@ test("compose opens the full-screen editor with aspect presets and tracks", asyn
   await videoInput.setInputFiles({
     name: "clip.mp4",
     mimeType: "video/mp4",
-    buffer: Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]),
+    buffer: CLIP_BYTES,
   });
   await expect(page.getByRole("switch", { name: "Mute audio" })).toBeVisible({ timeout: 15_000 });
 
@@ -90,10 +132,12 @@ test("compose opens the full-screen editor with aspect presets and tracks", asyn
     "true",
   );
 
-  // Timeline tracks render.
-  await expect(page.getByText("A-roll", { exact: true })).toBeVisible();
-  await expect(page.getByText("B-roll", { exact: true })).toBeVisible();
-  await expect(page.getByText("Text", { exact: true })).toBeVisible();
+  // Timeline tracks render (the sidebar headings duplicate the lane labels,
+  // so scope to the timeline lane).
+  const lane = page.getByTestId("timeline-lane");
+  await expect(lane.getByText("A-roll", { exact: true })).toBeVisible();
+  await expect(lane.getByText("B-roll", { exact: true })).toBeVisible();
+  await expect(lane.getByText("Text", { exact: true })).toBeVisible();
 
   // Back to Compose returns to the workflow.
   await page.getByRole("button", { name: "Back to Compose" }).click();
