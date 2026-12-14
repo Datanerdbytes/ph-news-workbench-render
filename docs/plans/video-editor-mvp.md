@@ -1,7 +1,10 @@
 # Compose Video Editor — MVP gap analysis and phased plan
 
-Status: **plan only — no implementation started.** Spec §1 requires assessment and
-approval before code.
+Status: **implemented through Phase 4** (see evidence below). Spec §1 required
+assessment and approval before code; each phase then proceeded RED → GREEN.
+
+Evidence: `docs/tdd/compose-video-editor-final.tdd.md` (all phases),
+`docs/tdd/compose-video-editor-phase-1a.tdd.md`, `docs/tdd/compose-video-editor-undo-redo.tdd.md`.
 
 Spec source: user-supplied "Build a Lightweight Video Editor Inside the Compose
 Workflow" (attached 2026-12-13).
