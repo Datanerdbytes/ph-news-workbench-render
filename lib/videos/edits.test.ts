@@ -1,0 +1,286 @@
+import { describe, expect, it } from "vitest";
+import {
+  activeBRollAt,
+  activeTextsAt,
+  bRollSourceTime,
+  clampTrim,
+  emptyTimeline,
+  isTrimOnly,
+  timelineDuration,
+  type BRollClip,
+  type EditorTimeline,
+  type TextOverlay,
+} from "./edits";
+
+let clipCounter = 0;
+
+function makeBRoll(overrides: Partial<BRollClip> = {}): BRollClip {
+  clipCounter += 1;
+  return {
+    id: overrides.id ?? `broll-${clipCounter}`,
+    file: new File(["b-roll"], `clip-${clipCounter}.mp4`, { type: "video/mp4" }),
+    previewUrl: `blob:preview-${clipCounter}`,
+    sourceStartSec: 0,
+    timelineStartSec: 0,
+    durationSec: 5,
+    ...overrides,
+  };
+}
+
+let textCounter = 0;
+
+function makeText(overrides: Partial<TextOverlay> = {}): TextOverlay {
+  textCounter += 1;
+  return {
+    id: overrides.id ?? `text-${textCounter}`,
+    text: "Headline",
+    startSec: 0,
+    endSec: 2,
+    x: 0.5,
+    y: 0.8,
+    fontScale: 0.05,
+    color: "#ffffff",
+    ...overrides,
+  };
+}
+
+function makeTimeline(overrides: Partial<EditorTimeline> = {}): EditorTimeline {
+  return {
+    aRoll: { trim: null },
+    bRoll: [],
+    texts: [],
+    ...overrides,
+  };
+}
+
+describe("emptyTimeline", () => {
+  it("has no trim and no overlay tracks", () => {
+    expect(emptyTimeline).toEqual({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    expect(isTrimOnly(emptyTimeline)).toBe(false);
+  });
+});
+
+describe("clampTrim", () => {
+  it("keeps a valid range unchanged", () => {
+    expect(clampTrim({ startSec: 2, endSec: 8 }, 30)).toEqual({ startSec: 2, endSec: 8 });
+    expect(clampTrim({ startSec: 0, endSec: 30 }, 30)).toEqual({ startSec: 0, endSec: 30 });
+  });
+
+  it("clamps a negative start to 0", () => {
+    expect(clampTrim({ startSec: -5, endSec: 10 }, 30)).toEqual({ startSec: 0, endSec: 10 });
+  });
+
+  it("clamps an end past the source duration", () => {
+    expect(clampTrim({ startSec: 20, endSec: 99 }, 30)).toEqual({ startSec: 20, endSec: 30 });
+  });
+
+  it("clamps both ends when the whole range sits outside the source", () => {
+    expect(clampTrim({ startSec: -10, endSec: 500 }, 30)).toEqual({ startSec: 0, endSec: 30 });
+  });
+
+  it("falls back to the full source when the input is inverted", () => {
+    // A degenerate trim carries no cut intent: clamping collapses to the full
+    // source, which always satisfies startSec < endSec.
+    expect(clampTrim({ startSec: 20, endSec: 10 }, 30)).toEqual({
+      startSec: 0,
+      endSec: 30,
+    });
+  });
+
+  it("falls back to the full source for a zero-length trim", () => {
+    expect(clampTrim({ startSec: 5, endSec: 5 }, 30)).toEqual({
+      startSec: 0,
+      endSec: 30,
+    });
+  });
+
+  it("handles an inverted range past the end and keeps start < end", () => {
+    const out = clampTrim({ startSec: 40, endSec: 35 }, 30);
+    expect(out).toEqual({ startSec: 0, endSec: 30 });
+    expect(out.startSec).toBeLessThan(out.endSec);
+  });
+
+  it("handles a range entirely past the source duration", () => {
+    const out = clampTrim({ startSec: 50, endSec: 60 }, 30);
+    expect(out).toEqual({ startSec: 0, endSec: 30 });
+    expect(out.startSec).toBeLessThan(out.endSec);
+  });
+
+  it("handles zero and negative source durations without going negative", () => {
+    expect(clampTrim({ startSec: 0, endSec: 10 }, 0)).toEqual({ startSec: 0, endSec: 0 });
+    expect(clampTrim({ startSec: -1, endSec: 5 }, -3)).toEqual({ startSec: 0, endSec: 0 });
+  });
+
+  it("does not produce negative or NaN bounds from non-finite input", () => {
+    const out = clampTrim({ startSec: Number.NaN, endSec: Number.POSITIVE_INFINITY }, 30);
+    expect(out.startSec).toBe(0);
+    expect(out.endSec).toBe(30);
+  });
+});
+
+describe("timelineDuration", () => {
+  it("returns the source duration when no trim is set", () => {
+    expect(timelineDuration(emptyTimeline, 42)).toBe(42);
+    expect(timelineDuration(makeTimeline({ bRoll: [makeBRoll()] }), 42)).toBe(42);
+  });
+
+  it("returns the trimmed A-roll length when a trim is set", () => {
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 5, endSec: 15 } } });
+    expect(timelineDuration(timeline, 42)).toBe(10);
+  });
+
+  it("counts a full-source trim as its own length", () => {
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 0, endSec: 42 } } });
+    expect(timelineDuration(timeline, 99)).toBe(42);
+  });
+
+  it("treats a degenerate zero-length trim as no cut (full source)", () => {
+    // A zero-length trim carries no cut intent, matching clampTrim: the
+    // segment resolver drops it and the timeline falls back to the full
+    // source rather than reporting a zero-length timeline.
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 10, endSec: 10 } } });
+    expect(timelineDuration(timeline, 42)).toBe(42);
+  });
+
+  it("never returns a negative length for an inverted trim", () => {
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 20, endSec: 10 } } });
+    expect(timelineDuration(timeline, 42)).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("activeBRollAt", () => {
+  it("returns null for an empty track", () => {
+    expect(activeBRollAt([], 3)).toBeNull();
+  });
+
+  it("finds the clip whose half-open window contains t", () => {
+    const clip = makeBRoll({ timelineStartSec: 2, durationSec: 4 });
+    expect(activeBRollAt([clip], 2)).toBe(clip); // start inclusive
+    expect(activeBRollAt([clip], 3.9)).toBe(clip);
+    expect(activeBRollAt([clip], 5.999)).toBe(clip);
+    expect(activeBRollAt([clip], 6)).toBeNull(); // end exclusive
+  });
+
+  it("returns null before and after the window", () => {
+    const clip = makeBRoll({ timelineStartSec: 2, durationSec: 4 });
+    expect(activeBRollAt([clip], 1.999)).toBeNull();
+    expect(activeBRollAt([clip], 0)).toBeNull();
+    expect(activeBRollAt([clip], 10)).toBeNull();
+  });
+
+  it("returns null in a gap between clips", () => {
+    const first = makeBRoll({ id: "a", timelineStartSec: 0, durationSec: 2 });
+    const second = makeBRoll({ id: "b", timelineStartSec: 5, durationSec: 2 });
+    expect(activeBRollAt([first, second], 1)).toBe(first);
+    expect(activeBRollAt([first, second], 3)).toBeNull();
+    expect(activeBRollAt([first, second], 6)).toBe(second);
+    expect(activeBRollAt([first, second], 7)).toBeNull();
+  });
+
+  it("lets the topmost (last in array) clip win on overlap", () => {
+    const bottom = makeBRoll({ id: "bottom", timelineStartSec: 0, durationSec: 10 });
+    const top = makeBRoll({ id: "top", timelineStartSec: 3, durationSec: 2 });
+    expect(activeBRollAt([bottom, top], 4)).toBe(top);
+    // Outside the top clip's window the bottom clip shows through.
+    expect(activeBRollAt([bottom, top], 1)).toBe(bottom);
+    expect(activeBRollAt([bottom, top], 6)).toBe(bottom);
+  });
+
+  it("lets the topmost clip win at shared boundaries", () => {
+    const bottom = makeBRoll({ id: "bottom", timelineStartSec: 0, durationSec: 10 });
+    const top = makeBRoll({ id: "top", timelineStartSec: 2, durationSec: 2 });
+    // t=4 is the top clip's exclusive end but still inside the bottom clip.
+    expect(activeBRollAt([bottom, top], 3.999)).toBe(top);
+    expect(activeBRollAt([bottom, top], 4)).toBe(bottom);
+    expect(activeBRollAt([bottom, top], 2)).toBe(top);
+  });
+
+  it("skips zero-duration clips", () => {
+    const ghost = makeBRoll({ id: "ghost", timelineStartSec: 1, durationSec: 0 });
+    expect(activeBRollAt([ghost], 1)).toBeNull();
+  });
+});
+
+describe("activeTextsAt", () => {
+  it("returns no overlays for an empty track", () => {
+    expect(activeTextsAt([], 1)).toEqual([]);
+  });
+
+  it("includes overlays where startSec <= t < endSec", () => {
+    const overlay = makeText({ startSec: 2, endSec: 4 });
+    expect(activeTextsAt([overlay], 2)).toEqual([overlay]); // start inclusive
+    expect(activeTextsAt([overlay], 3.5)).toEqual([overlay]);
+    expect(activeTextsAt([overlay], 4)).toEqual([]); // end exclusive
+    expect(activeTextsAt([overlay], 1.999)).toEqual([]);
+  });
+
+  it("returns every visible overlay in array order", () => {
+    const first = makeText({ id: "first", startSec: 0, endSec: 10 });
+    const second = makeText({ id: "second", startSec: 5, endSec: 6 });
+    const third = makeText({ id: "third", startSec: 5.5, endSec: 20 });
+    expect(activeTextsAt([first, second, third], 5.7)).toEqual([first, second, third]);
+    expect(activeTextsAt([first, second, third], 6)).toEqual([first, third]);
+    expect(activeTextsAt([first, second, third], 11)).toEqual([third]);
+    expect(activeTextsAt([first, second, third], 25)).toEqual([]);
+  });
+
+  it("excludes zero-length overlays", () => {
+    const ghost = makeText({ startSec: 3, endSec: 3 });
+    expect(activeTextsAt([ghost], 3)).toEqual([]);
+  });
+});
+
+describe("bRollSourceTime", () => {
+  it("maps the window start to sourceStartSec", () => {
+    const clip = makeBRoll({ sourceStartSec: 7, timelineStartSec: 4, durationSec: 3 });
+    expect(bRollSourceTime(clip, 4)).toBe(7);
+  });
+
+  it("adds the offset from the clip's timeline start", () => {
+    const clip = makeBRoll({ sourceStartSec: 7, timelineStartSec: 4, durationSec: 3 });
+    expect(bRollSourceTime(clip, 5.5)).toBeCloseTo(8.5, 10);
+    expect(bRollSourceTime(clip, 7)).toBeCloseTo(10, 10);
+  });
+
+  it("maps a source that starts at zero 1:1 with the offset", () => {
+    const clip = makeBRoll({ sourceStartSec: 0, timelineStartSec: 10, durationSec: 5 });
+    expect(bRollSourceTime(clip, 12)).toBe(2);
+  });
+});
+
+describe("isTrimOnly", () => {
+  it("is false for an untouched timeline", () => {
+    expect(isTrimOnly(emptyTimeline)).toBe(false);
+    expect(isTrimOnly(makeTimeline())).toBe(false);
+  });
+
+  it("is true with a trim and empty b-roll/text tracks", () => {
+    const timeline = makeTimeline({ aRoll: { trim: { startSec: 1, endSec: 9 } } });
+    expect(isTrimOnly(timeline)).toBe(true);
+  });
+
+  it("is false without a trim even when the other tracks are empty", () => {
+    expect(isTrimOnly(makeTimeline({ aRoll: { trim: null } }))).toBe(false);
+  });
+
+  it("is false when b-roll is present", () => {
+    const timeline = makeTimeline({
+      aRoll: { trim: { startSec: 1, endSec: 9 } },
+      bRoll: [makeBRoll()],
+    });
+    expect(isTrimOnly(timeline)).toBe(false);
+  });
+
+  it("is false when text overlays are present", () => {
+    const timeline = makeTimeline({
+      aRoll: { trim: { startSec: 1, endSec: 9 } },
+      texts: [makeText()],
+    });
+    expect(isTrimOnly(timeline)).toBe(false);
+  });
+
+  it("is false with overlays but no trim", () => {
+    const timeline = makeTimeline({ bRoll: [makeBRoll()], texts: [makeText()] });
+    expect(isTrimOnly(timeline)).toBe(false);
+  });
+});

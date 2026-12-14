@@ -1,0 +1,138 @@
+// Phase 4: serializable timeline snapshot for project recovery.
+//
+// The whole point of IndexedDB (vs localStorage) is that it structured-clones
+// Blobs/Files without reading their bytes — so a B-roll clip's `File` survives
+// a page reload intact. `previewUrl`, on the other hand, is editor-owned and
+// session-scoped; it is deliberately NOT persisted and is regenerated here on
+// restore. Text overlays and segment geometry are plain data and round-trip
+// as-is. Unknown/future schema versions and corrupt payloads are rejected
+// rather than guessed at, so an incompatible draft never breaks the editor.
+
+import type { BRollClip, EditorTimeline, TextOverlay } from "./edits";
+
+/** Bumped when the snapshot shape changes incompatibly. */
+export const TIMELINE_SNAPSHOT_VERSION = 1;
+
+/** B-roll clip without the session-scoped preview URL. */
+export type BRollSnapshot = Omit<BRollClip, "previewUrl"> & {
+  file?: File | undefined;
+};
+
+export type TimelineSnapshotPayload = {
+  aRoll: EditorTimeline["aRoll"];
+  bRoll: BRollSnapshot[];
+  texts: TextOverlay[];
+};
+
+export type TimelineSnapshot = TimelineSnapshotPayload & {
+  version: number;
+};
+
+/** Capture a timeline as a persistable snapshot (File objects kept). */
+export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPayload {
+  return {
+    aRoll: {
+      trim: timeline.aRoll.trim,
+      segments: timeline.aRoll.segments,
+    },
+    bRoll: timeline.bRoll.map((clip) => {
+      // Strip previewUrl — it's session-scoped and meaningless after reload.
+      const { previewUrl: _previewUrl, ...rest } = clip;
+      return rest;
+    }),
+    texts: timeline.texts.map((overlay) => ({ ...overlay })),
+  };
+}
+
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function clamp01(value: unknown, fallback: number): number {
+  const n = finiteOr(value, fallback);
+  return Math.min(1, Math.max(0, n));
+}
+
+function parseBRoll(raw: unknown): BRollClip | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  // Without the actual File there is no media to show — drop the clip rather
+  // than restoring a dead placeholder.
+  if (!(record.file instanceof File)) return null;
+  const placement =
+    record.x !== undefined || record.y !== undefined || record.width !== undefined || record.height !== undefined;
+  const clip: BRollClip = {
+    id: typeof record.id === "string" ? record.id : `restored-${Math.random().toString(36).slice(2, 8)}`,
+    file: record.file,
+    previewUrl: URL.createObjectURL(record.file),
+    sourceStartSec: finiteOr(record.sourceStartSec, 0),
+    timelineStartSec: finiteOr(record.timelineStartSec, 0),
+    durationSec: finiteOr(record.durationSec, 1),
+    ...(placement
+      ? {
+          x: clamp01(record.x, 0.5),
+          y: clamp01(record.y, 0.5),
+          width: clamp01(record.width, 1),
+          height: clamp01(record.height, 1),
+        }
+      : {}),
+  };
+  return clip;
+}
+
+function parseText(raw: unknown): TextOverlay | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.id !== "string") return null;
+  const align = record.align === "left" || record.align === "right" || record.align === "center"
+    ? record.align
+    : undefined;
+  return {
+    id: record.id,
+    text: typeof record.text === "string" ? record.text : "",
+    startSec: finiteOr(record.startSec, 0),
+    endSec: finiteOr(record.endSec, 1),
+    x: clamp01(record.x, 0.5),
+    y: clamp01(record.y, 0.5),
+    fontScale: finiteOr(record.fontScale, 0.05),
+    color: typeof record.color === "string" ? record.color : "#ffffff",
+    ...(typeof record.fontFamily === "string" ? { fontFamily: record.fontFamily } : {}),
+    ...(typeof record.backgroundColor === "string" ? { backgroundColor: record.backgroundColor } : {}),
+    ...(align ? { align } : {}),
+  };
+}
+
+/**
+ * Rebuild a usable timeline from a stored snapshot. Returns null for a
+ * corrupt or future-version payload; recovers what it can from a partial one
+ * (a B-roll whose File failed to survive is dropped, texts still restore).
+ */
+export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null {
+  if (typeof snapshot !== "object" || snapshot === null) return null;
+  const record = snapshot as Record<string, unknown>;
+  if (typeof record.version !== "number") return null;
+  // A newer schema may mean anything; refuse to guess.
+  if (record.version > TIMELINE_SNAPSHOT_VERSION) return null;
+
+  const aRollRaw = record.aRoll as Record<string, unknown> | undefined;
+  const aRoll: EditorTimeline["aRoll"] = {
+    trim: null,
+    segments: Array.isArray(aRollRaw?.segments)
+      ? (aRollRaw!.segments as EditorTimeline["aRoll"]["segments"])
+      : undefined,
+  };
+
+  const bRoll: BRollClip[] = [];
+  for (const raw of Array.isArray(record.bRoll) ? record.bRoll : []) {
+    const clip = parseBRoll(raw);
+    if (clip) bRoll.push(clip);
+  }
+
+  const texts: TextOverlay[] = [];
+  for (const raw of Array.isArray(record.texts) ? record.texts : []) {
+    const overlay = parseText(raw);
+    if (overlay) texts.push(overlay);
+  }
+
+  return { aRoll, bRoll, texts };
+}
