@@ -32,6 +32,7 @@ import { toast } from 'sonner';
 import { cn } from 'cn';
 import { AppFrame } from '@/components/app-frame';
 import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
+import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
@@ -287,8 +288,17 @@ function ComposeWorkspace() {
   // from the preview element once its metadata loads.
   const [aRollDuration, setARollDuration] = useState(0);
   // Output frame (aspect preset + fit), owned here so the editor preview and
-  // every publish/download bake share the same dimensions.
+  // every publish/download bake share the same dimensions. Restored from
+  // localStorage on mount so the choice survives a reload (Phase 4).
   const [videoFrame, setVideoFrame] = useState<VideoFrame>(DEFAULT_FRAME);
+  useEffect(() => {
+    setVideoFrame(loadStoredFrame(window.localStorage));
+     
+  }, []);
+  const handleVideoFrameChange = useCallback((next: VideoFrame) => {
+    setVideoFrame(next);
+    saveStoredFrame(next, window.localStorage);
+  }, []);
   const hasEdits = Boolean(
     timeline.aRoll.trim ||
     timeline.aRoll.segments?.length ||
@@ -1094,6 +1104,19 @@ function ComposeWorkspace() {
       setDraftLoadFailed(true);
     }
   }, []);
+
+  /**
+   * User-initiated video removal/clear (Phase 4 polish). Guard the explicit
+   * Remove/Clear actions — NOT the programmatic reset after publishing — so a
+   * user who spent effort on edits is warned before they are discarded.
+   */
+  function confirmDiscardEdits(): boolean {
+    if (!hasEdits) return true;
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true;
+    return window.confirm(
+      'This video has edits. Removing it will discard your video edits. Continue?',
+    );
+  }
 
   // One media type per post: a video attachment replaces the images, and
   // picking an image drops the video. The staged blob is NOT deleted on
@@ -2748,7 +2771,9 @@ function ComposeWorkspace() {
                         </span>
                         <button
                           type="button"
-                          onClick={() => applyVideoFile(null)}
+                          onClick={() => {
+                            if (confirmDiscardEdits()) applyVideoFile(null);
+                          }}
                           disabled={editorLocked}
                           aria-label="Remove video"
                           className="compose-remove tap-target grid size-6 place-items-center rounded-full border border-border bg-card text-faint shadow-sm transition-colors hover:border-destructive/40 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"
@@ -2896,7 +2921,9 @@ function ComposeWorkspace() {
                           file={videoFile}
                           disabled={editorLocked}
                           onPick={applyVideoFile}
-                          onClear={() => applyVideoFile(null)}
+                          onClear={() => {
+                            if (confirmDiscardEdits()) applyVideoFile(null);
+                          }}
                           icon={<Upload className="size-3.5" />}
                           validate={(picked) =>
                             mediaFileError(picked, {
@@ -3320,7 +3347,7 @@ function ComposeWorkspace() {
         onChange={setTimeline}
         onClose={() => setEditorOpen(false)}
         frame={videoFrame}
-        onFrameChange={setVideoFrame}
+        onFrameChange={handleVideoFrameChange}
         onExport={downloadEditedVideo}
         exportProgress={videoExportPct}
         exportError={videoExportError}

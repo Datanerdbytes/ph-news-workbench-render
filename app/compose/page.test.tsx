@@ -750,6 +750,55 @@ describe("ComposePage mute audio", () => {
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
   });
 
+  it("asks for confirmation before removing a video that has edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/discard your video edits/i));
+    // Declining keeps the video and its edits.
+    expect(document.querySelector("video")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
+  it("does not prompt when removing a video with no edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("removes the video when the user confirms discarding edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+    await waitFor(() => expect(document.querySelector("video")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Edit video/ })).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
   it("exports the edited video from the editor without staging or publishing", async () => {
     await openComposer();
     await attachVideo();
