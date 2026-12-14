@@ -74,7 +74,7 @@ export async function bakeNarratedSlideshow(
 ): Promise<Blob> {
   const hasNarration = Boolean(options.narration);
   const hasAvatar = Boolean(options.avatarUrl);
-  if (options.captionCues?.length && !hasNarration) {
+  if (options.captionCues?.length && !hasNarration && !hasAvatar) {
     throw new Error('Generate a voice-over before adding animated subtitles.');
   }
   if (hasNarration === hasAvatar) {

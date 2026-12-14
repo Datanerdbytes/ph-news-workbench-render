@@ -26,6 +26,10 @@ export default defineConfig({
       "playwright-report/**",
       "**/*.db.test.ts",
       "ph-news-workbench-hf/**",
+      // lint-staged backs the tree up to .orca-preparing/<id>/ while running
+      // its tasks; the pre-commit `npm run test` then globs those stale copies
+      // and fails on modules that cannot resolve outside the real tree.
+      "**/.orca-preparing/**",
     ],
   },
 });

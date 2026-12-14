@@ -1,0 +1,664 @@
+"use client";
+
+import {
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { ArrowLeft, Redo2, Undo2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  focusFirstIn,
+  trapTabFocus,
+  useDismissable,
+} from "@/lib/dialog-a11y";
+import { formatExportElapsed } from "@/lib/videos/export-format";
+import {
+  activeBRollsAt,
+  bRollPlacement,
+  bRollSourceTime,
+  timelineDuration,
+  type EditorTimeline,
+} from "@/lib/videos/edits";
+import {
+  canRedo,
+  canUndo,
+  commitHistory,
+  commitPosition,
+  createHistory,
+  redoHistory,
+  timelinesEqual,
+  undoHistory,
+  type EditHistory,
+} from "@/lib/videos/edit-history";
+import type { AvatarPlacement } from "@/lib/videos/composition";
+import {
+  ASPECT_RATIO_PRESETS,
+  DEFAULT_FRAME,
+  aspectPreset,
+  aspectPresetRatio,
+  fitFrameBox,
+  frameObjectFit,
+  type AspectPresetId,
+  type FrameFit,
+  type VideoFrame,
+} from "@/lib/videos/frame";
+import type {
+  NarrationCaptionCue,
+  NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
+import { AvatarPreviewLayer } from "./avatar-preview-layer";
+import { CaptionsPreviewLayer } from "./captions-preview-layer";
+import { BRollTrackControls } from "./broll-track-controls";
+import { TextOverlayControls } from "./text-overlay-controls";
+import { TextOverlayPreview } from "./text-overlay-preview";
+import {
+  VideoTimeline,
+  type TimelineHandle,
+  type TrackSelection,
+} from "./video-timeline";
+
+export type VideoEditorProps = {
+  open: boolean;
+  aRollUrl: string;
+  aRollDuration: number;
+  timeline: EditorTimeline;
+  onChange: (next: EditorTimeline) => void;
+  onClose: () => void;
+  disabled?: boolean;
+  /** Generated talking-avatar URL composited above footage/text/captions. */
+  avatarUrl?: string;
+  avatarPlacement?: AvatarPlacement;
+  avatarTransparent?: boolean;
+  /** Timed subtitle cues; when present the preview draws them like the bake. */
+  captionCues?: NarrationCaptionCue[];
+  captionStyleId?: NarrationCaptionStyleId;
+  /**
+   * Controlled output frame (Phase 3). Compose owns it so the same preset/fit
+   * drives both the preview and the export bake. When omitted the editor keeps
+   * its own local frame state (standalone use).
+   */
+  frame?: VideoFrame;
+  onFrameChange?: (next: VideoFrame) => void;
+  /**
+   * Export the edited video as an MP4/WebM download. Compose supplies the
+   * handler (it owns the bake); when omitted no export control is shown.
+   * `exportProgress` (0..1 or null) drives the progress label and disables the
+   * button while rendering; `exportFormat` labels the recorded container;
+   * `exportError` surfaces a retryable failure.
+   */
+  onExport?: () => void;
+  exportProgress?: number | null;
+  exportFormat?: string;
+  exportError?: string;
+  /** Seconds since the export started; shown alongside progress. */
+  exportElapsedSec?: number;
+};
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds - m * 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/**
+ * True when the keystroke landed in a field where the browser's native text
+ * undo should win — hijacking Ctrl/Cmd+Z inside a textarea would undo a whole
+ * timeline edit instead of the last character typed.
+ */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+}
+
+export default function VideoEditor({
+  open,
+  aRollUrl,
+  aRollDuration,
+  timeline,
+  onChange,
+  onClose,
+  disabled = false,
+  avatarUrl,
+  avatarPlacement,
+  avatarTransparent = false,
+  captionCues,
+  captionStyleId = "bounce",
+  frame: frameProp,
+  onFrameChange,
+  onExport,
+  exportProgress = null,
+  exportFormat,
+  exportError,
+  exportElapsedSec,
+}: VideoEditorProps) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const timelineHandleRef = useRef<TimelineHandle | null>(null);
+  const aRollPreviewRef = useRef<HTMLVideoElement | null>(null);
+  // Every visible B-roll element, keyed by clip id, so PiP layers and the
+  // legacy full-frame clip all follow the same play/pause/seek sync.
+  const bRollVideosRef = useRef(new Map<string, HTMLVideoElement>());
+  const [selected, setSelected] = useState<TrackSelection | null>(null);
+  const [timelineTime, setTimelineTime] = useState(0);
+  // Keep the latest trim start available to the per-frame loop without a
+  // stale closure; the playhead is relative to the trimmed timeline start.
+  const trimStartRef = useRef(0);
+  useEffect(() => {
+    trimStartRef.current = timeline.aRoll.trim?.startSec ?? 0;
+  }, [timeline.aRoll.trim?.startSec]);
+  // Mirror playback state so the visible preview plays/pauses with the
+  // timeline's hidden A-roll element (which actually drives playback).
+  const aRollPlayingRef = useRef(false);
+  // React-visible copy of playback state for the avatar layer; kept separate
+  // from the ref so the per-frame seek tolerance stays ref-only and cheap.
+  const [playing, setPlaying] = useState(false);
+  // Output frame is preview/export state, not edit state: it lives outside the
+  // timeline document so changing it never dirties the undo stack. When the
+  // parent supplies `frame`/`onFrameChange` it is controlled (Compose owns it
+  // for export); otherwise the editor keeps local state.
+  const [localFrame, setLocalFrame] = useState<VideoFrame>(DEFAULT_FRAME);
+  const frame = frameProp ?? localFrame;
+  const previewAreaRef = useRef<HTMLDivElement | null>(null);
+  const [previewArea, setPreviewArea] = useState({ width: 0, height: 0 });
+
+  // Undo/redo lives here rather than in the parent: the editor is the only
+  // place timeline edits are produced, so history can follow each onChange
+  // without the compose page having to hold a second copy of the document.
+  const [history, setHistory] = useState<EditHistory>(() => createHistory(timeline));
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+
+  // Reconcile edits that did not come from this editor (e.g. the parent
+  // swapping in a new source clip): keep our history when the incoming
+  // timeline is the one we just committed, otherwise start fresh.
+  const lastTimelinePropRef = useRef(timeline);
+  useEffect(() => {
+    if (lastTimelinePropRef.current === timeline) return;
+    lastTimelinePropRef.current = timeline;
+    setHistory((current) =>
+      timelinesEqual(current.present, timeline) ? current : createHistory(timeline),
+    );
+  }, [timeline]);
+
+  function stepHistory(direction: "undo" | "redo") {
+    const current = historyRef.current;
+    const next = direction === "undo" ? undoHistory(current) : redoHistory(current);
+    if (next === current) return;
+    // Advance the ref eagerly so a double-click in the same frame steps twice.
+    historyRef.current = next;
+    setHistory(next);
+    onChange(next.present);
+  }
+
+  useDismissable(open, (reason) => {
+    if (reason === "escape") onClose();
+  }, panelRef);
+
+  useEffect(() => {
+    if (!open) return;
+    const returnFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (panelRef.current) focusFirstIn(panelRef.current);
+    return () => returnFocus?.focus();
+  }, [open]);
+
+  // Measure the preview area so the frame can be sized to the exact ratio with
+  // fitFrameBox. Without a measurement the frame falls back to CSS
+  // aspect-ratio, which cannot satisfy both width and height caps at once.
+  useEffect(() => {
+    if (!open) return;
+    const node = previewAreaRef.current;
+    if (!node) return;
+    const measure = () =>
+      setPreviewArea((previous) => {
+        const width = node.clientWidth;
+        const height = node.clientHeight;
+        return previous.width === width && previous.height === height
+          ? previous
+          : { width, height };
+      });
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [open]);
+
+  const totalDuration = timelineDuration(timeline, aRollDuration);
+  const frameRatio = aspectPresetRatio(frame.presetId);
+  const frameBox = fitFrameBox(previewArea, frameRatio);
+  const framePreset = aspectPreset(frame.presetId);
+  // Fit letterboxes the footage; fill crops it. Shared by both video layers
+  // so the composite matches the frame it is baked into.
+  const fitClass =
+    frameObjectFit(frame.fit) === "cover" ? "object-cover" : "object-contain";
+
+  function setFrame(next: VideoFrame | ((current: VideoFrame) => VideoFrame)) {
+    if (onFrameChange) {
+      const resolved = typeof next === "function" ? next(frame) : next;
+      onFrameChange(resolved);
+    } else {
+      setLocalFrame(next);
+    }
+  }
+
+  function selectAspect(presetId: AspectPresetId) {
+    setFrame((current) =>
+      current.presetId === presetId ? current : { ...current, presetId },
+    );
+  }
+
+  function selectFit(fit: FrameFit) {
+    setFrame((current) => (current.fit === fit ? current : { ...current, fit }));
+  }
+
+  const activeBRolls = activeBRollsAt(timeline.bRoll, timelineTime);
+  // Topmost (last) active clip drives the "B-roll active" hint and keeps the
+  // legacy single-clip behaviors intact.
+  const activeBRoll = activeBRolls[activeBRolls.length - 1] ?? null;
+
+  // The timeline owns the A-roll <video> element (its playhead drives time).
+  // Sample it each frame so the preview composites on the same clock, and
+  // seek the visible preview A-roll to trimStart + playhead so scrubbing
+  // moves the actual frame (the element never advances on its own).
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    const loop = () => {
+      const handle = timelineHandleRef.current;
+      const preview = aRollPreviewRef.current;
+      if (handle) {
+        const playhead = handle.playhead;
+        setTimelineTime((previous) =>
+          Math.abs(previous - playhead) > 0.01 ? playhead : previous,
+        );
+        if (preview) {
+          const target = trimStartRef.current + playhead;
+          // Widen the tolerance during playback so the advancing preview
+          // clock isn't re-seeked by tiny per-frame drift; keep it tight when
+          // paused so a scrub lands exactly on the playhead.
+          const playing = aRollPlayingRef.current;
+          const tolerance = playing ? 0.3 : 0.08;
+          if (Math.abs(preview.currentTime - target) > tolerance) {
+            preview.currentTime = target;
+          }
+          if (playing) {
+            if (preview.paused) void preview.play().catch(() => {});
+          } else if (!preview.paused) {
+            preview.pause();
+          }
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  // Mirror play/pause from the timeline's hidden A-roll <video> to the visible
+  // preview. The timeline drives playback; this keeps the frame advancing in
+  // sync instead of being re-seeked by the rAF loop on every frame.
+  useEffect(() => {
+    if (!open) return;
+    const timelineVideo = panelRef.current?.querySelector<HTMLVideoElement>(
+      'video[data-testid="timeline-a-roll"]',
+    );
+    if (!timelineVideo) return;
+    const sync = () => {
+      const next = !timelineVideo.paused;
+      aRollPlayingRef.current = next;
+      setPlaying((previous) => (previous === next ? previous : next));
+    };
+    timelineVideo.addEventListener("play", sync);
+    timelineVideo.addEventListener("pause", sync);
+    timelineVideo.addEventListener("ended", sync);
+    sync();
+    return () => {
+      timelineVideo.removeEventListener("play", sync);
+      timelineVideo.removeEventListener("pause", sync);
+      timelineVideo.removeEventListener("ended", sync);
+    };
+  }, [open]);
+
+  // Sync every active B-roll <video> to its own clip's source time and mirror
+  // play/pause with the timeline's A-roll element.
+  useEffect(() => {
+    for (const clip of activeBRolls) {
+      const video = bRollVideosRef.current.get(clip.id);
+      if (!video) continue;
+      const sourceTime = bRollSourceTime(clip, timelineTime);
+      if (Math.abs(video.currentTime - sourceTime) > 0.3) {
+        video.currentTime = sourceTime;
+      }
+      if (playing) {
+        if (video.paused) void video.play().catch(() => {});
+      } else if (!video.paused) {
+        video.pause();
+      }
+    }
+  }, [activeBRolls, timelineTime, playing]);
+
+  function handleTimelineChange(next: EditorTimeline, sel?: TrackSelection) {
+    if (sel) setSelected(sel);
+    setHistory((current) => commitHistory(current, next));
+    onChange(next);
+  }
+
+  function updateTextPosition(id: string, x: number, y: number) {
+    const next: EditorTimeline = {
+      ...timeline,
+      texts: timeline.texts.map((text) =>
+        text.id === id ? { ...text, x, y } : text,
+      ),
+    };
+    // Drags fire per pointermove; commitPosition folds the whole gesture into
+    // one undo step instead of one entry per frame.
+    setHistory((current) => commitPosition(current, next));
+    onChange(next);
+  }
+
+  /** Handle Ctrl/Cmd+Z (undo) and Ctrl/Cmd+Shift+Z or Ctrl+Y (redo). */
+  function handleHistoryShortcut(event: KeyboardEvent): boolean {
+    if (disabled) return false;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    const wantsRedo = key === "y" || (key === "z" && event.shiftKey);
+    if (!wantsRedo && key !== "z") return false;
+    if (isTextEntryTarget(event.target)) return false;
+    event.preventDefault();
+    stepHistory(wantsRedo ? "redo" : "undo");
+    return true;
+  }
+
+  if (!open) return null;
+
+  const trimLabel = timeline.aRoll.trim
+    ? `${formatClock(timeline.aRoll.trim.startSec)} – ${formatClock(timeline.aRoll.trim.endSec)}`
+    : "Full clip";
+
+  return (
+    <div className="fixed inset-0 z-[80] flex bg-background">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Video editor"
+        onKeyDown={(event) => {
+          if (handleHistoryShortcut(event.nativeEvent)) return;
+          if (panelRef.current) trapTabFocus(panelRef.current, event.nativeEvent);
+        }}
+        className="flex h-full w-full flex-col overflow-hidden bg-card"
+        data-testid="video-editor-panel"
+      >
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onClose}
+              disabled={disabled}
+              aria-label="Back to Compose"
+            >
+              <ArrowLeft aria-hidden="true" />
+              Back to Compose
+            </Button>
+            <h2 className="truncate text-sm font-semibold">Video editor</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Aspect ratio"
+              className="flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+            >
+              {ASPECT_RATIO_PRESETS.map((preset) => {
+                const selected = frame.presetId === preset.id;
+                return (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="sm"
+                    variant={selected ? "secondary" : "ghost"}
+                    aria-pressed={selected}
+                    aria-label={preset.id}
+                    title={`${preset.label} · ${preset.width} × ${preset.height}`}
+                    onClick={() => selectAspect(preset.id)}
+                    disabled={disabled}
+                  >
+                    {preset.id}
+                  </Button>
+                );
+              })}
+            </div>
+            <div
+              role="group"
+              aria-label="Frame fit"
+              className="flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+            >
+              {(["fit", "fill"] as const).map((fit) => {
+                const selected = frame.fit === fit;
+                const label = fit === "fit" ? "Fit" : "Fill";
+                return (
+                  <Button
+                    key={fit}
+                    type="button"
+                    size="sm"
+                    variant={selected ? "secondary" : "ghost"}
+                    aria-pressed={selected}
+                    aria-label={label}
+                    title={
+                      fit === "fit"
+                        ? "Show the whole video, letterboxing where needed"
+                        : "Fill the frame, cropping where needed"
+                    }
+                    onClick={() => selectFit(fit)}
+                    disabled={disabled}
+                  >
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => stepHistory("undo")}
+              disabled={disabled || !canUndo(history)}
+            >
+              <Undo2 aria-hidden="true" />
+              Undo
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => stepHistory("redo")}
+              disabled={disabled || !canRedo(history)}
+            >
+              <Redo2 aria-hidden="true" />
+              Redo
+            </Button>
+            {onExport ? (
+              <>
+                {exportError ? (
+                  <p role="alert" className="max-w-48 text-xs text-destructive">
+                    {exportError}
+                  </p>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onExport}
+                  disabled={disabled || exportProgress !== null}
+                >
+                  {exportProgress !== null ? (
+                    <span data-testid="export-progress">{Math.round(exportProgress * 100)}%</span>
+                  ) : null}
+                  {exportProgress !== null && exportElapsedSec !== undefined ? (
+                    <span data-testid="export-elapsed" className="text-muted-foreground">
+                      {formatExportElapsed(exportElapsedSec)}
+                    </span>
+                  ) : null}
+                  {exportProgress !== null ? "Rendering…" : `Export ${exportFormat ?? "video"}`}
+                </Button>
+              </>
+            ) : null}
+            <Button type="button" size="sm" onClick={onClose} disabled={disabled}>
+              Done
+            </Button>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+            <div
+              ref={previewAreaRef}
+              className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-border bg-black/40"
+            >
+              <div
+                className="relative overflow-hidden rounded-md bg-black"
+                style={{
+                  aspectRatio: String(frameRatio),
+                  width: frameBox.width > 0 ? frameBox.width : undefined,
+                  height: frameBox.height > 0 ? frameBox.height : undefined,
+                  containerType: "inline-size",
+                }}
+                data-testid="editor-preview"
+              >
+                {/* A-roll base layer */}
+                <video
+                  ref={aRollPreviewRef}
+                  src={aRollUrl}
+                  playsInline
+                  preload="metadata"
+                  muted
+                  className={`h-full w-full ${fitClass}`}
+                  aria-label="Edited video preview"
+                />
+                {/* Active B-roll layers, bottom-to-top in array order. */}
+                {activeBRolls.map((clip) => {
+                  const placement = bRollPlacement(clip);
+                  const isFullFrame =
+                    placement.width >= 1 && placement.height >= 1;
+                  return (
+                    <div
+                      key={clip.id}
+                      data-testid={`b-roll-layer-${clip.id}`}
+                      className="absolute"
+                      style={{
+                        left: `${(placement.x - placement.width / 2) * 100}%`,
+                        top: `${(placement.y - placement.height / 2) * 100}%`,
+                        width: `${placement.width * 100}%`,
+                        height: `${placement.height * 100}%`,
+                      }}
+                    >
+                      <video
+                        ref={(el) => {
+                          if (el) bRollVideosRef.current.set(clip.id, el);
+                          else bRollVideosRef.current.delete(clip.id);
+                        }}
+                        src={clip.previewUrl}
+                        playsInline
+                        preload="auto"
+                        muted
+                        className={`h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
+                        aria-label="B-roll preview"
+                        onLoadedData={(event) => {
+                          event.currentTarget.currentTime = bRollSourceTime(clip, timelineTime);
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+                {/* Text overlay layer */}
+                <TextOverlayPreview
+                  texts={timeline.texts}
+                  time={timelineTime}
+                  disabled={disabled}
+                  onPositionChange={updateTextPosition}
+                />
+                {/* Animated subtitle layer — same renderer as the bake */}
+                {captionCues?.length ? (
+                  <CaptionsPreviewLayer
+                    cues={captionCues}
+                    time={timelineTime}
+                    styleId={captionStyleId}
+                  />
+                ) : null}
+                {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
+                {avatarUrl && avatarPlacement ? (
+                  <AvatarPreviewLayer
+                    avatarUrl={avatarUrl}
+                    placement={avatarPlacement}
+                    transparent={avatarTransparent}
+                    time={timelineTime}
+                    playing={playing}
+                  />
+                ) : null}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
+              <span>
+                {formatClock(timelineTime)} / {formatClock(totalDuration)}
+                {activeBRoll ? " · B-roll active" : ""}
+              </span>
+              <span>
+                {framePreset.label} {framePreset.width} × {framePreset.height}
+              </span>
+            </div>
+          </div>
+
+          <aside
+            aria-label="Track controls"
+            className="w-full shrink-0 space-y-5 overflow-y-auto border-t border-border p-4 lg:w-80 lg:border-l lg:border-t-0"
+          >
+            <section aria-label="Trim info" className="space-y-1">
+              <h3 className="text-sm font-semibold">A-roll trim</h3>
+              <p className="text-xs text-muted-foreground">{trimLabel}</p>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Drag the handles on the A-roll track to trim.
+              </p>
+            </section>
+            <BRollTrackControls
+              timeline={timeline}
+              onChange={handleTimelineChange}
+              aRollDuration={aRollDuration}
+              selectedClipId={selected?.kind === "bRoll" ? selected.id : null}
+              onSelectClip={(id) => setSelected({ kind: "bRoll", id })}
+              disabled={disabled}
+              handleRef={timelineHandleRef}
+            />
+            <TextOverlayControls
+              timeline={timeline}
+              onChange={handleTimelineChange}
+              aRollDuration={aRollDuration}
+              selectedTextId={selected?.kind === "text" ? selected.id : null}
+              onSelectText={(id) => setSelected(id ? { kind: "text", id } : null)}
+              disabled={disabled}
+              handleRef={timelineHandleRef}
+            />
+          </aside>
+        </div>
+
+        <div className="border-t border-border p-4">
+          <VideoTimeline
+            aRollUrl={aRollUrl}
+            aRollDuration={aRollDuration}
+            timeline={timeline}
+            onChange={handleTimelineChange}
+            disabled={disabled}
+            handleRef={timelineHandleRef}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -183,7 +183,80 @@ vi.mock("@/components/compose/slideshow-style-picker", () => ({
 vi.mock("@/lib/avatar/use-avatar-job-polling", () => ({
   useAvatarJobPolling: vi.fn(),
 }));
-vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn() }));
+vi.mock("@/lib/videos/bake", () => ({ bakeAndFinalizeVideo: vi.fn(), pickMimeType: vi.fn(() => 'video/mp4') }));
+vi.mock("@/components/compose/video-editor/video-editor", () => ({
+  default: ({
+    open,
+    onChange,
+    timeline,
+    frame,
+    onFrameChange,
+    onExport,
+  }: {
+    open: boolean;
+    onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
+    timeline: import("@/lib/videos/edits").EditorTimeline;
+    frame?: import("@/lib/videos/frame").VideoFrame;
+    onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
+    onExport?: () => void;
+  }) =>
+    open ? (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              ...timeline,
+              bRoll: [
+                {
+                  id: "b-test",
+                  file: new File(["x"], "b.mp4", { type: "video/mp4" }),
+                  previewUrl: "blob:b-test",
+                  sourceStartSec: 0,
+                  timelineStartSec: 0,
+                  durationSec: 1,
+                },
+              ],
+            })
+          }
+        >
+          Add test B-roll
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              ...timeline,
+              // Split-only edit: no trim, no B-roll, just two A-roll segments.
+              aRoll: {
+                trim: null,
+                segments: [
+                  { id: "a", startSec: 0, endSec: 2 },
+                  { id: "b", startSec: 4, endSec: 6 },
+                ],
+              },
+            })
+          }
+        >
+          Add test segments
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onFrameChange?.({ ...(frame ?? { presetId: "16:9", fit: "fit" }), presetId: "9:16" })
+          }
+        >
+          Choose portrait frame
+        </button>
+        <button
+          type="button"
+          onClick={() => onExport?.()}
+        >
+          Export MP4
+        </button>
+      </>
+    ) : null,
+}));
 vi.mock("@/lib/reels/browser-normalize", () => ({
   stripAudioInBrowser: vi.fn().mockResolvedValue(
     new File(["muted video"], "story.mp4", { type: "video/mp4" }),
@@ -199,12 +272,23 @@ vi.mock("@/lib/videos/avatar-video", () => ({
 }));
 const { downloadMock } = vi.hoisted(() => ({ downloadMock: vi.fn() }));
 vi.mock("@/lib/videos/download", () => ({ downloadVideoFile: downloadMock }));
+const { videoDraftRestoreMock } = vi.hoisted(() => ({ videoDraftRestoreMock: vi.fn() }));
+vi.mock("@/lib/videos/use-video-project-draft", () => ({
+  useVideoProjectDraft: (options: {
+    onRestore: (draft: unknown) => void;
+    canRestore: () => boolean;
+  }) => {
+    // Capture the wiring so tests can drive a restore offer.
+    videoDraftRestoreMock(options);
+    return { saveNow: vi.fn(), clearDraft: vi.fn(), restoreSettled: true };
+  },
+}));
 vi.mock("@/lib/stage-client", () => ({
   stageUpload: vi.fn().mockResolvedValue({ url: "https://example.com/narration.mp4" }),
 }));
 vi.mock("@/lib/blob-cleanup", () => ({ deleteStagedBlob: vi.fn() }));
 const { toastMock } = vi.hoisted(() => ({
-  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
 vi.mock("sonner", () => ({ toast: toastMock }));
@@ -643,6 +727,218 @@ describe("ComposePage mute audio", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
   }
+
+  it("fails closed when B-roll edits exist but the preview is unavailable (no-preview early path)", async () => {
+    await openComposer();
+    await attachVideo();
+    // jsdom never loads video metadata; stub a finite duration so the editor
+    // (gated on aRollDuration > 0) opens.
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    // Open the editor and inject a B-roll clip via the mocked VideoEditor.
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test B-roll" }));
+    // The edited label confirms the timeline now carries B-roll edits.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    // Kill the preview so the no-preview early path is taken on publish.
+    fireEvent.error(document.querySelector("video")!);
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("video preview is unavailable"),
+        }),
+      ),
+    );
+    // Must never post the original unedited video.
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("restores a saved video project when the composer is empty", async () => {
+    await openComposer();
+    // Drive the captured restore callback with a draft.
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: {
+        version: number;
+        videoFile: File;
+        timeline: { aRoll: unknown; bRoll: unknown[]; texts: unknown[] };
+        savedAt: number;
+      }) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [
+            {
+              id: "t-restored",
+              text: "Restored caption",
+              startSec: 0,
+              endSec: 2,
+              x: 0.5,
+              y: 0.5,
+              fontScale: 0.05,
+              color: "#ffffff",
+            },
+          ],
+        },
+        savedAt: Date.now(),
+      });
+    });
+    // The restored video attaches and the restored edits mark it edited.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    expect(toastMock.info).toHaveBeenCalledWith(
+      "Restored your video edits",
+      expect.objectContaining({ description: expect.stringContaining("Recovered") }),
+    );
+  });
+
+  it("asks for confirmation before removing a video that has edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/discard your video edits/i));
+    // Declining keeps the video and its edits.
+    expect(document.querySelector("video")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
+  it("does not prompt when removing a video with no edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("removes the video when the user confirms discarding edits", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+    await waitFor(() => expect(document.querySelector("video")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Edit video/ })).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
+  it("exports the edited video from the editor without staging or publishing", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["edited export"], "edited-video.mp4", { type: "video/mp4" }),
+    );
+
+    // Reopen the editor (the previous click closed it in this mock? No — the
+    // mock renders buttons while open; the editor is still open) and export.
+    const stageCallsBeforeExport = vi.mocked(stageUpload).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Export MP4/i }));
+
+    await waitFor(() => expect(downloadMock).toHaveBeenCalled());
+    const downloaded = downloadMock.mock.calls.at(-1)![0] as File;
+    expect(downloaded.name).toBe("edited-video.mp4");
+    // Export itself never stages a blob or publishes a post.
+    expect(vi.mocked(stageUpload).mock.calls.length).toBe(stageCallsBeforeExport);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
+
+  it("passes the chosen editor frame to the export bake", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    // Pick the portrait preset, then make an edit so the bake path is taken.
+    fireEvent.click(await screen.findByRole("button", { name: "Choose portrait frame" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["portrait edit"], "portrait.mp4", { type: "video/mp4" }),
+    );
+
+    draftAndPublish();
+
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    // The export bake must receive the 9:16 frame, not a hard-coded 16:9.
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ frame: expect.objectContaining({ presetId: "9:16" }) }),
+    );
+  });
+
+  it("treats a split-only edit as edited and fails closed without a preview", async () => {
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    // Inject a split-only edit (segments, no trim, no B-roll).
+    fireEvent.click(await screen.findByRole("button", { name: "Add test segments" }));
+    // The edited label must reflect a segments-only change.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+    // Kill the preview so the no-preview early path is taken on publish.
+    fireEvent.error(document.querySelector("video")!);
+
+    draftAndPublish();
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Publish failed",
+        expect.objectContaining({
+          description: expect.stringContaining("video preview is unavailable"),
+        }),
+      ),
+    );
+    // Must never post the original unedited video.
+    expect(bakeAndFinalizeVideo).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(false);
+  });
 
   it("fails closed when a muted animation loses its preview URL", async () => {
     await openComposer();

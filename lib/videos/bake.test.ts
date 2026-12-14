@@ -6,6 +6,7 @@ import {
   composeVideoFrame,
   outputSize,
   widescreenSize,
+  bakeOutputSize,
 } from "./bake";
 import { getVideoPreset, type PlannedVideoEffect } from "./presets";
 
@@ -47,6 +48,19 @@ describe("outputSize", () => {
     expect(outputSize(3840, 2160)).toEqual({ w: 1920, h: 1080 });
     expect(outputSize(2160, 3840)).toEqual({ w: 1080, h: 1920 });
     expect(outputSize(2560, 1080, 1280)).toEqual({ w: 1280, h: 540 });
+  });
+
+  it("honors an explicit frame preset regardless of source aspect", () => {
+    // A landscape source baked into the 9:16 preset must output 1080x1920.
+    expect(bakeOutputSize({ presetId: "9:16" }, 1920, 1080)).toEqual({ w: 1080, h: 1920 });
+    expect(bakeOutputSize({ presetId: "1:1" }, 1920, 1080)).toEqual({ w: 1080, h: 1080 });
+    expect(bakeOutputSize({ presetId: "4:5" }, 1920, 1080)).toEqual({ w: 1080, h: 1350 });
+    // 16:9 stays 1920x1080 whatever the source is.
+    expect(bakeOutputSize({ presetId: "16:9" }, 1080, 1920)).toEqual({ w: 1920, h: 1080 });
+  });
+
+  it("caps explicit presets at maxSide", () => {
+    expect(bakeOutputSize({ presetId: "9:16" }, 1920, 1080, 720)).toEqual({ w: 406, h: 720 });
   });
 
   it("rounds to even dimensions — encoders reject odd sizes", () => {
@@ -1009,5 +1023,849 @@ describe("bakeVideoAnimation validation", () => {
         values: {},
       })
     ).rejects.toThrow("This browser cannot record the animation.");
+  });
+});
+
+describe("bakeVideoAnimation multi-source timeline", () => {
+  let hidden = false;
+  let frames: FrameRequestCallback[];
+  let recorders: FakeRecorder[];
+  let drawImageCalls: unknown[][];
+  let fillTextCalls: Array<[string, number, number]>;
+  let mediaSources: unknown[];
+  let audioClock: { currentTime: number };
+  let originalCreateElement: typeof document.createElement;
+  let originalGetContext: typeof HTMLCanvasElement.prototype.getContext;
+  let originalCaptureStream: unknown;
+  let originalRecorder: unknown;
+  let originalAudioContext: unknown;
+  let originalRaf: typeof requestAnimationFrame;
+  let originalCaf: typeof cancelAnimationFrame;
+
+  // A-roll, plus a queue of b-roll elements handed out in creation order.
+  let aRoll: ReturnType<typeof makeVideo>;
+  let bRollElements: Array<ReturnType<typeof makeVideo>>;
+  let createdVideos: ReturnType<typeof makeVideo>[];
+  let createdCanvases: HTMLCanvasElement[];
+
+  class FakeRecorder {
+    static isTypeSupported = () => true;
+    state = "inactive";
+    ondataavailable: ((event: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      recorders.push(this);
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob(["video"]) });
+      this.onstop?.();
+    }
+  }
+
+  class FakeAudioContext {
+    state = "running";
+    get currentTime() {
+      return audioClock.currentTime;
+    }
+    destination = {};
+    createMediaElementSource(element: unknown) {
+      mediaSources.push(element);
+      return { connect: () => {}, disconnect: () => {} };
+    }
+    decodeAudioData() {
+      return Promise.resolve({ duration: 2 });
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        disconnect: vi.fn(),
+      };
+    }
+    createMediaStreamDestination() {
+      return { stream: { getAudioTracks: () => [{ stop: () => {} }] } };
+    }
+    createGain() {
+      return {
+        gain: {
+          value: 1,
+          cancelScheduledValues: vi.fn(),
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+        },
+        connect: () => {},
+        disconnect: () => {},
+      };
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    close() {
+      return Promise.resolve();
+    }
+  }
+
+  function fakeCtx() {
+    const store = new Map<PropertyKey, unknown>();
+    const gradient = { addColorStop: () => {} };
+    return new Proxy(store, {
+      get(target, prop) {
+        if (prop === "drawImage") {
+          return (...args: unknown[]) => drawImageCalls.push(args);
+        }
+        if (prop === "fillText") {
+          return (text: string, x: number, y: number) => {
+            fillTextCalls.push([text, x, y]);
+          };
+        }
+        if (prop === "strokeText") {
+          return () => {};
+        }
+        if (prop === "measureText") return () => ({ width: 10 });
+        if (prop === "createLinearGradient") return () => gradient;
+        if (prop === "createRadialGradient") return () => gradient;
+        if (!target.has(prop)) return () => undefined;
+        return target.get(prop);
+      },
+      set(target, prop, value) {
+        target.set(prop, value);
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+  }
+
+  function makeVideo(duration = 1) {
+    let src = "";
+    let metadataFired = false;
+    let dataFired = false;
+    const element = {
+      src: "",
+      currentTime: 0,
+      duration,
+      ended: false,
+      paused: true,
+      muted: false,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      readyState: 2,
+      onloadedmetadata: null as (() => void) | null,
+      onloadeddata: null as (() => void) | null,
+      onended: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      play: vi.fn(() => {
+        element.paused = false;
+        return Promise.resolve();
+      }),
+      pause: vi.fn(() => {
+        element.paused = true;
+      }),
+      load: vi.fn(),
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn((name: string) => {
+        if (name === "src") src = "";
+      }),
+    };
+    Object.defineProperty(element, "src", {
+      get: () => src,
+      set: (value: string) => {
+        src = value;
+        if (value && !metadataFired) {
+          metadataFired = true;
+          queueMicrotask(() => element.onloadedmetadata?.());
+        }
+        if (value && !dataFired) {
+          dataFired = true;
+          queueMicrotask(() => element.onloadeddata?.());
+        }
+      },
+    });
+    return element;
+  }
+
+  let createdObjectUrls: string[];
+  let revokedObjectUrls: string[];
+  let originalCreateObjectUrl: typeof URL.createObjectURL;
+  let originalRevokeObjectUrl: typeof URL.revokeObjectURL;
+
+  beforeEach(() => {
+    hidden = false;
+    frames = [];
+    recorders = [];
+    drawImageCalls = [];
+    fillTextCalls = [];
+    mediaSources = [];
+    audioClock = { currentTime: 0 };
+    aRoll = makeVideo(2);
+    bRollElements = [];
+    createdVideos = [];
+    createdCanvases = [];
+    createdObjectUrls = [];
+    revokedObjectUrls = [];
+
+    originalCreateObjectUrl = URL.createObjectURL;
+    originalRevokeObjectUrl = URL.revokeObjectURL;
+    let objectUrlCounter = 0;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      expect(blob).toBeInstanceOf(Blob);
+      const url = `blob:owned-${(objectUrlCounter += 1)}`;
+      createdObjectUrls.push(url);
+      return url;
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedObjectUrls.push(url);
+    }) as typeof URL.revokeObjectURL;
+
+    originalCreateElement = document.createElement;
+    vi.spyOn(document, "createElement").mockImplementation(((
+      tag: string,
+      options?: ElementCreationOptions
+    ) => {
+      if (tag === "video") {
+        // First video is the A-roll; subsequent ones are b-roll clips in
+        // timeline.bRoll order (no avatar in this suite).
+        const el = createdVideos.length === 0 ? aRoll : makeVideo(2);
+        createdVideos.push(el);
+        if (createdVideos.length > 1) bRollElements.push(el);
+        return el as unknown as HTMLElement;
+      }
+      if (tag === "canvas") {
+        const canvas = originalCreateElement.call(document, tag, options) as HTMLCanvasElement;
+        createdCanvases.push(canvas);
+        return canvas;
+      }
+      return originalCreateElement.call(document, tag, options);
+    }) as typeof document.createElement);
+
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => fakeCtx()) as never;
+
+    originalCaptureStream = (
+      HTMLCanvasElement.prototype as unknown as {
+        captureStream?: unknown;
+      }
+    ).captureStream;
+    (
+      HTMLCanvasElement.prototype as unknown as {
+        captureStream: () => MediaStream;
+      }
+    ).captureStream = () => ({
+      getTracks: () => [{ stop: () => {} }],
+      addTrack: () => {},
+    }) as unknown as MediaStream;
+
+    originalRecorder = globalThis.MediaRecorder;
+    globalThis.MediaRecorder = FakeRecorder as unknown as typeof MediaRecorder;
+    originalAudioContext = globalThis.AudioContext;
+    globalThis.AudioContext =
+      FakeAudioContext as unknown as typeof AudioContext;
+
+    originalRaf = globalThis.requestAnimationFrame;
+    originalCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (document as unknown as { hidden?: boolean }).hidden;
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+    (
+      HTMLCanvasElement.prototype as unknown as {
+        captureStream?: unknown;
+      }
+    ).captureStream = originalCaptureStream;
+    globalThis.MediaRecorder = originalRecorder as typeof MediaRecorder;
+    globalThis.AudioContext = originalAudioContext as typeof AudioContext;
+    globalThis.requestAnimationFrame = originalRaf;
+    globalThis.cancelAnimationFrame = originalCaf;
+    URL.createObjectURL = originalCreateObjectUrl;
+    URL.revokeObjectURL = originalRevokeObjectUrl;
+  });
+
+  // Drive ticks by setting video.currentTime and performance.now() together,
+  // mirroring the existing avatar tests.
+
+  it("back-compat: no timeline behaves as before — one <video>, no b-roll, no trim seek", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(createdVideos).toHaveLength(1);
+    expect(aRoll.currentTime).toBe(0);
+    expect(bRollElements).toHaveLength(0);
+
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("trim: seeks A-roll to trim.startSec and reports timeline-relative times", async () => {
+    aRoll.duration = 4;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const progressSamples: number[] = [];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: { startSec: 1, endSec: 2.5 } },
+        bRoll: [],
+        texts: [],
+      },
+      onProgress: (f) => progressSamples.push(f),
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(aRoll.currentTime).toBe(1);
+    expect(createdVideos).toHaveLength(1);
+
+    // Advance the element's source playhead to just past trim.start; effects
+    // see trimmed time (sourceTime - trim.startSec).
+    aRoll.currentTime = 1.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(progressSamples.length).toBeGreaterThan(0);
+    // timelineSourceDuration is 1.5, timelineTime is 0.5 → fraction ~0.33
+    expect(progressSamples[0]).toBeGreaterThan(0);
+    expect(progressSamples[0]).toBeLessThan(1);
+
+    // Push past trim.endSec; take must finish without waiting for element end.
+    aRoll.currentTime = 2.5;
+    now = 2_600;
+    frames.shift()?.(2_600);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("b-roll: active clip is drawn inside its window, A-roll outside", async () => {
+    aRoll.duration = 4;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:b1",
+      sourceStartSec: 0.5,
+      timelineStartSec: 1,
+      durationSec: 1.5,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(createdVideos).toHaveLength(2);
+    const bEl = bRollElements[0];
+    expect(bEl.muted).toBe(true);
+
+    // t=0.5 → outside b-roll window: A-roll drawn.
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(drawImageCalls.at(-1)?.[0]).toBe(aRoll);
+
+    // t=1.5 → inside b-roll window: b-roll drawn, b-roll playing.
+    aRoll.currentTime = 1.5;
+    now = 1_600;
+    frames.shift()?.(1_600);
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bEl);
+    expect(bEl.play).toHaveBeenCalled();
+
+    // t=3 → past the b-roll window: back to A-roll; b-roll paused + rewound.
+    aRoll.currentTime = 3;
+    now = 3_100;
+    frames.shift()?.(3_100);
+    expect(drawImageCalls.at(-1)?.[0]).toBe(aRoll);
+    expect(bEl.pause).toHaveBeenCalled();
+    expect(bEl.currentTime).toBe(clip.sourceStartSec);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("frame: sizes the canvas to the preset and letterboxes with fit", async () => {
+    // Landscape source into a 9:16 frame with fit must letterbox: the footage
+    // is height-constrained, leaving empty space above/below.
+    aRoll.videoWidth = 1920;
+    aRoll.videoHeight = 1080;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      frame: { presetId: "9:16", fit: "fit" },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    const canvas = createdCanvases[0];
+    expect(canvas.width).toBe(1080);
+    expect(canvas.height).toBe(1920);
+
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    const last = drawImageCalls.at(-1)!;
+    // drawImage(video, dx, dy, dw, dh): contain → dw=1080, dh=607.5, centered.
+    expect(last[3]).toBeCloseTo(1080, 1);
+    expect(last[4]).toBeCloseTo(607.5, 1);
+    expect(last[1]).toBeCloseTo(0, 1);
+    // dy = (1920 - 607.5) / 2 = 656.25
+    expect(last[2]).toBeCloseTo(656.25, 1);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("frame: fill crops the footage to cover the frame", async () => {
+    aRoll.videoWidth = 1920;
+    aRoll.videoHeight = 1080;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      frame: { presetId: "9:16", fit: "fill" },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    const last = drawImageCalls.at(-1)!;
+    // cover → dh=1920, dw=1920*(1920/1080)=3413.33, dx negative (cropped).
+    expect(last[4]).toBeCloseTo(1920, 1);
+    expect(last[3]).toBeCloseTo(3413.33, 1);
+    expect(last[2]).toBeCloseTo(0, 1);
+    expect(last[1]).toBeLessThan(0);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("segments: seeks the A-roll across a cut to the next segment's source", async () => {
+    aRoll.duration = 8;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      timeline: {
+        // Keep source 0..2 and 4..6; drop 2..4. Timeline length = 4s.
+        aRoll: {
+          trim: null,
+          segments: [
+            { id: "a", startSec: 0, endSec: 2 },
+            { id: "b", startSec: 4, endSec: 6 },
+          ],
+        },
+        bRoll: [],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // Opens at the first segment's source start.
+    expect(aRoll.currentTime).toBe(0);
+
+    // Mid first segment: no boundary jump yet.
+    aRoll.currentTime = 1;
+    now = 1_000;
+    frames.shift()?.(1_000);
+
+    // Source clock reaches the end of segment a (2): the bake must seek the
+    // element to segment b's source start (4), skipping the removed region.
+    aRoll.currentTime = 2;
+    now = 2_000;
+    frames.shift()?.(2_000);
+    expect(aRoll.currentTime).toBe(4);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("segments: timeline duration is the sum of kept segments, and finishes at the last segment end", async () => {
+    aRoll.duration = 8;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const progressSamples: number[] = [];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [{ presetId: "cinema-title", slot: "start", loop: false }],
+      values: {},
+      timeline: {
+        aRoll: {
+          trim: null,
+          segments: [
+            { id: "a", startSec: 0, endSec: 2 },
+            { id: "b", startSec: 4, endSec: 6 },
+          ],
+        },
+        bRoll: [],
+        texts: [],
+      },
+      onProgress: (f) => progressSamples.push(f),
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // Mid second segment (source 5 → timeline 3 of 4 → ~0.75).
+    aRoll.currentTime = 5;
+    now = 3_000;
+    frames.shift()?.(3_000);
+    expect(progressSamples.length).toBeGreaterThan(0);
+    expect(progressSamples.at(-1)!).toBeGreaterThan(0.5);
+    expect(progressSamples.at(-1)!).toBeLessThanOrEqual(1);
+
+    // Reaching the final segment's source end finishes the take.
+    aRoll.currentTime = 6;
+    now = 4_000;
+    frames.shift()?.(4_000);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("b-roll: never connects to the audio mix", async () => {
+    aRoll.duration = 2;
+    vi.spyOn(performance, "now").mockImplementation(() => 0);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:b1",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // createMediaElementSource is called exactly once, for the A-roll only.
+    expect(mediaSources).toEqual([aRoll]);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("text: overlays drawn only inside their window", async () => {
+    aRoll.duration = 3;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [
+          {
+            id: "t1",
+            text: "Hello",
+            startSec: 0.5,
+            endSec: 1.5,
+            x: 0.5,
+            y: 0.8,
+            fontScale: 0.06,
+            color: "#fff",
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // t=0.2 → before the window.
+    aRoll.currentTime = 0.2;
+    now = 40;
+    frames.shift()?.(40);
+    expect(fillTextCalls).toHaveLength(0);
+
+    // t=0.8 → inside the window: text drawn centered at (0.5*w, 0.8*h).
+    aRoll.currentTime = 0.8;
+    now = 900;
+    frames.shift()?.(900);
+    expect(fillTextCalls.at(-1)).toEqual(["Hello", 960, 864]);
+
+    // t=2 → after the window: no new fillText.
+    const countBefore = fillTextCalls.length;
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    expect(fillTextCalls.length).toBe(countBefore);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("trim + b-roll: b-roll window is in trimmed timeline coordinates", async () => {
+    aRoll.duration = 5;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:b1",
+      sourceStartSec: 0,
+      // Trim is [2, 4]. Timeline starts at source-2, so timelineStartSec=0.5
+      // means the b-roll shows at source-time 2.5..3.5.
+      timelineStartSec: 0.5,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: { startSec: 2, endSec: 4 } },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(aRoll.currentTime).toBe(2);
+    const bEl = bRollElements[0];
+
+    // Source playhead 2.25 → timeline t = 0.25 → b-roll NOT active.
+    aRoll.currentTime = 2.25;
+    now = 40;
+    frames.shift()?.(40);
+    expect(drawImageCalls.at(-1)?.[0]).toBe(aRoll);
+
+    // Source playhead 3 → timeline t = 1 → b-roll active (window is 0.5..1.5).
+    aRoll.currentTime = 3;
+    now = 1_100;
+    frames.shift()?.(1_100);
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bEl);
+
+    // Source playhead past trim.endSec → finishes without waiting for ended.
+    aRoll.currentTime = 4;
+    now = 2_200;
+    frames.shift()?.(2_200);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("keeps rendering B-roll and text tails after the A-roll trim ends", async () => {
+    aRoll.duration = 10;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clip = {
+      id: "tail-b-roll",
+      file: new File(["x"], "tail.mp4", { type: "video/mp4" }),
+      previewUrl: "blob:tail",
+      sourceStartSec: 0,
+      timelineStartSec: 0.5,
+      durationSec: 2,
+    };
+    const progressSamples: number[] = [];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      timeline: {
+        aRoll: { trim: { startSec: 2, endSec: 3 } },
+        bRoll: [clip],
+        texts: [
+          {
+            id: "tail-text",
+            text: "Still here",
+            startSec: 1,
+            endSec: 3,
+            x: 0.5,
+            y: 0.8,
+            fontScale: 0.06,
+            color: "#fff",
+          },
+        ],
+      },
+      onProgress: (fraction) => progressSamples.push(fraction),
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The trim ends at timeline t=1. The recorder must remain active, and
+    // the frozen A-roll playhead must not keep the tail's clock stuck at 1.
+    aRoll.currentTime = 3;
+    now = 1_500;
+    frames.shift()?.(1_500);
+    expect(recorders[0].state).toBe("recording");
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bRollElements[0]);
+    expect(fillTextCalls.at(-1)?.[0]).toBe("Still here");
+
+    now = 2_100;
+    frames.shift()?.(2_100);
+    expect(recorders[0].state).toBe("recording");
+    expect(drawImageCalls.at(-1)?.[0]).toBe(bRollElements[0]);
+    expect(fillTextCalls.at(-1)?.[0]).toBe("Still here");
+
+    now = 3_100;
+    frames.shift()?.(3_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    expect(progressSamples.at(-1)).toBe(1);
+  });
+
+  it("b-roll elements are released in the finally block", async () => {
+    aRoll.duration = 2;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:b1",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+
+    const bEl = bRollElements[0];
+    expect(bEl.removeAttribute).toHaveBeenCalledWith("src");
+    expect(bEl.load).toHaveBeenCalled();
+  });
+
+  it("b-roll loads from clip.file via a bake-owned URL and revokes only that URL", async () => {
+    aRoll.duration = 2;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      // Simulates the editor-owned URL, already revoked by the controls.
+      previewUrl: "blob:editor-owned-revoked",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // The bake created its own object URL from clip.file — not from
+    // previewUrl — and pointed the b-roll element at it.
+    expect(createdObjectUrls).toEqual(["blob:owned-1"]);
+    expect(URL.createObjectURL).toHaveBeenCalledWith(fakeFile);
+    expect(bRollElements[0].src).toBe("blob:owned-1");
+
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+
+    // Exactly the bake-owned URL is revoked on cleanup; the editor's
+    // previewUrl is never touched.
+    expect(revokedObjectUrls).toEqual(["blob:owned-1"]);
+    expect(revokedObjectUrls).not.toContain(clip.previewUrl);
+  });
+
+  it("succeeds when the editor-owned previewUrl is already revoked", async () => {
+    aRoll.duration = 2;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:dead-and-revoked",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // The element got the bake-owned URL, not the dead editor URL, so the
+    // load succeeded even though previewUrl points at nothing.
+    expect(bRollElements[0].src).toBe(createdObjectUrls[0]);
+    expect(createdObjectUrls).toHaveLength(1);
+    expect(bRollElements[0].src).not.toBe(clip.previewUrl);
+
+    aRoll.currentTime = 2;
+    now = 2_100;
+    frames.shift()?.(2_100);
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+    expect(revokedObjectUrls).toEqual(createdObjectUrls);
   });
 });
