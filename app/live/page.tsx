@@ -166,24 +166,36 @@ export default function LivePage() {
         // Keep cards mounted and their editable fields unchanged. Only the
         // pump status/error follows the runner. Remove a card only when
         // the stored status confirms it was archived.
-        setStreams((current) =>
-          current
-            .filter((stream) => {
-              const updated = latest.get(stream.id);
-              return !updated || !isArchivedLiveStatus(updated.status);
-            })
-            .map((stream) => {
-              const updated = latest.get(stream.id);
-              return updated
-                ? {
-                    ...stream,
-                    pumpStatus: updated.pumpStatus,
-                    pumpStartedAt: updated.pumpStartedAt,
-                    pumpError: updated.pumpError,
-                  }
-                : stream;
-            })
-        );
+        setStreams((current) => {
+          let changed = false;
+          const next = current.filter((stream) => {
+            const updated = latest.get(stream.id);
+            if (updated && isArchivedLiveStatus(updated.status)) changed = true;
+            return !updated || !isArchivedLiveStatus(updated.status);
+          });
+          const mapped = next.map((stream) => {
+            const updated = latest.get(stream.id);
+            if (!updated) return stream;
+            if (
+              stream.pumpStatus === updated.pumpStatus &&
+              stream.pumpStartedAt === updated.pumpStartedAt &&
+              stream.pumpError === updated.pumpError
+            ) {
+              return stream;
+            }
+            changed = true;
+            return {
+              ...stream,
+              pumpStatus: updated.pumpStatus,
+              pumpStartedAt: updated.pumpStartedAt,
+              pumpError: updated.pumpError,
+            };
+          });
+          // An unchanged poll keeps the same array reference: a fresh one
+          // would re-run this [streams] effect every 5s, aborting in-flight
+          // reads (any read slower than the interval never lands).
+          return changed ? mapped : current;
+        });
       } catch {
         // Transient read failures leave the card intact; retry next tick.
       } finally {
