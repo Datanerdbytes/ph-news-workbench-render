@@ -39,6 +39,10 @@ async function findStream(workspaceId: string, id: string) {
     FROM live_streams
     WHERE workspace_id = ${workspaceId}
       AND (facebook_video_id = ${id} OR id::text = ${id})
+    -- A numeric facebook_video_id can collide with a serial id: take the
+    -- exact serial-id match first so the stream named by that id wins.
+    ORDER BY (id::text = ${id}) DESC
+    LIMIT 1
   `) as unknown as PumpRow[];
   return rows[0] ?? null;
 }
@@ -81,6 +85,19 @@ async function startPump(workspaceId: string, stream: PumpRow) {
         { error: RUNNER_UNREACHABLE_ERROR },
         { status: 502 }
       );
+    }
+    // A reachable runner that REFUSES the start (4xx/5xx response) is a
+    // definite failure too — record it, or the row stays stranded in
+    // 'starting' forever with no pump behind it.
+    if (outcome.status >= 400) {
+      const message =
+        (outcome.body as { error?: string } | null)?.error ??
+        'The media runner refused to start the pump.';
+      await sql`
+        UPDATE live_streams
+        SET pump_status = 'failed', pump_error = ${message}, updated_at = now()
+        WHERE id = ${stream.id} AND workspace_id = ${workspaceId}
+      `;
     }
     return NextResponse.json(outcome.body as object, {
       status: outcome.status,

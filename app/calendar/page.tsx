@@ -197,8 +197,12 @@ function RescheduleForm({
   const [value, setValue] = useState(() => rescheduleInitialValue(post, now));
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const bounds = rescheduleBounds(now, post);
-  const resolution = resolveScheduledFor(value, new Date(now));
+  // Snapshot the clock at dialog open. `now` ticks every 60s in the parent;
+  // recomputing bounds/resolution against the live value would slide the
+  // minimum-window under a valid edit and flip it invalid mid-dialog.
+  const [openedAt] = useState(now);
+  const bounds = rescheduleBounds(openedAt, post);
+  const resolution = resolveScheduledFor(value, new Date(openedAt));
   const message = failure ?? resolution.error;
   // Only a validation error keeps the button disabled — a failed request may
   // be retried as-is, and editing the time clears the stale failure.

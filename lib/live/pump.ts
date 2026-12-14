@@ -400,12 +400,29 @@ export function redactStreamKey(
   return text.split(key).join(REDACTED_KEY);
 }
 
+/** Upper bound for the stderr tail kept per pump — recorded errors quote it. */
+const STDERR_TAIL_CHARS = 8_000;
+
+/**
+ * Append one stderr chunk to an accumulated tail, redacting the stream key
+ * across chunk boundaries. ffmpeg prints long ingest URLs across several
+ * reads, so the key can straddle two chunks; redacting each chunk alone lets
+ * both fragments through and the joined tail would leak the key. By joining
+ * BEFORE redacting, the full key is present by the time it completes, so the
+ * split is caught — and the tail is trimmed after redaction, so already-
+ * redacted regions stay redacted and the tail stays bounded.
+ */
+export function appendRedactedTail(
+  tail: string,
+  chunk: string,
+  dest: string | null | undefined
+): string {
+  return redactStreamKey(tail + chunk, dest).slice(-STDERR_TAIL_CHARS);
+}
+
 const FFMPEG_BIN = 'ffmpeg';
 const FFPROBE_BIN = 'ffprobe';
 const MKFIFO_BIN = 'mkfifo';
-
-/** Upper bound for the stderr tail kept per pump — recorded errors quote it. */
-const STDERR_TAIL_CHARS = 8_000;
 
 /**
  * Which end of the chain a stderr line came from. The source side is the
@@ -1515,11 +1532,16 @@ export class PumpManager {
    * here so the two tails can never be mixed by accident.
    */
   private appendStderr(proc: PumpProc, side: StderrSide, text: string): void {
+    // Redact on the JOINED tail, not just the chunk: ffmpeg splits long ingest
+    // URLs across reads, so a stream key can straddle two chunks. Per-chunk
+    // redaction lets both fragments through; the joined append catches the
+    // completed key and trims after redaction so the tail stays bounded.
+    const dest = proc.params.dest;
     if (side === 'publisher') {
-      proc.publisherTail = (proc.publisherTail + text).slice(-STDERR_TAIL_CHARS);
+      proc.publisherTail = appendRedactedTail(proc.publisherTail, text, dest);
       return;
     }
-    proc.tail = (proc.tail + text).slice(-STDERR_TAIL_CHARS);
+    proc.tail = appendRedactedTail(proc.tail, text, dest);
   }
 
   /** Drops a pending publisher grace timer (teardown, stop, new attempt). */

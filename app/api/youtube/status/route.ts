@@ -32,7 +32,11 @@ export async function GET(request: NextRequest) {
   const row = rows[0];
   const configured = googleConfigured();
   const connected = Boolean(row);
-  const scopes = row?.scopes ? row.scopes.split(',').filter(Boolean) : [];
+  // Trim each entry: scopes persisted before the writer switched from ", "
+  // to "," can carry a leading space that breaks includes() checks.
+  const scopes = row?.scopes
+    ? row.scopes.split(",").map((scope) => scope.trim()).filter(Boolean)
+    : [];
   // Upload and thumbnail both ride the youtube.upload grant. Thumbnail calls
   // can still fail for unverified channels, but the capability is about the
   // grant, not channel standing.

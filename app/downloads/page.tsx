@@ -367,6 +367,9 @@ export default function DownloadsPage() {
 
   function selectHistory(id: string | null) {
     setTranscriptPreviewError(null);
+    // A failed preview belongs to the selection attempt, not the record:
+    // re-selecting must retry the video, not pin "Preview unavailable".
+    setPreviewErrorId(null);
     setPreviewId(id);
   }
 

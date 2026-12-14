@@ -20,6 +20,7 @@ import {
   getAvatarJob,
   heartbeatAvatarJob,
   recordAvatarSubmission,
+  unrecordAvatarSubmission,
   updateAvatarJob,
 } from "./queue";
 
@@ -63,6 +64,23 @@ async function failAndCleanupProvider(
     await removeProviderOutput(synthesisId, status);
   }
   return status;
+}
+
+/**
+ * A submission attempt that the provider definitely refused (non-retryable
+ * error, no synthesis was accepted) must hand back the daily job slot:
+ * recordAvatarSubmission set the marker before the call, but nothing was
+ * spent. Retryable/ambiguous failures keep the marker — the idempotent PUT
+ * may have landed, and a refunded slot for a job that later renders would
+ * double-spend the workspace's allowance.
+ */
+async function unrecordIfRejected(
+  job: AvatarJobRow,
+  error: unknown,
+): Promise<void> {
+  if (error instanceof AvatarError && !error.retryable) {
+    await unrecordAvatarSubmission(job).catch(() => {});
+  }
 }
 
 async function reconcileCompletion(job: AvatarJobRow): Promise<AvatarJobRow | null> {
@@ -122,6 +140,9 @@ export async function processAvatarJob(job: AvatarJobRow): Promise<void> {
         voiceId: job.voice_id as TtsVoiceId,
         speed: Number(job.speed),
         transparent: job.has_alpha,
+      }).catch(async (error: unknown) => {
+        await unrecordIfRejected(job, error);
+        throw error;
       });
     }
     if (synthesis.id !== job.id) {

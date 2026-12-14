@@ -34,6 +34,7 @@ import {
 import { fetchPublicSource } from './lib/live/public-fetch';
 import { localRuntimeEnabled } from './lib/reels/media';
 import { runnerToken } from './lib/live/runner-config';
+import { bearerMatches } from './lib/safe-compare';
 import { withWorkspaceLiveLock } from './lib/live/workspace-lock';
 
 // Media runner: the standalone worker that owns the sandboxed native-media
@@ -89,6 +90,10 @@ async function findStream(
     FROM live_streams
     WHERE workspace_id = ${workspaceId}
       AND (facebook_video_id = ${id} OR id::text = ${id})
+    -- A numeric facebook_video_id can collide with a serial id: take the
+    -- exact serial-id match first so the stream named by that id wins.
+    ORDER BY (id::text = ${id}) DESC
+    LIMIT 1
   `) as unknown as StreamRow[];
   return rows[0] ?? null;
 }
@@ -141,7 +146,9 @@ function authorize(
       },
     };
   }
-  if (request.headers.authorization !== `Bearer ${token}`) {
+  // Constant-time comparison: a strict !== short-circuits on the first
+  // differing byte and leaks the token via response timing.
+  if (!bearerMatches(request.headers.authorization, token)) {
     return { ok: false, response: { status: 401, body: { error: 'unauthorized' } } };
   }
   return { ok: true };

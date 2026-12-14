@@ -13,21 +13,44 @@ function toArrayBuffer(bytes: Buffer): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
+/** Base64 is ~4/3 of raw size; 30MB of base64 ≈ a 22MB image — above the
+ * 20MB the composer already allows, with headroom. Bounds the decode buffer
+ * so one request cannot balloon the heap. */
+const MAX_IMAGE_BASE64_CHARS = 30 * 1024 * 1024;
+
 export async function POST(req: Request) {
   if (!(await requireUser(req))) return unauthorized();
-  const { prompt, model, imageBase64 } = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body) {
+    return NextResponse.json(
+      { error: 'The request could not be read.' },
+      { status: 400 }
+    );
+  }
+  const { prompt, model, imageBase64 } = body as {
+    prompt?: string;
+    model?: string;
+    imageBase64?: string;
+  };
 
-  if (!imageBase64) {
+  if (typeof imageBase64 !== 'string' || !imageBase64) {
     return NextResponse.json(
       { error: 'Attach an image before editing.' },
       { status: 400 }
     );
   }
 
+  if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+    return NextResponse.json(
+      { error: 'The image is too large to edit. Attach an image under 20 MB.' },
+      { status: 413 }
+    );
+  }
+
   const bytes = Buffer.from(imageBase64, 'base64');
 
   if (process.env.OPENAI_API_KEY?.trim()) {
-    return editWithOpenAi(prompt, bytes);
+    return editWithOpenAi(prompt ?? '', bytes);
   }
 
   if (!process.env.NIM_BASE_URL?.trim()) {
@@ -40,7 +63,7 @@ export async function POST(req: Request) {
     );
   }
 
-  return editWithNim(prompt, model, bytes);
+  return editWithNim(prompt ?? '', model, bytes);
 }
 
 async function editWithOpenAi(prompt: string, bytes: Buffer) {

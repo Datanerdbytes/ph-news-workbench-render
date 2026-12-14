@@ -127,6 +127,31 @@ describe("ensureFreshYouTubeToken", () => {
     expect(sqlMock.mock.calls[0]).toContain("ws1");
   });
 
+  it("persists refreshed scopes comma-separated without spaces, so readers that split(',') match", async () => {
+    respond({
+      access_token: "rotated",
+      // Google returns scopes space-separated in the token response, in any order.
+      scope: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+      expires_in: 3500,
+    });
+    await ensureFreshYouTubeToken(
+      {
+        ...base,
+        accessToken: "stale",
+        refreshToken: "refresh-cipher",
+        expiresAt: new Date(Date.now() - 1000).toISOString(),
+      },
+      "ws1"
+    );
+    const values = sqlMock.mock.calls[0].slice(1);
+    const scopesValue = values.find(
+      (v: unknown) => typeof v === "string" && v.includes("youtube.upload")
+    );
+    expect(scopesValue).toBe(
+      "https://www.googleapis.com/auth/youtube.upload,https://www.googleapis.com/auth/youtube.readonly"
+    );
+  });
+
   it("fails as an auth error without a stored refresh token", async () => {
     await expect(
       ensureFreshYouTubeToken(

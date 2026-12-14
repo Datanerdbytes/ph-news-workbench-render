@@ -61,6 +61,17 @@ describe("resolvePageToken", () => {
     await expect(resolvePageToken("ws1", "p1")).resolves.toBe("tok-legacy");
   });
 
+  it("returns null instead of the primary token when the requested page's credentials are undecryptable", async () => {
+    // The requested Page's token is broken — substituting the primary Page's
+    // token would publish to the wrong Page, so this must fail, not fall back.
+    useDb({
+      managedById: [{ page_id: "p1", access_token: "not-encrypted" }],
+      primaryManaged: [{ page_id: "p0", access_token: encryptToken("tok-primary") }],
+    });
+
+    await expect(resolvePageToken("ws1", "p1")).resolves.toBeNull();
+  });
+
   it("uses the primary managed page when the requested page is unknown", async () => {
     useDb({
       primaryManaged: [{ page_id: "p0", access_token: encryptToken("tok-primary") }],

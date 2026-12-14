@@ -161,7 +161,10 @@ export function NotificationBell() {
         // server may have answered with the count from before that write.
         if (writePending) return;
         const previousMax = maxSeenIdRef.current;
-        setRows(data.rows);
+        // Merge instead of replace: a page the user loaded via "Load more"
+        // sits below the newest page the poll fetches, and a plain replace
+        // would wipe that history every 30 seconds.
+        setRows((current) => mergeRows(current, data.rows));
         setUnread(data.unread);
         setHasMore(data.hasMore);
 

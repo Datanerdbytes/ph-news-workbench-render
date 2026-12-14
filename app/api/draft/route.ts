@@ -9,7 +9,14 @@ import { randomUUID } from 'crypto';
 export async function POST(req: Request) {
   const access = await requireWorkspace(req);
   if (!access) return unauthorized();
-  const { newsItemId, language } = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body) {
+    return NextResponse.json(
+      { error: "The request could not be read." },
+      { status: 400 }
+    );
+  }
+  const { newsItemId, language } = body as { newsItemId?: unknown; language?: string };
   const lang = language === 'tl' ? 'Tagalog' : 'English';
   const model = resolveTextModel(access.workspace.aiModel);
   const correlationId = randomUUID();

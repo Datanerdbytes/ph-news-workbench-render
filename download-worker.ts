@@ -494,18 +494,18 @@ export function parseOutputLine(
  * A claim is only valid while this attempt is still the latest one for the job.
  * A stale attempt (reaped after going stale, then finishing late) must not
  * delete blobs a newer attempt uploaded or overwrite the job's result.
+ *
+ * A query failure is NOT lost ownership. It throws so the caller's catch
+ * treats it as a transient error and preserves the upload, rather than
+ * mistaking a DB blip for "another attempt won" and deleting the blob.
  */
 export async function attemptStillOwnsJob(
   sql: Sql,
   jobId: string,
   attemptNumber: number
 ): Promise<boolean> {
-  try {
-    const rows = await sql`SELECT attempts FROM download_jobs WHERE id = ${jobId} AND status IN ('fetching', 'downloading', 'finalizing')`;
-    return Number(rows[0]?.attempts) === attemptNumber;
-  } catch {
-    return false;
-  }
+  const rows = await sql`SELECT attempts FROM download_jobs WHERE id = ${jobId} AND status IN ('fetching', 'downloading', 'finalizing')`;
+  return Number(rows[0]?.attempts) === attemptNumber;
 }
 
 export type Sql = ReturnType<typeof neon<false, false>>;
@@ -920,7 +920,16 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         await writeState(true);
         // Upload into an isolated attempt folder; the conditional update below
         // decides which attempt may publish its result and prune older blobs.
-        if (!(await attemptStillOwnsJob(sql, job.id, job.attemptNumber))) {
+        let ownedBeforeUpload = false;
+        try {
+          ownedBeforeUpload = await attemptStillOwnsJob(sql, job.id, job.attemptNumber);
+        } catch (error) {
+          // Transient DB error is not lost ownership — keep the attempt alive
+          // (and its work) rather than aborting on an unknown state.
+          logError(`Ownership check failed before upload for ${job.id}`, error);
+          throw error;
+        }
+        if (!ownedBeforeUpload) {
           settled = true;
           clearInterval(entry.heartbeat);
           if (active.get(job.id) === entry) active.delete(job.id);
@@ -937,7 +946,17 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
         );
         // An upload may still resolve if cancellation landed just after its
         // final response. Never publish it, and never leave that blob behind.
-        if (entry.cancelled || !(await attemptStillOwnsJob(sql, job.id, job.attemptNumber))) {
+        // A transient ownership-check error must NOT delete the upload: an
+        // unknown state is not "another attempt won", and this attempt's blob
+        // may be the only copy of a completed download.
+        let ownedAfterUpload = false;
+        try {
+          ownedAfterUpload = await attemptStillOwnsJob(sql, job.id, job.attemptNumber);
+        } catch (error) {
+          logError(`Ownership check failed after upload for ${job.id}; keeping the blob`, error);
+          throw error;
+        }
+        if (entry.cancelled || !ownedAfterUpload) {
           try { await del(blob.url); } catch (error) {
             logError(`Could not remove cancelled upload for ${job.id}`, error);
           }

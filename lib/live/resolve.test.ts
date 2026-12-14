@@ -131,8 +131,10 @@ function makeChild(): FakeChild {
  * child listeners — drain a few microtask hops first, then drive the child.
  */
 async function childWired(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  // The async --version probe resolves (one hop) before the download spawn,
+  // and guardedSpawn awaits (another hop) before attaching child listeners.
+  // Drain enough microtasks to cover probe → spawn → listener attach.
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
 }
 
 function succeedWith(child: FakeChild, stdout: string, code = 0) {
@@ -154,12 +156,30 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   return null;
 }
 
+// The real yt-dlp download spawn for the current test (the --version probe is
+// answered automatically). Set per test instead of spawnMock.mockReturnValue so
+// the probe never returns the download's fixture child.
+let downloadChild: FakeChild;
+
 beforeEach(() => {
   spawnMock.mockReset();
   spawnSyncMock.mockReset();
+  downloadChild = makeChild();
   // Every yt-dlp candidate probes successfully by default, so the first
   // candidate in the lookup order is selected.
   spawnSyncMock.mockReturnValue({ status: 0 });
+  // The async --version probe spawns its own child; answer it immediately
+  // with a clean exit so the candidate is selected, and leave the real
+  // download spawn (the URL argv) to the individual test's fixture child.
+  spawnMock.mockImplementation((...args: unknown[]) => {
+    const argv = args[1] as string[];
+    if (argv.includes('--version')) {
+      const probe = makeChild();
+      queueMicrotask(() => probe.emit('close', 0, null));
+      return probe;
+    }
+    return downloadChild;
+  });
   isolationMock.mockReset();
   isolationMock.mockImplementation(() => ({ available: true, reason: '' }));
 });
@@ -183,7 +203,7 @@ describe('resolveVideoUrl', () => {
 
   it('passes the URL as a single argv element through guardedSpawn (escaping is media-egress\'s job)', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     succeedWith(child, VOD_FIXTURE);
@@ -191,8 +211,9 @@ describe('resolveVideoUrl', () => {
 
     // Exactly one sandboxed run — the --version pre-flight goes through
     // spawnSync, and shell escaping/wrapping happens inside media-egress.
-    expect(spawnMock).toHaveBeenCalledOnce();
-    const [command, args] = spawnMock.mock.calls[0] as [string, string[]];
+    // One probe spawn + one download spawn.
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    const [command, args] = spawnMock.mock.calls[1] as [string, string[]];
     expect(Array.isArray(args)).toBe(true);
     expect(args).toEqual(
       expect.arrayContaining(['-J', '--no-playlist', '--js-runtimes', 'node'])
@@ -202,29 +223,27 @@ describe('resolveVideoUrl', () => {
     expect(command).not.toContain(VOD_URL);
   });
 
-  it('probes candidates with a --version spawnSync pre-flight before any sandboxed run', async () => {
+  it('probes candidates with an async --version spawn, never a blocking spawnSync', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     succeedWith(child, VOD_FIXTURE);
     await pending;
 
-    expect(spawnSyncMock).toHaveBeenCalledOnce();
-    expect(spawnSyncMock).toHaveBeenCalledWith(
-      'yt-dlp',
-      ['-J', '--no-playlist', '--js-runtimes', 'node', '--version'],
-      { timeout: 15_000 }
+    // The version probe must not block the request event loop. spawnSync
+    // stalls every concurrent request for the whole probe timeout.
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    // An async --version spawn ran before the sandboxed download spawn.
+    const versionCall = spawnMock.mock.calls.find(([, args]) =>
+      (args as string[]).includes('--version'),
     );
-    // The pre-flight strictly precedes the sandboxed run.
-    expect(spawnSyncMock.mock.invocationCallOrder[0]).toBeLessThan(
-      spawnMock.mock.invocationCallOrder[0]
-    );
+    expect(versionCall).toBeDefined();
   });
 
   it('parses a live yt-dlp JSON payload into { title, isLive: true, playableUrl: manifest, extractor }', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     succeedWith(child, LIVE_FIXTURE);
@@ -241,7 +260,7 @@ describe('resolveVideoUrl', () => {
 
   it('picks the highest-resolution live HLS manifest, not the first listed', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     succeedWith(
@@ -298,7 +317,7 @@ describe('resolveVideoUrl', () => {
     // The real YouTube live shape: every muxed-by-height HLS itag is
     // video-only and the audio ships as separate vcodec=none manifests.
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     succeedWith(
@@ -359,7 +378,7 @@ describe('resolveVideoUrl', () => {
 
   it('does not set audioUrl when the picked live manifest already carries audio', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     succeedWith(
@@ -401,7 +420,7 @@ describe('resolveVideoUrl', () => {
 
   it('parses a VOD yt-dlp JSON payload into { isLive: false, playableUrl: progressive mp4 URL }', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     succeedWith(child, VOD_FIXTURE);
@@ -420,7 +439,7 @@ describe('resolveVideoUrl', () => {
 
   it('classifies a DASH-segments-only payload (Facebook replay shape) as staged with playableUrl null and no throw', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     succeedWith(child, DASH_ONLY_FIXTURE);
@@ -438,7 +457,7 @@ describe('resolveVideoUrl', () => {
   it('maps yt-dlp stderr "Video unavailable" to ResolveError unavailable', async () => {
     const stderr = 'ERROR: [youtube] live1: Video unavailable. This video is private';
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     failWith(child, stderr);
@@ -453,7 +472,7 @@ describe('resolveVideoUrl', () => {
     const stderr =
       "ERROR: [youtube] live1: Sign in to confirm you're not a bot. This helps protect our community.";
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(LIVE_URL);
     await childWired();
     failWith(child, stderr);
@@ -467,7 +486,7 @@ describe('resolveVideoUrl', () => {
   it('maps yt-dlp stderr "Unsupported URL" to ResolveError unsupported', async () => {
     const stderr = 'ERROR: Unsupported URL: https://example.invalid/page';
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     failWith(child, stderr);
@@ -479,7 +498,7 @@ describe('resolveVideoUrl', () => {
 
   it('maps a non-zero exit with unrecognized stderr to ResolveError failed', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     failWith(child, 'ERROR: something exploded internally');
@@ -494,7 +513,7 @@ describe('resolveVideoUrl', () => {
     vi.useFakeTimers();
     try {
       const child = makeChild();
-      spawnMock.mockReturnValue(child);
+      downloadChild = child;
       const pending = resolveVideoUrl(LIVE_URL);
       const rejection = expect(pending).rejects.toMatchObject({ code: 'timeout' });
       await childWired();
@@ -505,7 +524,8 @@ describe('resolveVideoUrl', () => {
       // …and the child's close settles the run as a timeout.
       child.emit('close', null, 'SIGKILL');
       await rejection;
-      expect(spawnMock).toHaveBeenCalledOnce();
+      // One probe spawn + one hung download spawn.
+      expect(spawnMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
@@ -513,7 +533,7 @@ describe('resolveVideoUrl', () => {
 
   it('parses a yt-dlp payload with no usable stream URL as a staged success, not a failure', async () => {
     const child = makeChild();
-    spawnMock.mockReturnValue(child);
+    downloadChild = child;
     const pending = resolveVideoUrl(VOD_URL);
     await childWired();
     succeedWith(child, JSON.stringify({ id: 'x', title: 'Empty', is_live: false }));
@@ -532,45 +552,54 @@ describe('resolveVideoUrl', () => {
     it('uses YTDLP_PATH as the spawned command when set', async () => {
       vi.stubEnv('YTDLP_PATH', '/custom/yt-dlp');
       const child = makeChild();
-      spawnMock.mockReturnValue(child);
+      downloadChild = child;
       const pending = resolveVideoUrl(VOD_URL);
       await childWired();
       succeedWith(child, VOD_FIXTURE);
       await pending;
 
-      expect(spawnMock).toHaveBeenCalledOnce();
-      expect(spawnMock.mock.calls[0][0]).toBe('/custom/yt-dlp');
+      // One probe spawn + one download spawn, both under YTDLP_PATH.
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+      expect(spawnMock.mock.calls[1][0]).toBe('/custom/yt-dlp');
     });
 
     it('falls back to yt-dlp on PATH when YTDLP_PATH is unset', async () => {
       vi.stubEnv('YTDLP_PATH', '');
       const child = makeChild();
-      spawnMock.mockReturnValue(child);
+      downloadChild = child;
       const pending = resolveVideoUrl(VOD_URL);
       await childWired();
       succeedWith(child, VOD_FIXTURE);
       await pending;
 
-      expect(spawnMock).toHaveBeenCalledOnce();
-      expect(spawnMock.mock.calls[0][0]).toBe('yt-dlp');
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+      expect(spawnMock.mock.calls[1][0]).toBe('yt-dlp');
     });
 
     it('falls back to the venv python -m yt_dlp when the yt-dlp probe fails', async () => {
       vi.stubEnv('YTDLP_PYTHON', '/venv/python');
       const child = makeChild();
-      // The pre-flight --version probe: yt-dlp on PATH fails, the venv
+      // The async pre-flight --version probe: yt-dlp on PATH fails, the venv
       // interpreter succeeds — so the venv candidate is selected.
-      spawnSyncMock.mockImplementation((command: string) =>
-        command === 'yt-dlp' ? { status: 1 } : { status: 0 }
-      );
-      spawnMock.mockReturnValue(child);
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        const command = args[0] as string;
+        const argv = args[1] as string[];
+        if (argv.includes('--version')) {
+          const probe = makeChild();
+          queueMicrotask(() => probe.emit('close', command === 'yt-dlp' ? 1 : 0, null));
+          return probe;
+        }
+        return child;
+      });
+      downloadChild = child;
       const pending = resolveVideoUrl(VOD_URL);
       await childWired();
       succeedWith(child, VOD_FIXTURE);
       await pending;
 
-      expect(spawnMock).toHaveBeenCalledOnce();
-      const [command, args] = spawnMock.mock.calls[0] as [string, string[]];
+      // yt-dlp probe (fails) + venv probe (succeeds) + venv download = 3.
+      expect(spawnMock).toHaveBeenCalledTimes(3);
+      const [command, args] = spawnMock.mock.calls[2] as [string, string[]];
       expect(command).toBe('/venv/python');
       expect(args.slice(0, 6)).toEqual([
         '-m',
@@ -584,15 +613,26 @@ describe('resolveVideoUrl', () => {
     });
 
     it('reports failed without any sandboxed run when every candidate fails the pre-flight probe', async () => {
-      spawnSyncMock.mockReturnValue({ status: 1 });
+      // Every async --version probe fails (non-zero exit).
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        const argv = args[1] as string[];
+        const probe = makeChild();
+        if (argv.includes('--version')) {
+          queueMicrotask(() => probe.emit('close', 1, null));
+          return probe;
+        }
+        // Any download spawn would be a bug — there should be none.
+        throw new Error('yt-dlp should not run when the probe fails');
+      });
 
       const error = (await rejectionOf(resolveVideoUrl(VOD_URL))) as ResolveError;
       expect(error).toBeInstanceOf(ResolveError);
       expect(error.code).toBe('failed');
       expect(error.message).toContain('yt-dlp is not available');
-      // Both lookup candidates were probed, but yt-dlp never ran sandboxed.
-      expect(spawnSyncMock).toHaveBeenCalledTimes(2);
-      expect(spawnMock).not.toHaveBeenCalled();
+      // Both lookup candidates were probed, but yt-dlp never ran sandboxed:
+      // every spawn was a --version probe.
+      expect(spawnMock.mock.calls.every(([, argv]) => (argv as string[]).includes('--version'))).toBe(true);
+      expect(spawnSyncMock).not.toHaveBeenCalled();
     });
   });
 });

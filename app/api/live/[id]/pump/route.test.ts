@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { sqlMock, requireWorkspaceMock, requirePublishingConnectionMock, managerMock } =
+const { sqlMock, requireWorkspaceMock, requirePublishingConnectionMock, managerMock, runnerRequestMock, runnerModeMock } =
   vi.hoisted(() => ({
     sqlMock: vi.fn(),
     requireWorkspaceMock: vi.fn(),
@@ -11,6 +11,8 @@ const { sqlMock, requireWorkspaceMock, requirePublishingConnectionMock, managerM
       stop: vi.fn(),
       status: vi.fn(),
     },
+    runnerRequestMock: vi.fn(),
+    runnerModeMock: vi.fn(() => false),
   }));
 
 vi.mock('@/lib/db', () => ({ sql: sqlMock }));
@@ -23,6 +25,11 @@ vi.mock('@/lib/publishing/connection', () => ({
   requirePublishingConnection: requirePublishingConnectionMock,
 }));
 vi.mock('@/lib/facebook-token', () => ({ decryptToken: vi.fn(() => 'decrypted-key') }));
+vi.mock('@/lib/live/runner-config', () => ({
+  runnerMode: runnerModeMock,
+  runnerRequest: runnerRequestMock,
+  RUNNER_UNREACHABLE_ERROR: 'The media runner could not be reached.',
+}));
 vi.mock('@/lib/live/pump', () => ({
   assembleRtmpsUrl: (base: string | null, key: string | null) =>
     base && key ? `${base.replace(/\/$/, '')}/${key}` : null,
@@ -137,7 +144,8 @@ describe('POST /api/live/[id]/pump', () => {
     expect(managerMock.stop).toHaveBeenCalledWith(21);
     const findCall = sqlMock.mock.calls.find((call) => queryText(call).includes('SELECT id, source_url'))!;
     expect(queryText(findCall)).toContain('workspace_id =');
-    expect(findCall.slice(1)).toEqual(['workspace-1', '21', '21']);
+    // findStream binds the id twice more for the ORDER BY disambiguator.
+    expect(findCall.slice(1)).toEqual(['workspace-1', '21', '21', '21']);
     const updateCall = sqlMock.mock.calls.find((call) => queryText(call).includes("SET pump_status = 'stopped'"))!;
     expect(updateCall.slice(1)).toEqual([21, 'workspace-1']);
   });
@@ -150,7 +158,8 @@ describe('POST /api/live/[id]/pump', () => {
     expect(managerMock.stop).not.toHaveBeenCalled();
     const findCall = sqlMock.mock.calls.find((call) => queryText(call).includes('SELECT id, source_url'))!;
     expect(queryText(findCall)).toContain('workspace_id =');
-    expect(findCall.slice(1)).toEqual(['workspace-1', '21', '21']);
+    // findStream binds the id twice more for the ORDER BY disambiguator.
+    expect(findCall.slice(1)).toEqual(['workspace-1', '21', '21', '21']);
   });
 
   it('requires publishing authorization only for starting the pump', async () => {
@@ -225,5 +234,27 @@ describe('start/disconnect serialization', () => {
     expect(managerMock.start).not.toHaveBeenCalled();
     expect(events).toEqual(['stop:21', 'db:stopped', 'disconnect']);
     expect(requirePublishingConnectionMock).toHaveBeenCalledOnce();
+  });
+
+  it('marks the pump failed when the runner answers with a refusal, not just unreachable', async () => {
+    runnerModeMock.mockReturnValue(true);
+    // Runner is reachable but refuses the start (e.g. gate disabled / spawn
+    // refused). That is a definite failure, not "unreachable", so the row
+    // must not be left stranded in 'starting' forever.
+    runnerRequestMock.mockResolvedValue({
+      kind: 'response',
+      status: 503,
+      body: { error: 'isolation is unavailable on this runner' },
+    });
+
+    const response = await pumpRequest('start');
+
+    expect(response.status).toBe(503);
+    const failedUpdate = sqlMock.mock.calls.find((call) =>
+      queryText(call).includes("SET pump_status = 'failed'"),
+    );
+    expect(failedUpdate).toBeDefined();
+    expect(failedUpdate!.slice(1)).toContain('isolation is unavailable on this runner');
+    runnerModeMock.mockReturnValue(false);
   });
 });

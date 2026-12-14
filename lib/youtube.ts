@@ -144,7 +144,7 @@ export async function ensureFreshYouTubeToken(
   await sql`
     UPDATE youtube_connections
     SET access_token = ${encryptYouTubeSecret(fresh.accessToken)},
-        scopes = ${scopes.join(', ')},
+        scopes = ${scopes.join(',')},
         expires_at = ${fresh.expiresAt},
         updated_at = now()
     WHERE workspace_id = ${workspaceId}

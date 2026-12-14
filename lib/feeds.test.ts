@@ -141,6 +141,30 @@ describe("ingestFeed", () => {
     expect(pubDate).toBeNull();
   });
 
+  it("stores null, not Invalid Date, for a malformed pubDate", async () => {
+    parseURL.mockResolvedValue({
+      items: [
+        item,
+        {
+          link: "https://example.com/story-bad-date",
+          title: "Broken Date",
+          pubDate: "not a real date",
+        },
+      ],
+    });
+    useDb([[{ id: 1 }], [{ id: 2 }]]);
+
+    await expect(
+      ingestFeed(feed, { correlationId: "c1", trigger: "cron" })
+    ).resolves.toEqual({ ingested: 2, skipped: 0 });
+
+    const inserts = sqlMock.mock.calls.filter((call) =>
+      (call[0] as TemplateStringsArray).join(" ").includes("INSERT INTO news_items")
+    );
+    const [, , , , , , , pubDate] = inserts[1].slice(1);
+    expect(pubDate).toBeNull();
+  });
+
   it("extracts the thumbnail at ingest and stores it with the item", async () => {
     const withImage = {
       link: "https://example.com/story-a",

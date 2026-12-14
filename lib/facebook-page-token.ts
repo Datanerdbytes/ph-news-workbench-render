@@ -24,7 +24,8 @@ export async function resolvePageToken(
       try {
         return decryptToken(managed[0].access_token);
       } catch {
-        // fall through
+        // fall through to the legacy connection, which may hold a valid token
+        // for the same Page id.
       }
     }
 
@@ -37,8 +38,16 @@ export async function resolvePageToken(
       try {
         return decryptToken(legacy[0].access_token);
       } catch {
-        // fall through
+        // fall through — handled below.
       }
+    }
+
+    // The requested Page exists but its credential is unreadable. Substituting
+    // the primary Page's token would publish to the WRONG Page, so fail here
+    // instead of falling back. Only a genuinely unknown pageId (no row at all)
+    // may fall through to the primary.
+    if (managed[0] || legacy[0]) {
+      return null;
     }
   }
 

@@ -676,21 +676,27 @@ export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<
     const cutoff = new Date(Date.now() - ttlMs).toISOString();
 
     // Find uploads older than the TTL that are not referenced by any live row.
+    // NOT EXISTS, not NOT IN: jsonb_array_elements_text yields SQL NULL for a
+    // JSON null entry, and a single NULL in a NOT IN subquery makes every
+    // comparison UNKNOWN — the sweep would silently delete nothing forever.
     const rows = (await sql`
       DELETE FROM staged_uploads
       WHERE created_at < ${cutoff}
-        AND url NOT IN (
-          SELECT image_url   FROM scheduled_posts WHERE image_url IS NOT NULL
-          UNION ALL
-          SELECT unnest(ARRAY(SELECT jsonb_array_elements_text(image_urls)))
-            FROM scheduled_posts WHERE image_urls IS NOT NULL
-          UNION ALL
-          SELECT blob_url FROM avatar_jobs   WHERE blob_url IS NOT NULL
-          UNION ALL
-          SELECT blob_url FROM download_jobs WHERE blob_url IS NOT NULL
-          UNION ALL
-          SELECT blob_url FROM voiceovers    WHERE blob_url IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM scheduled_posts
+          WHERE image_url = staged_uploads.url
+            OR (
+              image_urls IS NOT NULL
+              AND staged_uploads.url IN (
+                SELECT value
+                FROM jsonb_array_elements_text(image_urls) AS value
+                WHERE value IS NOT NULL
+              )
+            )
         )
+        AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
+        AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
+        AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
       RETURNING url
     `) as unknown as { url: string }[];
 

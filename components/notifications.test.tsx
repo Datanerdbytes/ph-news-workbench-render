@@ -356,14 +356,16 @@ describe("NotificationBell", () => {
 });
 
 describe("NotificationBell load more", () => {
-  it("appends the next page using the last row as the cursor", async () => {
+  it("appends the next page using the oldest row as the cursor", async () => {
+    // The API returns rows newest-first (ORDER BY id DESC), so the cursor is
+    // the last element of the page — here the older row 2, not row 1.
     pollData = {
-      rows: [notif(1), notif(2)],
+      rows: [notif(2), notif(1)],
       unread: 2,
-      nextCursor: 2,
+      nextCursor: 1,
       hasMore: true,
     };
-    moreData = { rows: [notif(3)], unread: 3, nextCursor: null, hasMore: false };
+    moreData = { rows: [notif(0)], unread: 3, nextCursor: null, hasMore: false };
 
     render(<NotificationBell />);
     await flush();
@@ -377,8 +379,8 @@ describe("NotificationBell load more", () => {
     );
     expect(more).toBeDefined();
     expect(String(more![0])).toContain("limit=15");
-    expect(String(more![0])).toContain("before=2");
-    expect(screen.getByText("Notification 3")).toBeInTheDocument();
+    expect(String(more![0])).toContain("before=1");
+    expect(screen.getByText("Notification 0")).toBeInTheDocument();
     // hasMore flipped false — the control goes away.
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
@@ -440,5 +442,34 @@ describe("NotificationBell load more", () => {
     expect(
       screen.getByRole("button", { name: "Load more" })
     ).toBeInTheDocument();
+  });
+
+  it("keeps loaded history when a background poll lands afterwards", async () => {
+    // The user loads an older page, then the 30-second poll replaces the
+    // whole list with only the newest page — the loaded history disappears.
+    // Rows arrive newest-first: the first page is [3,2], the older page is [1].
+    pollData = { rows: [notif(3), notif(2)], unread: 2, nextCursor: 2, hasMore: true };
+    moreData = { rows: [notif(1)], unread: 2, nextCursor: null, hasMore: false };
+
+    render(<NotificationBell />);
+    await flush();
+    await openPanel();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await flush();
+    expect(screen.getByText("Notification 1")).toBeInTheDocument();
+
+    // A poll lands, returning the newest page again — with a new row on top.
+    pollData = { rows: [notif(4), notif(3), notif(2)], unread: 3, nextCursor: 2, hasMore: true };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    // The older row loaded via "Load more" must survive the poll, and the new
+    // row from the poll must appear.
+    expect(screen.getByText("Notification 1")).toBeInTheDocument();
+    expect(screen.getByText("Notification 2")).toBeInTheDocument();
+    expect(screen.getByText("Notification 3")).toBeInTheDocument();
+    expect(screen.getByText("Notification 4")).toBeInTheDocument();
   });
 });

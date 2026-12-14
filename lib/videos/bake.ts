@@ -356,8 +356,13 @@ export async function bakeVideoAnimation(
           playbackStartedAt === null
             ? 0
             : (performance.now() - playbackStartedAt) / 1000;
+        // A voice-over that ends before the footage must not truncate the
+        // video: narration done AND footage done are both required (mirrors
+        // the reels bake's sourceFinished && narrationFinished). Otherwise a
+        // 10s voice-over over a 30s clip would publish a 10s video.
+        const narrationDone = narrationElapsed() >= audioMix.duration - 0.02;
         const timelineDone = hasNarration
-          ? narrationElapsed() >= audioMix.duration - 0.02
+          ? narrationDone && videoEnded
           : holdForAudio
             ? elapsed >= audioMix.duration - 0.02
             : videoEnded;

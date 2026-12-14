@@ -1117,6 +1117,95 @@ describe("ComposePage mute audio", () => {
   });
 });
 
+describe("ComposePage video staging races", () => {
+  it("keeps the newer clip's staged URL when a slower upload resolves late", async () => {
+    await openComposer();
+    // Clip A uploads slowly; clip B is attached while A is still pending and
+    // its upload resolves immediately. A resolving last must NOT overwrite
+    // B's staged URL — that would publish the footage the user replaced.
+    let resolveFirst!: (value: {
+      url: string;
+      pathname: string;
+      contentType: string;
+    }) => void;
+    let uploadCalls = 0;
+    vi.mocked(stageUpload).mockImplementation((pathname) => {
+      uploadCalls += 1;
+      if (uploadCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        url: "https://example.com/clip-b.mp4",
+        pathname: String(pathname),
+        contentType: "video/mp4",
+      });
+    });
+
+    // Attach clip A (upload hangs). Retry once if the story-load effect
+    // clears the attachment before the composer settles.
+    let attached = false;
+    for (let attempt = 0; attempt < 2 && !attached; attempt += 1) {
+      const retryInput = document.querySelector<HTMLInputElement>("#compose-video");
+      expect(retryInput).not.toBeNull();
+      fireEvent.change(retryInput!, {
+        target: { files: [new File(["clip a"], "clip-a.mp4", { type: "video/mp4" })] },
+      });
+      attached = await screen
+        .findByRole("switch", { name: "Mute audio" }, { timeout: 5_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+    }
+    expect(attached).toBe(true);
+    await waitFor(() => expect(stageUpload).toHaveBeenCalledTimes(1));
+
+    // Remove A: the FilePicker remounts, and clip B can be attached while
+    // A's upload is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Remove video" }));
+    await waitFor(() =>
+      expect(document.querySelector("#compose-video")).not.toBeNull(),
+    );
+
+    const input = document.querySelector<HTMLInputElement>("#compose-video")!;
+    fireEvent.change(input, {
+      target: { files: [new File(["clip b"], "clip-b.mp4", { type: "video/mp4" })] },
+    });
+    await waitFor(() => expect(stageUpload).toHaveBeenCalledTimes(2));
+    // Wait for B's upload to resolve and the status to show Video ready.
+    await waitFor(() =>
+      expect(screen.getByText("Video ready")).toBeInTheDocument(),
+    );
+
+    // A's slow upload finally lands AFTER B was staged. With no sequence
+    // guard it overwrites videoUrl with the REMOVED clip's URL.
+    resolveFirst({
+      url: "https://example.com/clip-a.mp4",
+      pathname: "compose/clip-a.mp4",
+      contentType: "video/mp4",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Draft and publish: the request must carry the clip the user attached
+    // last, never the removed one whose upload straggled home.
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Publishing the newer clip." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/publish")).toBe(true),
+    );
+    const request = fetchMock.mock.calls.find(([url]) => url === "/api/publish");
+    expect(JSON.parse(String(request![1]?.body))).toMatchObject({
+      videoUrl: "https://example.com/clip-b.mp4",
+    });
+  });
+});
+
 describe("ComposePage voice-over settings", () => {
   it("loads the saved provider on mount and refreshes it on window focus", async () => {
     await openComposer();

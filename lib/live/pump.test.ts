@@ -64,6 +64,7 @@ import {
   isFacebookIngestUrl,
   REDACTED_KEY,
   redactStreamKey,
+  appendRedactedTail,
   PUBLISHER_SETTLE_GRACE_MS,
   RETRY_BACKOFF_MS,
   STOP_GRACE_MS,
@@ -543,6 +544,29 @@ describe('redactStreamKey', () => {
   it('passes text through when there is no dest to redact against', () => {
     expect(redactStreamKey('anything', null)).toBe('anything');
     expect(redactStreamKey('', DEST)).toBe('');
+  });
+
+  it('redacts a key split across a chunk boundary from the joined tail', () => {
+    // ffmpeg prints long URLs in chunks; the key can straddle two reads.
+    // Per-chunk redaction stores both fragments unredacted (neither half
+    // contains the key), so the joined tail would leak the whole key. The
+    // append must re-redact against the accumulated tail instead.
+    const head = `rtmps://a.live.facebook.com:443/rtmp/${STREAM_KEY.slice(0, 6)}`;
+    const rest = `${STREAM_KEY.slice(6)} failed\n`;
+    const tail = appendRedactedTail('', head, DEST);
+    const joined = appendRedactedTail(tail, rest, DEST);
+    expect(tail).not.toContain(STREAM_KEY);
+    expect(joined).not.toContain(STREAM_KEY);
+    expect(joined).toContain(REDACTED_KEY);
+  });
+
+  it('keeps the tail bounded while redacting across appends', () => {
+    let tail = '';
+    for (let i = 0; i < 50; i += 1) {
+      tail = appendRedactedTail(tail, `x${STREAM_KEY}y\n`, DEST);
+    }
+    expect(tail).not.toContain(STREAM_KEY);
+    expect(tail.length).toBeLessThanOrEqual(8_000);
   });
 });
 

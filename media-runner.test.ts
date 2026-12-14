@@ -487,6 +487,47 @@ describe('POST /preview-media', () => {
 describe('POST /pump/start', () => {
   const okOutcome: PumpStartResult = { ok: true };
 
+  it('resolves an id that matches both facebook_video_id and the serial id to the serial row', async () => {
+    startMock.mockResolvedValueOnce(okOutcome);
+    statusMock.mockReturnValueOnce({
+      running: false,
+      startedAt: null,
+      error: null,
+      retrying: false,
+    });
+    // facebook_video_id 7 belongs to a DIFFERENT stream than serial id 7;
+    // without an ordering policy rows[0] is whichever the planner returns.
+    const otherRow = {
+      id: 99,
+      source_url: 'https://other.example/live.m3u8',
+      source_mode: 'direct',
+      secure_stream_url: 'rtmps://live-api-s.facebook.com:443/rtmp/',
+      stream_key: encryptToken('fb-key-123'),
+      pump_started_at: null,
+    };
+    const { runner, queries } = makeServer((text) => {
+      if (text.includes('FROM live_streams')) {
+        const match = /ORDER BY \(id::text = \$(\d+)\) DESC/.exec(text);
+        return match ? [STREAM_ROW()[0]] : [otherRow];
+      }
+      return [{ pump_started_at: new Date('2026-11-20T01:00:00Z') }];
+    });
+    const port = await listen(runner);
+    try {
+      const result = await client(port, '/pump/start', {
+        token: TOKEN,
+        body: { workspaceId: 'ws-1', streamId: '7' },
+      });
+      expect(result.status).toBe(200);
+      // The winner is the serial-id row, i.e. the query ordered by the exact
+      // id::text match before taking the first row.
+      expect(queries.some((query) => query.text.includes('ORDER BY (id::text ='))).toBe(true);
+    } finally {
+      await runner.close();
+    }
+  });
+
+
   it('starts the pump, writes running, and returns the pump payload', async () => {
     startMock.mockResolvedValueOnce(okOutcome);
     statusMock.mockReturnValueOnce({

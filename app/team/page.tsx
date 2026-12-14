@@ -19,7 +19,8 @@ type Member = {
 };
 
 type Invite = {
-  id: string;
+  // The id IS the join token — the API nulls it for non-owners.
+  id: string | null;
   role: string;
   created_at: string;
   expires_at: string;
@@ -263,24 +264,26 @@ export default function TeamPage() {
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-8 px-2 text-[11px]"
-                          onClick={() => void copyLink(invite.id)}
-                        >
-                          {copied === invite.id ? (
-                            <Check className="size-3" aria-hidden />
-                          ) : (
-                            <Copy className="size-3" aria-hidden />
-                          )}
-                          {copied === invite.id ? "Copied" : "Copy link"}
-                        </Button>
+                        {invite.id && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 px-2 text-[11px]"
+                            onClick={() => void copyLink(invite.id as string)}
+                          >
+                            {copied === invite.id ? (
+                              <Check className="size-3" aria-hidden />
+                            ) : (
+                              <Copy className="size-3" aria-hidden />
+                            )}
+                            {copied === invite.id ? "Copied" : "Copy link"}
+                          </Button>
+                        )}
                         {role === "owner" && (
                           <ConfirmButton
                             size="sm"
                             variant="ghost"
-                            onConfirm={() => revokeInvite(invite.id)}
+                            onConfirm={() => revokeInvite(invite.id as string)}
                             confirmLabel="Confirm revoke"
                             busyLabel="Revoking…"
                             className="h-8 px-2 text-[11px] font-semibold text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
