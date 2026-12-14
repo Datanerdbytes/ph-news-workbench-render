@@ -3,7 +3,8 @@
 Source plan: `docs/plans/video-editor-mvp.md` + user-supplied spec "Build a
 Lightweight Video Editor Inside the Compose Workflow", approved 2026-12-13.
 
-Final state: **249 test files, 3134 passed / 2 skipped**, `tsc --noEmit` clean.
+Final state: **251 test files, 3148 passed / 2 skipped**, `tsc --noEmit` clean;
+E2E `compose-video-editor.spec.ts` passes 2/2 in the authenticated project.
 
 ## Commits
 
@@ -17,6 +18,8 @@ Final state: **249 test files, 3134 passed / 2 skipped**, `tsc --noEmit` clean.
 | `4cd7efc` | 3 | Export parity — frame-aware bake output |
 | `4a1b5db` | 3 | In-editor export with progress, format label, retry |
 | `b3f0d7a` | 4 | Polish — discard guard, frame persistence, E2E |
+| `ac9233c` | docs | Final TDD evidence report |
+| `88d80c7` | limitations | Project recovery, export elapsed hint, E2E |
 
 ## Phase 1a — Full-screen editor + aspect presets
 
@@ -109,13 +112,23 @@ Guarantees:
   full-screen editor → aspect/fit switch → tracks → Back to Compose. Parses
   and registers correctly; requires the seeded E2E auth fixture to run.
 
-## Known limitations (deferred)
+## Known limitations (addressed in `88d80c7`)
 
-- **Full project recovery**: the timeline holds `File` objects and blob URLs
-  that cannot survive a page reload — only the frame is persisted. True project
-  recovery would need IndexedDB + re-staging, beyond MVP scope.
-- **E2E run**: the spec cannot execute locally without the seeded auth fixture;
-  it will run in CI where the DB is seeded.
-- **Export is realtime-capped**: the bake is a MediaRecorder capture, so a 5:56
-  clip takes ~6 min. Documented tradeoff for preview/export parity without a
-  server renderer.
+- **Full project recovery**: **resolved.** The video file and timeline
+  (segments, B-roll Files with placement, styled text overlays) persist to
+  IndexedDB via structured clone (`project-storage.ts` + `use-video-project-draft.ts`),
+  so edits survive a reload. On mount the composer restores them when empty,
+  regenerating B-roll preview URLs. Corrupt or future-version snapshots are
+  rejected; partial payloads recover what they can. `parseTimelineSnapshot` is
+  pure and tested (9 tests); the draft hook mirrors the reels-draft pattern
+  (3 tests); a Compose integration test verifies the restore offer.
+- **E2E run**: **resolved.** `compose-video-editor.spec.ts` now runs and passes
+  in the `authenticated` project: real session (seeded owner via auth.setup),
+  stubbed data APIs, a real 1-second MP4 fixture so the preview element loads
+  its metadata (invalid bytes fired `onError` and hid the Edit video button),
+  and the `hf` storage driver so `/api/stage` resolves to a same-origin URL the
+  spec serves itself. Verified 2/2 passing across repeated runs.
+- **Export is realtime-capped**: **mitigated.** The bake is still a realtime
+  MediaRecorder capture (a 5:56 clip takes ~6 min), but the export button now
+  shows elapsed M:SS alongside the percentage so users can judge how long the
+  render will take. `formatExportElapsed` is pure and tested (4 tests).
