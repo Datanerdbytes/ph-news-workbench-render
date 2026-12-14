@@ -234,11 +234,15 @@ describe("attemptStillOwnsJob", () => {
     expect(await attemptStillOwnsJob(sql, "job-missing", 1)).toBe(false);
   });
 
-  it("treats a query failure as not owned", async () => {
+  it("propagates a query failure instead of treating it as lost ownership", async () => {
     const sql: Sql = (() => {
       throw new Error("down");
     }) as unknown as Sql;
-    expect(await attemptStillOwnsJob(sql, "job-1", 1)).toBe(false);
+    // A transient DB blip is NOT proof another attempt won. Returning false
+    // here would send the caller down the "lost ownership" path, which
+    // deletes the upload this attempt just completed. The failure must
+    // surface so the caller's catch preserves the upload.
+    await expect(attemptStillOwnsJob(sql, "job-1", 1)).rejects.toThrow("down");
   });
 });
 

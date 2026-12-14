@@ -112,7 +112,7 @@ async function flush() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(new Date("2026-11-16T08:00:00Z"));
   vi.stubGlobal("fetch", fetchMock);
   window.history.replaceState({}, "", "/calendar");
@@ -234,6 +234,53 @@ describe("CalendarPage reschedule", () => {
     await waitFor(() =>
       expect(toastMock.success).toHaveBeenCalledWith("Scheduled post moved")
     );
+  });
+
+  it("keeps a valid reschedule valid after the minute clock ticks", async () => {
+    respond([localPost]);
+
+    render(<CalendarPage />);
+    await flush();
+
+    const sidebar = screen
+      .getByRole("heading", { name: "Scheduled" })
+      .closest("section")!;
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: "Reschedule" })
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    // Target 12 minutes ahead of the fake clock (now 08:00 UTC): valid at
+    // open, invalid against a clock slid 3 minutes forward (08:03).
+    const target = new Date(Date.now() + 12 * 60_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const inputValue = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
+    fireEvent.change(within(dialog).getByLabelText("New date and time"), {
+      target: { value: inputValue },
+    });
+    // The 60s clock ticks forward three times (now 00:03 local): the target
+    // is inside the minimum window against the LIVE clock. A naive per-render
+    // recompute would flip this valid value invalid mid-edit; the
+    // snapshot-at-open must keep it valid and schedulable.
+    await act(async () => {
+      vi.advanceTimersByTime(3 * 60_000);
+    });
+    // Sanity: with the snapshot the submit is enabled even though the live
+    // clock has moved inside the minimum window.
+    expect(
+      within(dialog).getByRole("button", { name: "Reschedule" })
+    ).toBeEnabled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reschedule" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/schedule/51",
+        expect.objectContaining({ method: "PATCH" })
+      )
+    );
+    expect(
+      within(dialog).queryByText(/at least|in the future|minutes/i)
+    ).toBeNull();
   });
 
   it("offers reschedule on Facebook-held schedules", async () => {

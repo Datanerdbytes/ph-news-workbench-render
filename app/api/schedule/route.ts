@@ -4,6 +4,7 @@ import { MAX_POST_IMAGES } from "@/lib/facebook";
 import { requireWorkspace, unauthorized } from "@/lib/session";
 import { stripMarkdown } from "@/lib/format";
 import { recordScheduleEvent } from "@/lib/schedule-events";
+import { assertStagedBlob } from "@/lib/storage";
 import {
   assertAvatarCompositeUrl,
   isAvatarCompositeUrl,
@@ -156,6 +157,21 @@ export async function POST(request: Request) {
     } catch {
       return NextResponse.json(
         { error: "The avatar overlay is not a valid staged video." },
+        { status: 400 }
+      );
+    }
+  }
+
+  // A scheduled video without a claimed avatar is downloaded server-side by
+  // the worker at publish time. Prove the URL is a blob this app staged NOW,
+  // at intake — a foreign host would otherwise become a server-side fetch
+  // (DNS rebinding defeats download-time hostname checks).
+  if (videoUrl && !avatarJobId) {
+    try {
+      await assertStagedBlob(videoUrl);
+    } catch {
+      return NextResponse.json(
+        { error: "The video could not be verified against staged uploads." },
         { status: 400 }
       );
     }

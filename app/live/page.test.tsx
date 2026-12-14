@@ -208,6 +208,34 @@ describe('live pump status refresh', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('does not tear down the poll effect when a poll returns unchanged data', async () => {
+    // Each effect run creates a fresh AbortController. Counting them tells
+    // whether the [streams] effect re-runs on every poll even when nothing
+    // changed (churn) — unchanged data must NOT re-run it.
+    let controllers = 0;
+    const realAbort = globalThis.AbortController;
+    class CountingAbortController extends realAbort {
+      constructor() { super(); controllers += 1; }
+    }
+    vi.stubGlobal('AbortController', CountingAbortController);
+    try {
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/live?pollIds=')) return response([stream()]);
+        return response([stream()]);
+      });
+      render(<LivePage />);
+      await flush();
+      const baseline = controllers;
+      await advance(); // first poll, unchanged data
+      await advance(); // second poll, unchanged data
+      expect(controllers - baseline).toBeLessThanOrEqual(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubGlobal('fetch', fetchMock);
+    }
+  });
+
   it('retries transient read failures quietly without losing the running card', async () => {
     fetchMock
       .mockResolvedValueOnce(response([stream()]))

@@ -972,6 +972,40 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     ).rejects.toThrow("Narrated videos are limited to 10 minutes.");
     expect(recorders).toHaveLength(0);
   });
+
+  it("keeps recording the footage after a shorter voice-over finishes", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    // 5-second clip, 2-second voice-over: the bake must not stop at 2s.
+    video.duration = 5;
+    audioClock.currentTime = 10;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+    });
+    await vi.waitFor(() => expect(narrationSources[0]?.start).toHaveBeenCalled());
+
+    // The narration clock runs past the 2s voice-over while the footage is
+    // still mid-clip. Finishing here would publish a 2s video of a 5s clip.
+    audioClock.currentTime = 12.5;
+    video.currentTime = 2.5;
+    now = 2_500;
+    frames.shift()?.(2_500);
+    // Flush microtasks so any early finish() resolves the render promise and
+    // the recorder stops — the assertion below must observe that stop.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(recorders[0].state).toBe("recording");
+
+    // The clip plays out to its end; only then may the bake finish.
+    video.currentTime = 5;
+    now = 5_100;
+    frames.shift()?.(5_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
 });
 
 describe("bakeVideoAnimation validation", () => {

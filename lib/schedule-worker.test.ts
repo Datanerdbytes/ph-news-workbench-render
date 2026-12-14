@@ -719,6 +719,30 @@ describe("publishDuePosts", () => {
       expect(text).toContain("LIMIT 10");
     });
 
+    it("gives in-flight video transfers a stuck window longer than the transfer itself", async () => {
+      useDb({});
+
+      await publishDuePosts({ source: "scheduler" });
+
+      const recoveryQuery = sqlMock.mock.calls.find((call) => {
+        const text = (call[0] as TemplateStringsArray).join(" ");
+        return (
+          text.includes("status = 'publishing'") &&
+          text.includes("FOR UPDATE SKIP LOCKED")
+        );
+      });
+      expect(recoveryQuery).toBeDefined();
+      // A large video spends well over 5 minutes between the claim (which
+      // stamps updated_at) and markPublishStarted — download plus chunked
+      // upload. The stuck threshold must comfortably exceed that window, or
+      // the sweep requeues a row that is still transferring and burns its
+      // attempts toward a duplicate publish.
+      const stuckMinutes = recoveryQuery!
+        .slice(1)
+        .find((param) => typeof param === "number");
+      expect(stuckMinutes).toBeGreaterThanOrEqual(15);
+    });
+
     it("defers a row whose publication cannot be confirmed", async () => {
       useDb({
         stuck: [
@@ -963,6 +987,58 @@ describe("syncNativeSchedules", () => {
     expect(events()[0]).toMatchObject({
       event: "published",
       facebookPostId: "fb_1",
+      metadata: { kind: "post", executor: "facebook" },
+    });
+  });
+
+  it("probes every fanned-out Page before completing the row", async () => {
+    useDb({
+      native: [
+        nativeRow({
+          facebook_post_id: "fb_1",
+          facebook_post_ids: [
+            { ok: true, id: "fb_1", page: { id: "pg1", name: "One" } },
+            { ok: true, id: "fb_2", page: { id: "pg2", name: "Two" } },
+          ],
+        }),
+      ],
+    });
+    vi.mocked(resolvePageToken).mockResolvedValue("tok");
+    // pg1 is live, pg2 still unpublished. The row must NOT be completed:
+    // completing it would tell the workspace every Page published.
+    vi.mocked(isFacebookPostPublished).mockImplementation(async (id) => id === "fb_1");
+
+    await expect(syncNativeSchedules()).resolves.toBe(0);
+    expect(resolvePageToken).toHaveBeenCalledWith("ws1", "pg1");
+    expect(resolvePageToken).toHaveBeenCalledWith("ws1", "pg2");
+    expect(
+      events().some((event) => event.event === "published")
+    ).toBe(false);
+    expect(
+      sqlMock.mock.calls.some((call) =>
+        (call[0] as TemplateStringsArray).join(" ").includes("WITH published AS")
+      )
+    ).toBe(false);
+  });
+
+  it("completes a fanned-out row only once every Page is live", async () => {
+    useDb({
+      native: [
+        nativeRow({
+          facebook_post_id: "fb_1",
+          facebook_post_ids: [
+            { ok: true, id: "fb_1", page: { id: "pg1", name: "One" } },
+            { ok: true, id: "fb_2", page: { id: "pg2", name: "Two" } },
+          ],
+        }),
+      ],
+    });
+    vi.mocked(resolvePageToken).mockResolvedValue("tok");
+    vi.mocked(isFacebookPostPublished).mockResolvedValue(true);
+
+    await expect(syncNativeSchedules()).resolves.toBe(1);
+    expect(events()[0]).toMatchObject({
+      event: "published",
       metadata: { kind: "post", executor: "facebook" },
     });
   });
@@ -1772,6 +1848,30 @@ describe("publishDuePosts video posts", () => {
     expect(resolvePageToken).not.toHaveBeenCalled();
     expect(publishPageVideo).toHaveBeenCalledWith(
       expect.objectContaining({ pageId: "pg1", accessToken: "tok" })
+    );
+  });
+
+  it("publishes a scheduled text post to the Page the row picked, not the primary", async () => {
+    // A text/photo post with page_id set must go to that Page — previously the
+    // else branch always used getPrimaryPage, so it landed on the wrong Page.
+    useDb({
+      claim: [claimedRow({ kind: "post", text: "hello", page_id: "pg2" })],
+    });
+    vi.mocked(getPrimaryPage).mockResolvedValue({
+      pageId: "pg1",
+      token: "tok-primary",
+    });
+    vi.mocked(resolvePageToken).mockResolvedValue("tok-pg2");
+    vi.mocked(publishPagePost).mockResolvedValue({
+      id: "fb_1",
+      permalink: null,
+    });
+
+    await publishDuePosts({ source: "scheduler" });
+
+    expect(resolvePageToken).toHaveBeenCalledWith("ws1", "pg2");
+    expect(publishPagePost).toHaveBeenCalledWith(
+      expect.objectContaining({ pageId: "pg2", accessToken: "tok-pg2" })
     );
   });
 

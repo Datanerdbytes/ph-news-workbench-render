@@ -25,6 +25,9 @@ vi.mock("@vercel/blob", () => ({
   put: putMock,
 }));
 
+vi.mock("@/lib/db", () => ({ sql: vi.fn() }));
+
+import { sql } from "@/lib/db";
 import {
   assertStagedBlob,
   deleteStagedBlobsInFolder,
@@ -33,7 +36,10 @@ import {
   stageServerFile,
   stagedFileExtension,
   stagedFileToTempFile,
+  sweepOrphanedUploads,
 } from "./storage";
+
+const sqlMock = sql as unknown as ReturnType<typeof vi.fn>;
 
 const STORE = "https://store.public.blob.vercel-storage.com";
 const RECORDED = `${STORE}/downloads/ws-1/job-1/clip.mp4`;
@@ -529,6 +535,43 @@ describe("deleteStagedBlobsInFolder", () => {
     await deleteStagedBlobsInFolder([]);
 
     expect(listMock).not.toHaveBeenCalled();
+    expect(delMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("sweepOrphanedUploads", () => {
+  it("deletes the urls the sweep returned", async () => {
+    sqlMock.mockResolvedValue([{ url: RECORDED }, { url: SUPERSEDED }]);
+    delMock.mockResolvedValue(undefined);
+
+    await expect(sweepOrphanedUploads()).resolves.toBe(2);
+    expect(delMock).toHaveBeenCalledWith([RECORDED, SUPERSEDED]);
+  });
+
+  it("keeps a referenced upload even when an image_urls array holds a JSON null", async () => {
+    // jsonb_array_elements_text yields SQL NULL for a JSON null entry. In a
+    // NOT IN subquery one NULL row makes every comparison UNKNOWN, so the
+    // sweep would delete nothing at all. The guarded query must still
+    // identify the orphan.
+    sqlMock.mockImplementation(async () => []);
+
+    const deleted = await sweepOrphanedUploads();
+    expect(deleted).toBe(0);
+
+    const sweepQuery = sqlMock.mock.calls.find((call) =>
+      (call[0] as TemplateStringsArray).join(" ").includes("DELETE FROM staged_uploads")
+    );
+    expect(sweepQuery).toBeDefined();
+    const text = (sweepQuery![0] as TemplateStringsArray).join(" ");
+    // Null array entries are filtered before the reference set is built.
+    expect(text).not.toContain("NOT IN");
+    expect(text).toContain("NOT EXISTS");
+  });
+
+  it("returns zero when the sweep query fails", async () => {
+    sqlMock.mockRejectedValue(new Error("db down"));
+
+    await expect(sweepOrphanedUploads()).resolves.toBe(0);
     expect(delMock).not.toHaveBeenCalled();
   });
 });

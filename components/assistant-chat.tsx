@@ -51,10 +51,12 @@ export function AssistantChat({
   const [busy, setBusy] = useState(false);
   // The draft the edit request was based on; a reply must not overwrite a
   // field that moved on (cleared after a submit, or edited meanwhile).
+  // Updated synchronously during render: an async reply continuation can read
+  // draftRef in the same tick the parent commits a cleared/edited draft,
+  // before ANY effect (passive or layout) flushes. Assigning in render keeps
+  // the ref current at that read, so a stale draft can't match baseDraft.
   const draftRef = useRef(draft);
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
+  draftRef.current = draft;
   const revisionRef = useRef(revision);
   // Synced in a layout effect: a composer replacement queued in the same tick
   // as a reply's continuation must be visible to the check that decides

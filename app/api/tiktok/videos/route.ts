@@ -73,7 +73,14 @@ export async function POST(request: Request) {
     );
   }
 
-  await assertStagedBlob(videoUrl).catch(() => null);
+  try {
+    await assertStagedBlob(videoUrl);
+  } catch {
+    return NextResponse.json(
+      { error: 'The video could not be verified against staged uploads.' },
+      { status: 400 }
+    );
+  }
 
   let token: string;
   try {

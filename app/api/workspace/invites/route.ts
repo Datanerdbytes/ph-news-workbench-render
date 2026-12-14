@@ -17,8 +17,17 @@ export async function GET(request: Request) {
       AND i.expires_at > now()
     ORDER BY i.created_at DESC`;
 
+  // Each invite's id IS its join token, and /api/workspace/accept turns any
+  // token into workspace membership — so only the owner (who can already
+  // mint and revoke invites) may see it. Non-owners keep the row for the
+  // team page's counts but never receive the token itself.
+  const visibleInvites =
+    access.workspace.role === "owner"
+      ? invites
+      : invites.map((invite) => ({ ...invite, id: null }));
+
   return NextResponse.json(
-    { invites, role: access.workspace.role },
+    { invites: visibleInvites, role: access.workspace.role },
     { headers: { "cache-control": "no-store" } }
   );
 }

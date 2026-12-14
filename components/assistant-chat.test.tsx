@@ -142,6 +142,41 @@ describe("AssistantChat", () => {
     ).toBeInTheDocument();
   });
 
+  it("does not refill a draft cleared in the same commit as the reply", async () => {
+    const onDraftChange = vi.fn();
+    const chat = render(
+      <AssistantChat draft="A caption" onDraftChange={onDraftChange} />
+    );
+    await openPanel();
+
+    fireEvent.change(
+      screen.getByLabelText("Ask the assistant to write or revise"),
+      { target: { value: "Punch it up" } }
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send revision request" })
+    );
+    await act(async () => {});
+
+    // The draft is cleared (composer submit) before the reply lands. The
+    // continuation decides whether to apply the reply by reading draftRef; a
+    // passive-effect sync can run after that read, letting a stale draft match
+    // baseDraft and refill the cleared field. draftRef must sync in a layout
+    // effect so it is current by the time the continuation reads it.
+    chat.rerender(<AssistantChat draft="" onDraftChange={onDraftChange} />);
+    // Resolve WITHOUT awaiting act first: the continuation can read draftRef
+    // before passive effects flush, so the sync must not be a passive effect.
+    await act(async () => {
+      resolveChat?.({ ok: true, json: async () => ({ text: "Punchier caption" }) });
+      await Promise.resolve();
+    });
+
+    expect(onDraftChange).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/field changed while the revision ran/)
+    ).toBeInTheDocument();
+  });
+
   it("drops a reply whose composer was replaced", async () => {
     const onDraftChange = vi.fn();
     const chat = render(

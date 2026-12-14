@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   getAvatarJob: vi.fn(),
   heartbeatAvatarJob: vi.fn(),
   recordAvatarSubmission: vi.fn(),
+  unrecordAvatarSubmission: vi.fn(),
   updateAvatarJob: vi.fn(),
 }));
 
@@ -42,6 +43,7 @@ vi.mock("./queue", () => ({
   getAvatarJob: mocks.getAvatarJob,
   heartbeatAvatarJob: mocks.heartbeatAvatarJob,
   recordAvatarSubmission: mocks.recordAvatarSubmission,
+  unrecordAvatarSubmission: mocks.unrecordAvatarSubmission,
   updateAvatarJob: mocks.updateAvatarJob,
 }));
 
@@ -120,6 +122,7 @@ beforeEach(() => {
   mocks.getAvatarJob.mockResolvedValue(job());
   mocks.heartbeatAvatarJob.mockResolvedValue(true);
   mocks.recordAvatarSubmission.mockResolvedValue(true);
+  mocks.unrecordAvatarSubmission.mockResolvedValue(true);
   mocks.updateAvatarJob.mockResolvedValue(true);
 });
 
@@ -506,7 +509,27 @@ describe("failure handling", () => {
       retryable: true,
     });
     expect(mocks.deleteAvatarSynthesis).not.toHaveBeenCalled();
+    expect(mocks.unrecordAvatarSubmission).not.toHaveBeenCalled();
     expect(mocks.rm).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the submission marker when the provider definitely rejects the submission", async () => {
+    const current = job();
+    mocks.getAvatarSynthesis.mockResolvedValue(null);
+    mocks.submitAvatarSynthesis.mockRejectedValue(
+      new AvatarError(502, "avatar_rejected", "The provider rejected the request.", false),
+    );
+
+    await processAvatarJob(current);
+
+    // No synthesis was accepted, so failAvatarJob's unsubmitted-job refund
+    // must apply. Retryable network failures never take this path because
+    // the idempotent PUT may already have reached the provider.
+    expect(mocks.unrecordAvatarSubmission).toHaveBeenCalledWith(current);
+    expect(mocks.failAvatarJob).toHaveBeenCalledWith(current, {
+      message: "The provider rejected the request.",
+      retryable: false,
+    });
   });
 
   it("records terminal provider failure and removes its output", async () => {

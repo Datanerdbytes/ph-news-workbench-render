@@ -46,8 +46,16 @@ import { sweepOrphanedUploads } from "@/lib/storage";
 const MAX_ATTEMPTS = 3;
 /** Wait this long between retries of a failed local publish. */
 const RETRY_BACKOFF_MINUTES = 2;
-/** A post stuck in 'publishing' this long is assumed to have been orphaned. */
-const STUCK_PUBLISHING_MINUTES = 5;
+/**
+ * A post stuck in 'publishing' this long is assumed to have been orphaned.
+ * Between the claim (which stamps updated_at) and markPublishStarted (the
+ * next updated_at refresh) a large video can spend many minutes downloading
+ * and chunk-uploading with no database writes at all. The window must
+ * comfortably exceed the longest expected transfer, or the recovery sweep
+ * requeues a row that is still transferring and burns its attempts toward a
+ * duplicate publish.
+ */
+const STUCK_PUBLISHING_MINUTES = 30;
 /** How long after its slot a Facebook-native item may stay unpublished. */
 const NATIVE_GRACE_MINUTES: Record<string, number> = {
   post: 60,
@@ -331,9 +339,21 @@ export async function publishDuePosts(
           }
         }
       } else {
+        // Text and photo posts go to the Page picked at schedule time, falling
+        // back to the primary Page — the same resolution the video branch uses.
         const primary = await getPrimaryPage(post.workspace_id);
         if (!primary) {
           throw new Error("This workspace has no connected Facebook Page.");
+        }
+        let pageId = primary.pageId;
+        let token = primary.token;
+        if (post.page_id) {
+          const scoped = await resolvePageToken(post.workspace_id, post.page_id);
+          if (!scoped) {
+            throw new Error("That Page is not connected to this workspace.");
+          }
+          pageId = post.page_id;
+          token = scoped;
         }
 
         const storedImages = Array.isArray(post.image_urls)
@@ -343,8 +363,8 @@ export async function publishDuePosts(
             : [];
 
         const result = await publishPagePost({
-          pageId: primary.pageId,
-          accessToken: primary.token,
+          pageId,
+          accessToken: token,
           message: stripMarkdown(post.text),
           images: parseImages(storedImages),
           beforePublish: () =>
@@ -1020,12 +1040,39 @@ export async function syncNativeSchedules(): Promise<number> {
     }
 
     try {
-      const token = await resolvePageToken(row.workspace_id, row.page_id);
-      if (!token) continue;
+      // One scheduled action can cover several Pages. Probe every Page that
+      // accepted the schedule — the row may only be marked published once
+      // EVERY Page's copy went out; probing just the primary would complete
+      // a row whose other Pages never published.
+      const targets = facebookTargets(row);
+      let allPublished = targets.length > 0;
+      let anyUnconfirmed = false;
+      let primaryProbeNull = false;
+      let primaryToken: string | null = null;
+      for (const target of targets) {
+        const token = await resolvePageToken(row.workspace_id, target.pageId);
+        if (!token) {
+          anyUnconfirmed = true;
+          continue;
+        }
+        if (target.postId === postId) primaryToken = token;
+        const published = await detectPublished(
+          row.kind,
+          target.postId,
+          token
+        );
+        if (published !== true) {
+          allPublished = false;
+          if (published === null) {
+            anyUnconfirmed = true;
+            if (target.postId === postId && target.pageId) {
+              primaryProbeNull = true;
+            }
+          }
+        }
+      }
 
-      const published = await detectPublished(row.kind, postId, token);
-
-      if (published === true) {
+      if (allPublished && !anyUnconfirmed) {
         const completion = await completeSchedulePublication({
           id: row.id,
           workspaceId: row.workspace_id,
@@ -1057,20 +1104,38 @@ export async function syncNativeSchedules(): Promise<number> {
         continue;
       }
 
-      if (published === null && row.page_id) {
+      if (primaryProbeNull && row.page_id && primaryToken) {
         // Reel and video container nodes cannot be read at all (bare GETs are
         // refused with code 12), so the probes above stay "unknown" for them.
         // Ask Facebook's own queue instead: once the item leaves
         // /{page}/scheduled_posts, Facebook has released it — past the slot
         // that means it went out, before the slot that it was removed there.
-        const held = await isFacebookStillScheduled(
-          row.page_id,
-          postId,
-          token
-        );
-        if (held === false) {
-          const pastSlot =
-            Date.now() >= new Date(row.scheduled_for).getTime();
+        // For a fanned-out row every unreadable target must be gone from its
+        // queue before the row counts as published; any target still queued
+        // (or unprobed) keeps the row open for the next sweep.
+        const pastSlot = Date.now() >= new Date(row.scheduled_for).getTime();
+        let allGone = true;
+        for (const target of targets) {
+          if (!target.pageId) continue;
+          const token =
+            target.postId === postId && primaryToken
+              ? primaryToken
+              : await resolvePageToken(row.workspace_id, target.pageId);
+          if (!token) {
+            allGone = false;
+            break;
+          }
+          const held = await isFacebookStillScheduled(
+            target.pageId,
+            target.postId,
+            token
+          );
+          if (held !== false) {
+            allGone = false;
+            break;
+          }
+        }
+        if (allGone) {
           if (pastSlot) {
             const completion = await completeSchedulePublication({
               id: row.id,

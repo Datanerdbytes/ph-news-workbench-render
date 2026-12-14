@@ -57,11 +57,11 @@ const reply = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function draft(body: unknown = { newsItemId: 7, language: "en" }) {
+function draft(body: unknown = { newsItemId: 7, language: "en" }, raw = false) {
   return POST(
     new Request("http://localhost/api/draft", {
       method: "POST",
-      body: JSON.stringify(body),
+      body: raw ? String(body) : JSON.stringify(body),
     })
   );
 }
@@ -79,6 +79,11 @@ beforeEach(() => {
 });
 
 describe("POST /api/draft", () => {
+  it("returns 400, not 500, on malformed JSON", async () => {
+    const res = await draft("{bad json", true);
+    expect(res.status).toBe(400);
+  });
+
   it("rewrites from the full article the feed carries, without fetching the page", async () => {
     sqlMock.mockResolvedValueOnce([
       story({

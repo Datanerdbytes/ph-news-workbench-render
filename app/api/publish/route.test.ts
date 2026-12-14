@@ -31,6 +31,10 @@ vi.mock("@/lib/publishing/videos", () => ({
 }));
 vi.mock("@/lib/reel-meta", () => ({ readMp4DurationSecondsFromFile: vi.fn() }));
 vi.mock("@/lib/blob", () => ({ deleteStagedBlobs: vi.fn() }));
+vi.mock("@/lib/storage", () => ({
+  isManagedStagedUrl: vi.fn(() => true),
+  assertStagedBlob: vi.fn(),
+}));
 vi.mock("@/lib/avatar/media", () => ({
   isAvatarCompositeUrl: vi.fn(),
   assertAvatarCompositeUrl: vi.fn(),
@@ -56,6 +60,7 @@ import {
   assertAvatarCompositeUrl,
   isAvatarCompositeUrl,
 } from "@/lib/avatar/media";
+import { assertStagedBlob } from "@/lib/storage";
 import { POST } from "./route";
 
 const sqlMock = sql as unknown as Mock;
@@ -72,6 +77,7 @@ const durationMock = readMp4DurationSecondsFromFile as unknown as Mock;
 const deleteMock = deleteStagedBlobs as unknown as Mock;
 const compositeMock = isAvatarCompositeUrl as unknown as Mock;
 const assertCompositeMock = assertAvatarCompositeUrl as unknown as Mock;
+const assertStagedMock = assertStagedBlob as unknown as Mock;
 
 const access = {
   user: { id: "u1" },
@@ -115,6 +121,7 @@ beforeEach(() => {
   deleteMock.mockResolvedValue(undefined);
   compositeMock.mockReturnValue(false);
   assertCompositeMock.mockResolvedValue(undefined);
+  assertStagedMock.mockResolvedValue(undefined);
   // 1) the connection scopes, 2) the story and its draft, 3) the draft flip.
   sqlMock
     .mockResolvedValueOnce([{ scopes: "pages_manage_posts" }])
@@ -205,6 +212,29 @@ describe("POST /api/publish", () => {
     );
 
     expect(response.status).toBe(500);
+    expect(mirrorMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-avatar video whose staged upload cannot be verified", async () => {
+    // A client-supplied external URL must never reach the server-side fetch:
+    // the staged-blob assertion is the only proof the URL is ours. A public
+    // host that fails verification is refused before any download.
+    assertStagedMock.mockRejectedValueOnce(new Error("not our blob"));
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Video with an unverifiable URL",
+        videoUrl: "https://evil.example.com/rebound.mp4",
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(assertStagedMock).toHaveBeenCalledWith(
+      "https://evil.example.com/rebound.mp4"
+    );
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(videoMock).not.toHaveBeenCalled();
     expect(mirrorMock).not.toHaveBeenCalled();
   });
 

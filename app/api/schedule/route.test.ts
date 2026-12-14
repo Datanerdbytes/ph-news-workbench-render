@@ -19,7 +19,9 @@ vi.mock("@/lib/avatar/media", () => ({
   isAvatarCompositeUrl: vi.fn(),
   assertAvatarCompositeUrl: vi.fn(),
 }));
+vi.mock("@/lib/storage", () => ({ assertStagedBlob: vi.fn() }));
 
+import { assertStagedBlob } from "@/lib/storage";
 import { recordScheduleEvent } from "@/lib/schedule-events";
 import {
   assertAvatarCompositeUrl,
@@ -28,6 +30,7 @@ import {
 import { POST } from "./route";
 
 const sqlMockTyped = sqlMock as unknown as Mock;
+const assertStagedMock = assertStagedBlob as unknown as Mock;
 const access = { user: { id: "u1" }, workspace: { id: "ws1" } };
 
 function queryText(call: unknown[]) {
@@ -65,6 +68,8 @@ beforeEach(() => {
   requireWorkspaceMock.mockResolvedValue(access);
   vi.mocked(isAvatarCompositeUrl).mockReturnValue(false);
   vi.mocked(assertAvatarCompositeUrl).mockResolvedValue(undefined);
+  assertStagedMock.mockReset();
+  assertStagedMock.mockResolvedValue(undefined);
 });
 
 function post(body: Record<string, unknown>) {
@@ -167,6 +172,30 @@ describe("POST /api/schedule", () => {
     expect(insert![5]).toBe("https://store.example/video.mp4");
     expect(insert![6]).toBeNull();
     expect(insert![8]).toBe("video");
+  });
+
+  it("rejects a scheduled video whose staged upload cannot be verified", async () => {
+    // The scheduler downloads image_url later, so the intake must prove the
+    // URL is this app's staged blob now — a foreign host would otherwise be
+    // fetched server-side at publish time.
+    assertStagedMock.mockRejectedValueOnce(new Error("not our blob"));
+    useDb({ newsItem: [{ id: 5 }] });
+
+    const res = await post({
+      text: "hello",
+      scheduledFor: new Date(Date.now() + 3_600_000).toISOString(),
+      newsItemId: 5,
+      videoUrl: "https://evil.example.com/rebound.mp4",
+    });
+    expect(res.status).toBe(400);
+    expect(assertStagedMock).toHaveBeenCalledWith(
+      "https://evil.example.com/rebound.mp4"
+    );
+    expect(
+      sqlMockTyped.mock.calls.some((call) =>
+        queryText(call).includes("INSERT INTO scheduled_posts")
+      )
+    ).toBe(false);
   });
 
   it("atomically claims an avatar and inserts its database URL in one statement", async () => {

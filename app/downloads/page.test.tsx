@@ -279,6 +279,23 @@ describe("Downloads page", () => {
     expect(log).toHaveTextContent("Done: news clip.mp4");
   });
 
+  it("clears a preview failure when the same record is re-selected", async () => {
+    history = [videoJob()];
+    await renderDownloads();
+
+    // The video element failing to load marks this record's preview broken…
+    const video = document.querySelector("video");
+    expect(video).not.toBeNull();
+    fireEvent.error(video!);
+    expect(screen.getByText("Preview unavailable")).toBeInTheDocument();
+
+    // …and re-selecting the same record must retry, not pin the error.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Preview news clip.mp4 in the side panel" }),
+    );
+    expect(screen.queryByText("Preview unavailable")).not.toBeInTheDocument();
+  });
+
   it("keeps the existing video download flow inside its tab", async () => {
     await renderDownloads();
 
@@ -512,6 +529,56 @@ describe("Downloads page", () => {
       ),
     );
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/voiceovers")).toBe(false);
+  });
+
+  it("saves only one library entry when Save to library is double-clicked", async () => {
+    await renderDownloads();
+    fireEvent.click(screen.getByRole("tab", { name: "Voiceover" }));
+    fireEvent.change(screen.getByLabelText("Voiceover script"), {
+      target: { value: "Hello from the newsroom" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate voice-over" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await screen.findByLabelText("Voice-over preview");
+
+    // A slow upload leaves a wide window between the two clicks: `saving`
+    // state alone cannot guard it synchronously.
+    let release!: (value: {
+      url: string;
+      pathname: string;
+      contentType: string;
+    }) => void;
+    stageUploadMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const save = screen.getByRole("button", { name: "Save to library" });
+    fireEvent.click(save);
+    // React 19 flushes discrete-event state updates synchronously, so the
+    // button must be disabled before the second click can reach the handler.
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(stageUploadMock).toHaveBeenCalledTimes(1);
+
+    // The second click must be a no-op: one upload, one library row.
+    release({
+      url: "https://blob.example.com/voiceovers/staged-voiceover.mp3",
+      pathname: "voiceovers/staged-voiceover.mp3",
+      contentType: "audio/mpeg",
+    });
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/voiceovers",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const postCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/voiceovers" && init?.method === "POST",
+    );
+    expect(postCalls).toHaveLength(1);
   });
 
   it("lists a saved voiceover in recent activity with a Download MP3 link beside delete", async () => {

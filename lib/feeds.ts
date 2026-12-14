@@ -400,10 +400,16 @@ export async function ingestFeed(
     for (const { item, link, title, dedupHash } of newStories) {
       const guid = item.guid ?? link;
       const imageUrl = extractItemImage(item) ?? ogImages.get(link) ?? null;
+      // A malformed pubDate parses to Invalid Date, which the driver's
+      // toISOString() rejects — one bad item must not stall the whole feed,
+      // so unparseable dates are stored as null.
+      const parsedDate = item.pubDate ? new Date(item.pubDate) : null;
+      const publishedAt =
+        parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null;
 
       const res = await sql`
         INSERT INTO news_items (feed_id, workspace_id, guid, link, title, summary, image_url, published_at, raw_payload, dedup_hash)
-        VALUES (${feed.id}, ${feed.workspace_id}, ${guid}, ${link}, ${title}, ${item.contentSnippet ?? ''}, ${imageUrl}, ${item.pubDate ? new Date(item.pubDate) : null}, ${JSON.stringify(item)}, ${dedupHash})
+        VALUES (${feed.id}, ${feed.workspace_id}, ${guid}, ${link}, ${title}, ${item.contentSnippet ?? ''}, ${imageUrl}, ${publishedAt}, ${JSON.stringify(item)}, ${dedupHash})
         ON CONFLICT (workspace_id, dedup_hash) DO NOTHING
         RETURNING id
       `;

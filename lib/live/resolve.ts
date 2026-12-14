@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { guardedSpawn, signalProcessTree } from './media-egress';
 import { mediaSandboxAvailability } from './media-sandbox';
@@ -129,6 +129,36 @@ function ytDlpCandidates(url: string): { command: string; args: string[] }[] {
 
 /** The binary at this location could not start at all (ENOENT, EACCES, …). */
 class SpawnUnavailableError extends Error {}
+
+/**
+ * Async `--version` pre-flight: resolves true only when the binary runs and
+ * exits 0. Uses spawn (never spawnSync) so a hung or missing binary cannot
+ * block the request event loop; a hard timeout bounds each probe.
+ */
+function probeYtdlpVersion(command: string, args: string[]): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, [...args, '--version'], { stdio: 'ignore' });
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      resolve(false);
+    }, 15_000);
+    timer.unref?.();
+    child.once('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.once('close', (code: number | null) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
+}
 
 /**
  * Runs one yt-dlp candidate to completion. Spawn failures reject with
@@ -346,15 +376,12 @@ export async function resolveVideoUrl(url: string): Promise<ResolvedVideo> {
   }
 
   // Pick the first yt-dlp candidate that can actually run — a pre-flight
-  // `--version` probe (fixed args, no user input, no sandbox needed).
+  // `--version` probe (fixed args, no user input, no sandbox needed). The
+  // probe runs asynchronously: a spawnSync here would block the request
+  // event loop for up to 15s per candidate while a binary hangs.
   let candidate = null;
   for (const option of ytDlpCandidates(target)) {
-    const probe = spawnSync(
-      option.command,
-      [...option.args.slice(0, -1), '--version'],
-      { timeout: 15_000 }
-    );
-    if (probe.status === 0) {
+    if (await probeYtdlpVersion(option.command, option.args.slice(0, -1))) {
       candidate = option;
       break;
     }

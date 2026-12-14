@@ -143,6 +143,25 @@ export async function recordAvatarSubmission(job: JobOwner): Promise<boolean> {
   return rows.length > 0;
 }
 
+/**
+ * Undo recordAvatarSubmission when the provider definitely refused the
+ * submission (nothing was accepted or spent). Clearing the marker lets
+ * failAvatarJob / recoverStaleAvatarJobs treat the job as never-submitted
+ * and refund the workspace's daily job slot. Fenced on worker_id, attempts,
+ * and status='submitting' exactly like the marker it reverses, so it can
+ * never erase a submission another attempt recorded.
+ */
+export async function unrecordAvatarSubmission(job: JobOwner): Promise<boolean> {
+  const rows = (await sql`
+    UPDATE avatar_jobs
+    SET provider_synthesis_id = NULL, updated_at = now()
+    WHERE id = ${job.id} AND worker_id = ${job.worker_id}
+      AND attempts = ${job.attempts} AND status = 'submitting'
+      AND provider_synthesis_id = id
+    RETURNING id`) as unknown as { id: string }[];
+  return rows.length > 0;
+}
+
 export async function updateAvatarJob(
   job: JobOwner,
   status: Extract<AvatarJobStatus, "submitting" | "running" | "downloading" | "finalizing">,

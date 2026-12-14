@@ -630,8 +630,20 @@ export async function bakeVideoAnimation(
         const aRollDone = hasTimeline
           ? videoEnded || video.currentTime >= aRollSourceStop - 0.02
           : videoEnded;
+        // A voice-over that ends before the footage must not truncate the
+        // video: narration done AND footage done are both required (mirrors
+        // the reels bake's sourceFinished && narrationFinished). Otherwise a
+        // 10s voice-over over a 30s clip would publish a 10s video. When the
+        // render extends past the A-roll (longer narration or a b-roll/text
+        // tail), the wall clock must also reach that full extent.
+        const narrationDone =
+          narrationElapsed() >= audioMix.duration - 0.02;
         const timelineDone = hasNarration
-          ? narrationElapsed() >= renderDuration - 0.02
+          ? narrationDone &&
+            aRollDone &&
+            (renderDuration > timelineSourceDuration
+              ? elapsed >= renderDuration - 0.02
+              : true)
           : holdForAudio
             ? elapsed >= renderDuration - 0.02
             : renderDuration > timelineSourceDuration

@@ -411,6 +411,7 @@ function ComposeWorkspace() {
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [ttsError, setTtsError] = useState('');
   const ttsSequence = useRef(0);
+  const videoStageSequence = useRef(0);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const narrationUrlRef = useRef<string | null>(null);
 
@@ -1183,6 +1184,9 @@ function ComposeWorkspace() {
       setEditorLocked(false);
     }
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    // Invalidate any in-flight stage upload for the previous clip: its late
+    // result must never overwrite the next clip's staged URL.
+    videoStageSequence.current += 1;
     setVideoFile(next);
     setVideoPreviewUrl(next ? URL.createObjectURL(next) : null);
     setVideoUrl(null);
@@ -1767,6 +1771,11 @@ function ComposeWorkspace() {
   }
 
   async function stageVideo(file: File) {
+    // A clip replaced or removed while this upload is still in flight must
+    // not publish its URL over the newer clip's — same sequence-guard pattern
+    // the voice-over and avatar requests use.
+    const stageId = ++videoStageSequence.current;
+    const ownsStage = () => stageId === videoStageSequence.current;
     setVideoStaging(true);
     try {
       const staged = await stageUpload(
@@ -1774,19 +1783,24 @@ function ComposeWorkspace() {
         file,
         {
           contentType: file.type,
-          onUploadProgress: ({ percentage }) => setVideoPct(Math.round(percentage)),
+          onUploadProgress: ({ percentage }) => {
+            if (ownsStage()) setVideoPct(Math.round(percentage));
+          },
         },
       );
-      setVideoUrl(staged.url);
+      if (ownsStage()) setVideoUrl(staged.url);
     } catch (error) {
+      if (!ownsStage()) return;
       setVideoStagingFailed(true);
       toast.error('Video staging failed', {
         description:
           error instanceof Error ? error.message : 'The video could not be staged.',
       });
     } finally {
-      setVideoStaging(false);
-      setVideoPct(null);
+      if (ownsStage()) {
+        setVideoStaging(false);
+        setVideoPct(null);
+      }
     }
   }
 

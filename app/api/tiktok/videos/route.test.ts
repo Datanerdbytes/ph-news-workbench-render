@@ -30,12 +30,14 @@ import { ensureFreshTikTokToken } from "@/lib/tiktok";
 import { recordNativeSchedule } from "@/lib/schedule-mirror";
 import { publishTikTokVideo } from "@/lib/publishing/tiktok";
 import { requirePlatformConnection } from "@/lib/publishing/connection";
+import { assertStagedBlob } from "@/lib/blob";
 import { POST } from "./route";
 
 const requireMock = requirePlatformConnection as unknown as Mock;
 const tokenMock = ensureFreshTikTokToken as unknown as Mock;
 const publishMock = publishTikTokVideo as unknown as Mock;
 const mirrorMock = recordNativeSchedule as unknown as Mock;
+const stagedBlobMock = assertStagedBlob as unknown as Mock;
 
 const access = {
   user: { id: "u1" },
@@ -104,6 +106,16 @@ describe("POST /api/tiktok/videos", () => {
     const response = await POST(post(stagedBody));
 
     expect(response.status).toBe(502);
+    expect(mirrorMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a video whose staged upload cannot be verified", async () => {
+    stagedBlobMock.mockRejectedValueOnce(new Error("not owner"));
+
+    const response = await POST(post(stagedBody));
+
+    expect(response.status).toBe(400);
+    expect(publishMock).not.toHaveBeenCalled();
     expect(mirrorMock).not.toHaveBeenCalled();
   });
 });

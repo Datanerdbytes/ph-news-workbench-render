@@ -26,7 +26,7 @@ import {
   releaseAvatarPublish,
 } from '@/lib/avatar/queue';
 import { deleteStagedBlobs } from '@/lib/blob';
-import { isManagedStagedUrl } from '@/lib/storage';
+import { assertStagedBlob, isManagedStagedUrl } from '@/lib/storage';
 import {
   assertAvatarCompositeUrl,
   isAvatarCompositeUrl,
@@ -212,6 +212,20 @@ export async function POST(request: Request) {
     let published: { id: string; permalink: string | null };
     let kind: 'post' | 'video' = 'post';
     if (videoUrl) {
+      // Without a claimed avatar (whose URL is fenced by the claim above),
+      // the video URL is whatever the client sent. Prove it is a blob this
+      // app staged before the server fetches it — a bare hostname check in
+      // downloadVideoFromUrl cannot stop DNS rebinding onto private hosts.
+      if (!claimedAvatarId) {
+        try {
+          await assertStagedBlob(videoUrl);
+        } catch {
+          return NextResponse.json(
+            { error: 'The video could not be verified against staged uploads.' },
+            { status: 400 }
+          );
+        }
+      }
       // A video attachment turns the post into a video publish with the
       // message as the video's description — Facebook has no text-plus-video
       // feed type. The video streams from storage to a temp file (never the

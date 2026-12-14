@@ -3,7 +3,11 @@ import { requireUser, unauthorized } from '@/lib/session';
 
 export async function POST(req: Request) {
   if (!(await requireUser(req))) return unauthorized();
-  const { prompt } = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body) {
+    return NextResponse.json({ error: 'The request could not be read.' }, { status: 400 });
+  }
+  const { prompt } = body as { prompt?: string };
   const model = process.env.NIM_IMAGE_MODEL ?? 'stabilityai/stable-diffusion-3-medium';
   const res = await fetch(`${process.env.NIM_BASE_URL}/images/generations`, {
     method: 'POST',
