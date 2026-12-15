@@ -8,6 +8,13 @@ import {
   clampOriginalAudioVolume,
   moveAvatarPlacement,
   resizeAvatarPlacement,
+  avatarPlacementToRect,
+  clampVideoPlacement,
+  fitVideoRect,
+  moveVideoPlacement,
+  resizeVideoPlacement,
+  verticalStackPlacements,
+  type VideoPlacement,
 } from "./composition";
 
 describe("avatar composition geometry", () => {
@@ -110,6 +117,84 @@ describe("avatar composition geometry", () => {
         placement.y + avatarPlacementHeight(placement, 16 / 9),
       ).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("converts avatar geometry using the actual portrait frame", () => {
+    expect(
+      avatarPlacementToRect({ x: 0, y: 0.25, width: 0.5 }, 16 / 9, 1080, 1920),
+    ).toEqual({ x: 0.25, y: 0.3291015625, width: 0.5, height: 0.158203125 });
+  });
+
+  it("preserves a placed rectangle's aspect ratio when resizing", () => {
+    const placement: VideoPlacement = { x: 0.3, y: 0.2, width: 0.4, height: 0.2 };
+    const resized = resizeVideoPlacement(
+      placement, 0.2, 0.1,
+      (placement.width * 1080) / (placement.height * 1920),
+      1080, 1920,
+    );
+    expect(resized.width / resized.height).toBeCloseTo(placement.width / placement.height, 6);
+    expect(resized.x).toBeGreaterThanOrEqual(resized.width / 2);
+    expect(resized.y).toBeGreaterThanOrEqual(resized.height / 2);
+  });
+
+  it("keeps moved rectangles and invalid dimensions inside finite frame bounds", () => {
+    const placement: VideoPlacement = { x: 0.5, y: 0.5, width: 0.4, height: 0.3 };
+    expect(moveVideoPlacement(placement, 10, -10)).toEqual({
+      x: 1,
+      y: 0,
+      width: 0.4,
+      height: 0.3,
+    });
+    expect(clampVideoPlacement({ x: NaN, y: Infinity, width: -1, height: 0 })).toEqual({
+      x: 0.5,
+      y: 0.5,
+      width: 1,
+      height: 1,
+    });
+  });
+
+  it("supports moving full-frame media freely while bounded overlays stay visible", () => {
+    const full: VideoPlacement = { x: 0.5, y: 0.5, width: 1, height: 1 };
+    expect(moveVideoPlacement(full, -0.1, 0.1)).toEqual({ x: 0.4, y: 0.6, width: 1, height: 1 });
+    expect(moveVideoPlacement(full, -1, 1, true)).toEqual({ x: 0.5, y: 0.5, width: 1, height: 1 });
+    expect(moveVideoPlacement({ ...full, height: 1.2 }, 0, 0.1, true).height).toBe(1.2);
+  });
+
+  it("resizes unbounded footage without snapping it to full-frame", () => {
+    const placement: VideoPlacement = { x: 0, y: 0.5, width: 0.4, height: 0.1265625 };
+    const resized = resizeVideoPlacement(placement, 0.02, 0, 16 / 9, 1080, 1920);
+    expect(resized.width).toBeGreaterThan(placement.width);
+    expect(resized.height).toBeCloseTo(placement.height * resized.width / placement.width, 6);
+  });
+
+  it("fits landscape media into portrait frame regions without stretching", () => {
+    expect(fitVideoRect(16 / 9, 1080, 1920, 1, 0.5, "contain", 0.5, 0.25)).toEqual({
+      x: 0.5,
+      y: 0.25,
+      width: 1,
+      height: 0.31640625,
+    });
+    expect(fitVideoRect(16 / 9, 1080, 1920, 1, 1, "cover")).toEqual({
+      x: 0.5,
+      y: 0.5,
+      width: 3.1604938271604937,
+      height: 1,
+    });
+  });
+
+  it("stacks the avatar above B-roll in two portrait halves", () => {
+    const stacked = verticalStackPlacements(16 / 9, 16 / 9, 1080, 1920);
+    expect(stacked.avatar).toEqual({ x: 0, y: 0.091796875, width: 1 });
+    expect(stacked.bRoll).toEqual({ x: 0.5, y: 0.75, width: 1, height: 0.31640625 });
+  });
+
+  it("keeps square and tall sources inside their vertical stack halves", () => {
+    const stacked = verticalStackPlacements(1, 1, 1080, 1920);
+    expect(stacked.bRoll.height).toBeLessThanOrEqual(0.5);
+    expect(stacked.bRoll.y - stacked.bRoll.height / 2).toBeGreaterThanOrEqual(0.5);
+    expect(stacked.bRoll.width).toBeLessThan(1);
+    expect(stacked.avatar.y).toBeGreaterThanOrEqual(0);
+    expect(stacked.avatar.y + avatarPlacementHeight(stacked.avatar, 1, 1080, 1920)).toBeLessThanOrEqual(0.5);
   });
 
   it("clamps original audio volume", () => {

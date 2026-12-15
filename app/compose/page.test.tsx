@@ -779,7 +779,10 @@ describe("ComposePage mute audio", () => {
         videoFile: file,
         timeline: {
           aRoll: { trim: null, segments: undefined },
-          bRoll: [],
+          bRoll: [{
+            id: "b-restored", file: new File(["b"], "b.mp4", { type: "video/mp4" }),
+            sourceStartSec: 0, timelineStartSec: 0, durationSec: 1,
+          }],
           texts: [
             {
               id: "t-restored",
@@ -800,6 +803,8 @@ describe("ComposePage mute audio", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
     );
+    const restoredTimeline = videoDraftRestoreMock.mock.calls.at(-1)![0].timeline;
+    expect(restoredTimeline.bRoll[0].previewUrl).toMatch(/^blob:/);
     expect(toastMock.info).toHaveBeenCalledWith(
       "Restored your video edits",
       expect.objectContaining({ description: expect.stringContaining("Recovered") }),
@@ -1326,6 +1331,41 @@ describe("ComposePage mute audio", () => {
       }),
     );
     expect(stripAudioInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("includes the avatar, placement, captions, and audio settings in editor export", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/items") return jsonResponse({ rows: [{ id: 1, title: "Test story", status: "pending", draft_id: null }] });
+      if (url === "/api/workspace") return jsonResponse(workspace);
+      if (url === "/api/avatar/syntheses") return jsonResponse([{
+        id: "avatar-1", avatarId: "meg-formal", voiceId: "en-PH-RosaNeural", speed: 1,
+        text: "Export the avatar composite.", status: "completed", statusMessage: "", progress: 1,
+        videoUrl: "https://example.com/avatar.mp4", outputFormat: "mp4", hasAlpha: false,
+        durationSeconds: 5, error: null, publishState: "ready",
+        createdAt: "2026-12-11T10:00:00.000Z", updatedAt: "2026-12-11T10:01:00.000Z",
+      }]);
+      throw new Error(`Unexpected request: ${url} ${init?.method ?? "GET"}`);
+    });
+    await openComposer();
+    await attachVideo();
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Export the avatar composite." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(new File(["avatar"], "avatar.mp4", { type: "video/mp4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Export MP4" }));
+    await waitFor(() => expect(bakeAndFinalizeVideo).toHaveBeenCalled());
+    expect(bakeAndFinalizeVideo).toHaveBeenCalledWith(expect.objectContaining({
+      avatarUrl: "/api/avatar/syntheses/avatar-1/video",
+      avatarPlacement: expect.objectContaining({ width: expect.any(Number) }),
+      originalAudioVolume: expect.any(Number),
+    }));
   });
 
   it("preserves narration speech while muting the attached footage", async () => {

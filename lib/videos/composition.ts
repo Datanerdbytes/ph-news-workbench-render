@@ -9,6 +9,147 @@ export type AvatarPlacement = {
   width: number;
 };
 
+/** Center-anchored rectangle, normalized to the actual output frame. */
+export type VideoPlacement = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export const DEFAULT_VIDEO_PLACEMENT: VideoPlacement = {
+  x: 0.5,
+  y: 0.5,
+  width: 1,
+  height: 1,
+};
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function clampVideoPlacement(
+  placement: Partial<VideoPlacement> | undefined,
+): VideoPlacement {
+  const invalid =
+    (placement?.width !== undefined && (!(placement.width > 0) || !Number.isFinite(placement.width))) ||
+    (placement?.height !== undefined && (!(placement.height > 0) || !Number.isFinite(placement.height)));
+  const width = invalid ? 1 : clamp(finiteOr(placement?.width ?? 1, 1), 0.05, 16);
+  const height = invalid ? 1 : clamp(finiteOr(placement?.height ?? 1, 1), 0.05, 16);
+  return {
+    width,
+    height,
+    // Video rectangles may extend beyond the frame (cover and freeform crop).
+    x: clamp(finiteOr(placement?.x ?? 0.5, 0.5), 0, 1),
+    y: clamp(finiteOr(placement?.y ?? 0.5, 0.5), 0, 1),
+  };
+}
+
+export function videoPlacementLeft(placement: VideoPlacement): number {
+  return placement.x - placement.width / 2;
+}
+
+export function videoPlacementTop(placement: VideoPlacement): number {
+  return placement.y - placement.height / 2;
+}
+
+export function moveVideoPlacement(
+  placement: VideoPlacement,
+  deltaX: number,
+  deltaY: number,
+  bounded = false,
+): VideoPlacement {
+  if (bounded) {
+    return clampVideoPlacement({
+      ...placement,
+      x: placement.width >= 1 ? placement.x : clamp(placement.x + finiteOr(deltaX, 0), placement.width / 2, 1 - placement.width / 2),
+      y: placement.height >= 1 ? placement.y : clamp(placement.y + finiteOr(deltaY, 0), placement.height / 2, 1 - placement.height / 2),
+    });
+  }
+  return clampVideoPlacement({
+    ...placement,
+    x: placement.x + finiteOr(deltaX, 0),
+    y: placement.y + finiteOr(deltaY, 0),
+  });
+}
+
+/** Resize from the south-east handle while keeping the selected aspect. */
+export function resizeVideoPlacement(
+  placement: VideoPlacement,
+  deltaWidth: number,
+  deltaHeight: number,
+  sourceAspect: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): VideoPlacement {
+  const aspect = Math.max(0.01, finiteOr(sourceAspect, 16 / 9));
+  const widthPerHeight = (canvasWidth * placement.width) /
+    Math.max(0.0001, canvasHeight * placement.height);
+  const widthDelta = (finiteOr(deltaWidth, 0) + finiteOr(deltaHeight, 0) * widthPerHeight) / 2;
+  const maxWidth = Math.min(16, (aspect * canvasHeight * 16) / canvasWidth);
+  const width = clamp(placement.width + widthDelta, Math.min(0.05, maxWidth), maxWidth);
+  const height = (width * canvasWidth) / aspect / canvasHeight;
+  return clampVideoPlacement({
+    ...placement,
+    x: videoPlacementLeft(placement) + width / 2,
+    y: videoPlacementTop(placement) + height / 2,
+    width,
+    height,
+  });
+}
+
+/** Fit/cover a source in a region of the output frame without distortion. */
+export function fitVideoRect(
+  sourceAspect: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  regionWidth = 1,
+  regionHeight = 1,
+  fit: "contain" | "cover" = "contain",
+  centerX = 0.5,
+  centerY = 0.5,
+): VideoPlacement {
+  const aspect = Math.max(0.01, finiteOr(sourceAspect, 16 / 9));
+  const regionAspect = (regionWidth * canvasWidth) / Math.max(1, regionHeight * canvasHeight);
+  const contained = aspect >= regionAspect;
+  const width = fit === "cover"
+    ? contained ? regionHeight * canvasHeight * aspect / canvasWidth : regionWidth
+    : contained ? regionWidth : regionHeight * canvasHeight * aspect / canvasWidth;
+  const height = fit === "cover"
+    ? contained ? regionHeight : regionWidth * canvasWidth / aspect / canvasHeight
+    : contained ? regionWidth * canvasWidth / aspect / canvasHeight : regionHeight;
+  return { x: centerX, y: centerY, width, height };
+}
+
+export function avatarPlacementToRect(
+  placement: AvatarPlacement,
+  avatarAspect: number,
+  canvasWidth = COMPOSITION_WIDTH,
+  canvasHeight = COMPOSITION_HEIGHT,
+): VideoPlacement {
+  const safe = clampAvatarPlacement(placement, avatarAspect, canvasWidth, canvasHeight);
+  const height = avatarPlacementHeight(safe, avatarAspect, canvasWidth, canvasHeight);
+  return { x: safe.x + safe.width / 2, y: safe.y + height / 2, width: safe.width, height };
+}
+
+export function rectToAvatarPlacement(rect: VideoPlacement): AvatarPlacement {
+  const safe = clampVideoPlacement(rect);
+  return { x: videoPlacementLeft(safe), y: videoPlacementTop(safe), width: safe.width };
+}
+
+export function verticalStackPlacements(
+  avatarAspect: number,
+  bRollAspect: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): { avatar: AvatarPlacement; bRoll: VideoPlacement } {
+  const avatarRect = fitVideoRect(avatarAspect, canvasWidth, canvasHeight, 1, 0.5, "contain", 0.5, 0.25);
+  return {
+    avatar: rectToAvatarPlacement(avatarRect),
+    bRoll: fitVideoRect(bRollAspect, canvasWidth, canvasHeight, 1, 0.5, "contain", 0.5, 0.75),
+  };
+}
+
 export type AvatarPlacementPreset =
   | "lower-right"
   | "lower-left"

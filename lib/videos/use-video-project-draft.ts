@@ -7,6 +7,7 @@ import {
   type TimelineSnapshotPayload,
 } from './project-storage';
 import type { EditorTimeline } from './edits';
+import type { AvatarPlacement } from './composition';
 
 const DB_NAME = 'video-project-draft-db';
 const DB_VERSION = 1;
@@ -23,12 +24,14 @@ export type VideoDraftData = {
   version: number;
   videoFile: File | null;
   timeline: TimelineSnapshotPayload;
+  avatarPlacement?: AvatarPlacement;
   savedAt: number;
 };
 
 export type VideoDraftOptions = {
   videoFile: File | null;
   timeline: EditorTimeline;
+  avatarPlacement?: AvatarPlacement;
   hasEdits: boolean;
   onRestore: (draft: VideoDraftData) => void;
   canRestore: () => boolean;
@@ -76,17 +79,17 @@ function isDraftEmpty(videoFile: File | null, hasEdits: boolean): boolean {
  * editor keeps working without persistence.
  */
 export function useVideoProjectDraft(options: VideoDraftOptions) {
-  const { videoFile, timeline, hasEdits, onRestore, canRestore } = options;
+  const { videoFile, timeline, avatarPlacement, hasEdits, onRestore, canRestore } = options;
 
   const restoredRef = useRef(false);
   const [restoreSettled, setRestoreSettled] = useState(false);
   const clearedRef = useRef(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stateRef = useRef({ videoFile, timeline, hasEdits });
+  const stateRef = useRef({ videoFile, timeline, avatarPlacement, hasEdits });
 
   useEffect(() => {
-    stateRef.current = { videoFile, timeline, hasEdits };
-  }, [videoFile, timeline, hasEdits]);
+    stateRef.current = { videoFile, timeline, avatarPlacement, hasEdits };
+  }, [videoFile, timeline, avatarPlacement, hasEdits]);
 
   const saveNow = useCallback(() => {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return;
@@ -107,6 +110,7 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
       version: TIMELINE_SNAPSHOT_VERSION,
       videoFile: state.videoFile,
       timeline: serializeTimeline(state.timeline),
+      avatarPlacement: state.avatarPlacement,
       savedAt: Date.now(),
     };
     void withStore('readwrite', (store) => store.put(draft, VIDEO_DRAFT_KEY)).catch(() => {
@@ -151,7 +155,7 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
     ).finally(() => {
       setRestoreSettled(true);
     });
-  }, [canRestore, restoreDraft, onRestore]);
+  }, [canRestore, restoreDraft, onRestore, avatarPlacement]);
 
   // Debounced auto-save on state changes.
   useEffect(() => {
@@ -161,7 +165,7 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
     return () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
-  }, [restoreSettled, videoFile, timeline, hasEdits, saveNow]);
+  }, [restoreSettled, videoFile, timeline, avatarPlacement, hasEdits, saveNow]);
 
   // Flush on unmount so the newest state survives navigation.
   useEffect(() => {

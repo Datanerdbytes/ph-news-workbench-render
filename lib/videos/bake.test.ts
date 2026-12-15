@@ -1416,6 +1416,20 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     await expect(bake).rejects.toThrow("Recording failed.");
   });
 
+  it("allows a plain video export with an explicit output frame", async () => {
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      frame: { presetId: "9:16", fit: "fit" },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    aRoll.currentTime = 2;
+    aRoll.ended = true;
+    frames.shift()?.(40);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("frame: sizes the canvas to the preset and letterboxes with fit", async () => {
     // Landscape source into a 9:16 frame with fit must letterbox: the footage
     // is height-constrained, leaving empty space above/below.
@@ -1443,6 +1457,33 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     expect(last[4]).toBeCloseTo(607.5, 1);
     expect(last[1]).toBeCloseTo(0, 1);
     // dy = (1920 - 607.5) / 2 = 656.25
+    expect(last[2]).toBeCloseTo(656.25, 1);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("frame: renders A-roll in a custom placement without stretching it", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      frame: { presetId: "9:16", fit: "fit" },
+      timeline: {
+        aRoll: { trim: null, x: 0.5, y: 0.5, width: 1, height: 1 },
+        bRoll: [],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    const last = drawImageCalls.at(-1)!;
+    expect(last[3]).toBeCloseTo(1080, 1);
+    expect(last[4]).toBeCloseTo(607.5, 1);
+    expect(last[1]).toBeCloseTo(0, 1);
     expect(last[2]).toBeCloseTo(656.25, 1);
     recorders[0].onerror?.();
     await expect(bake).rejects.toThrow("Recording failed.");

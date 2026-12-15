@@ -15,7 +15,11 @@ function makeFile(name: string): File {
 function makeTimeline(): EditorTimeline {
   return {
     aRoll: {
-      trim: null,
+      trim: { startSec: 1, endSec: 5 },
+      x: 0.25,
+      y: 0.3,
+      width: 1.5,
+      height: 0.4,
       segments: [
         { id: "a", startSec: 0, endSec: 4 },
         { id: "b", startSec: 10, endSec: 16 },
@@ -31,8 +35,8 @@ function makeTimeline(): EditorTimeline {
         durationSec: 3,
         x: 0.7,
         y: 0.3,
-        width: 0.4,
-        height: 0.3,
+        width: 1.4,
+        height: 1.2,
       },
     ],
     texts: [
@@ -50,6 +54,7 @@ function makeTimeline(): EditorTimeline {
         align: "left",
       },
     ],
+    avatarPlacement: { x: 0, y: 0.1, width: 1 },
   };
 }
 
@@ -93,6 +98,8 @@ describe("parseTimelineSnapshot", () => {
     // previewUrl is regenerated (non-empty, different from the dropped one).
     expect(parsed!.bRoll[0].previewUrl).toMatch(/^blob:/);
     expect(parsed!.bRoll[0].x).toBe(0.7);
+    expect(parsed!.aRoll).toMatchObject({ trim: { startSec: 1, endSec: 5 }, x: 0.25, y: 0.3, width: 1.5, height: 0.4 });
+    expect(parsed!.bRoll[0]).toMatchObject({ width: 1.4, height: 1.2 });
     expect(parsed!.texts[0].align).toBe("left");
   });
 

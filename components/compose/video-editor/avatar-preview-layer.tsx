@@ -1,43 +1,40 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  avatarPlacementHeight,
-  clampAvatarPlacement,
-  type AvatarPlacement,
-} from "@/lib/videos/composition";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_AVATAR_ASPECT = 16 / 9;
 
 /**
- * Non-interactive talking-avatar layer for the editor preview: mirrors the
- * publish-time bake (drawAvatarVideo + avatarPlacementPixels) by stretching
- * the avatar video into its normalized placement box above the footage, texts,
+ * Talking-avatar playback for the editor preview. The parent owns its
+ * aspect-preserving placement box, so preview and bake share geometry.
+ * The avatar composites above the footage, texts,
  * and captions. Playback follows the shared playhead; the layer hides once the
  * avatar runs past its own duration, matching the bake's ended handling.
  */
 export function AvatarPreviewLayer({
   avatarUrl,
-  placement,
   transparent,
   time,
   playing,
+  onAspectChange,
 }: {
   avatarUrl: string;
-  placement: AvatarPlacement;
   transparent: boolean;
   time: number;
   playing: boolean;
+  onAspectChange?: (aspect: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const preview = useAvatarPreview(avatarUrl);
   const [aspect, setAspect] = useState(DEFAULT_AVATAR_ASPECT);
   const [duration, setDuration] = useState(0);
 
-  const safePlacement = clampAvatarPlacement(placement, aspect);
-  const height = avatarPlacementHeight(safePlacement, aspect);
+  useEffect(() => {
+    onAspectChange?.(aspect);
+  }, [aspect, onAspectChange]);
+
   // The bake stops drawing the avatar once its element fires ended, so past
   // the avatar's own length the published output shows only the footage.
   const pastEnd = duration > 0 && time >= duration - 0.05;
@@ -62,13 +59,7 @@ export function AvatarPreviewLayer({
 
   return (
     <div
-      className="pointer-events-none absolute"
-      style={{
-        left: `${safePlacement.x * 100}%`,
-        top: `${safePlacement.y * 100}%`,
-        width: `${safePlacement.width * 100}%`,
-        height: `${height * 100}%`,
-      }}
+      className="pointer-events-none absolute inset-0"
       data-testid="editor-avatar-layer"
     >
       <video

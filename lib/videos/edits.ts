@@ -3,6 +3,12 @@
 // and the editor UI (components/compose/video-editor/) consume them.
 // Framework-agnostic: no React, no DOM beyond the File/Blob types below.
 
+import {
+  clampVideoPlacement,
+  type AvatarPlacement,
+  type VideoPlacement,
+} from "./composition";
+
 export type TrimRange = { startSec: number; endSec: number };
 
 /**
@@ -25,6 +31,11 @@ export type ARollClip = {
    * drafts and callers that only know about `trim` keep working unchanged.
    */
   segments?: ARollSegment[];
+  /** Optional center-anchored footage rectangle in the output frame. */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
 };
 
 export type BRollClip = {
@@ -74,12 +85,6 @@ export type TextOverlay = {
   align?: 'left' | 'center' | 'right';
 };
 
-/** Clamp a normalized placement value into 0..1, rejecting non-finite input. */
-function clamp01(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.min(1, Math.max(0, value));
-}
-
 /**
  * Resolve one B-roll clip's picture-in-picture box from its optional
  * normalized placement. Center-anchored, clamped into the frame, with the
@@ -87,15 +92,15 @@ function clamp01(value: number | undefined, fallback: number): number {
  */
 export function bRollPlacement(
   clip: Pick<BRollClip, 'x' | 'y' | 'width' | 'height'>,
-): { x: number; y: number; width: number; height: number } {
-  const width = clamp01(clip.width, 1);
-  const height = clamp01(clip.height, 1);
-  return {
-    width,
-    height,
-    x: clamp01(clip.x, 0.5),
-    y: clamp01(clip.y, 0.5),
-  };
+): VideoPlacement {
+  return clampVideoPlacement(clip);
+}
+
+/** Legacy A-roll remains full-frame until the user places it explicitly. */
+export function aRollPlacement(
+  clip: Pick<ARollClip, 'x' | 'y' | 'width' | 'height'>,
+): VideoPlacement {
+  return clampVideoPlacement(clip);
 }
 
 /**
@@ -113,6 +118,8 @@ export type EditorTimeline = {
   aRoll: ARollClip;
   bRoll: BRollClip[];
   texts: TextOverlay[];
+  /** Avatar placement participates in layout history and project recovery. */
+  avatarPlacement?: AvatarPlacement;
 };
 
 export const emptyTimeline: EditorTimeline = {
@@ -183,7 +190,7 @@ export function bRollSourceTime(clip: BRollClip, t: number): number {
  * bake because they are no longer one contiguous range.
  */
 export function isTrimOnly(timeline: EditorTimeline): boolean {
-  if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0) return false;
+  if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0 || timeline.aRoll.width !== undefined) return false;
   const segments = timeline.aRoll.segments;
   // Legacy shape: a single trim.
   if (!segments || segments.length === 0) return timeline.aRoll.trim !== null;

@@ -249,6 +249,12 @@ describe("bRollSourceTime", () => {
 });
 
 describe("isTrimOnly", () => {
+  it("requires a real bake when a trimmed clip has custom A-roll geometry", () => {
+    expect(isTrimOnly(makeTimeline({
+      aRoll: { trim: { startSec: 1, endSec: 4 }, x: 0.5, y: 0.5, width: 0.8, height: 0.5 },
+    }))).toBe(false);
+  });
+
   it("is false for an untouched timeline", () => {
     expect(isTrimOnly(emptyTimeline)).toBe(false);
     expect(isTrimOnly(makeTimeline())).toBe(false);

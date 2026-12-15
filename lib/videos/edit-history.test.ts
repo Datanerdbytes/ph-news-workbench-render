@@ -255,6 +255,46 @@ describe("timelinesEqual", () => {
     ).toBe(false);
   });
 
+  it("detects A-roll and B-roll placement changes", () => {
+    const a = makeTimeline({ aRoll: { trim: null, x: 0.5, y: 0.5, width: 0.8, height: 0.8 } });
+    const b = makeTimeline({ aRoll: { trim: null, x: 0.4, y: 0.5, width: 0.8, height: 0.8 } });
+    expect(timelinesEqual(a, b)).toBe(false);
+
+    const clip = makeBRoll({ x: 0.5, y: 0.5, width: 0.4, height: 0.3 });
+    const base = makeTimeline({ bRoll: [clip] });
+    for (const patch of [{ x: 0.6 }, { y: 0.6 }, { width: 0.5 }, { height: 0.4 }]) {
+      expect(timelinesEqual(base, makeTimeline({ bRoll: [{ ...clip, ...patch }] }))).toBe(false);
+    }
+  });
+
+  it("coalesces repeated video placement gestures into one undo step", () => {
+    const clip = makeBRoll({ x: 0.5, y: 0.5 });
+    const initial = makeTimeline({ bRoll: [clip] });
+    let history = createHistory(initial);
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.6 }] }));
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.7 }] }));
+    expect(history.past).toHaveLength(1);
+    expect(undoHistory(history).present.bRoll[0].x).toBe(0.5);
+  });
+
+  it("does not merge separate pointer gestures into one undo step", () => {
+    const clip = makeBRoll({ x: 0.5, y: 0.5 });
+    let history = createHistory(makeTimeline({ bRoll: [clip] }));
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.6 }] }), "first-drag");
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.7 }] }), "first-drag");
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.8 }] }), "second-drag");
+    expect(history.past).toHaveLength(2);
+    expect(undoHistory(history).present.bRoll[0].x).toBe(0.7);
+  });
+
+  it("tracks avatar placement in the timeline document", () => {
+    const initial = makeTimeline();
+    const next = makeTimeline({ avatarPlacement: { x: 0, y: 0.1, width: 1 } });
+    expect(timelinesEqual(initial, next)).toBe(false);
+    expect(isPositionOnlyChange(initial, next)).toBe(true);
+    expect(undoHistory(commitHistory(createHistory(initial), next)).present.avatarPlacement).toBeUndefined();
+  });
+
   it("detects text overlay content, timing, position, and style changes", () => {
     const base = makeTimeline({ texts: [makeText({ id: "t1", text: "Hello" })] });
     const same = makeTimeline({ texts: [makeText({ id: "t1", text: "Hello" })] });
