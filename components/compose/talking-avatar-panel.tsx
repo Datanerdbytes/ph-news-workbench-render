@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Download,
@@ -30,9 +30,19 @@ import {
   ttsVoiceSupportsSpeed,
   type TtsVoiceId,
 } from "@/lib/tts/voices";
+import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import { useAvatarPreview } from "@/lib/videos/use-avatar-preview";
 import { fetchValidatedAvatarBlob } from "@/lib/videos/avatar-video";
+import {
+  cancelAvatarCaptionJob,
+  enqueueAvatarCaptionJob,
+  fetchAvatarCaptionJob,
+  fetchLatestAvatarCaptionJob,
+  triggerAvatarCaptionDownload,
+} from "@/lib/avatar/caption-client";
+import type { PublicAvatarCaptionJob } from "@/lib/avatar/caption-jobs";
 import { downloadVideoFile } from "@/lib/videos/download";
+import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
 import {
   formatAllowanceReset,
   useAvatarUsage,
@@ -60,6 +70,13 @@ type TalkingAvatarPanelProps = {
   onGenerate: () => void;
   onCancel: () => void;
   onRemove: () => void;
+  captionStyleId?: NarrationCaptionStyleId;
+  /**
+   * Whether animated subtitles are toggled on. The captioned render runs
+   * server-side (the worker fetches word timings itself), so this only
+   * gates offering the button — no browser capability is involved.
+   */
+  subtitlesEnabled?: boolean;
 };
 
 function formatAllowanceTime(seconds: number): string {
@@ -88,6 +105,8 @@ export function TalkingAvatarPanel({
   onGenerate,
   onCancel,
   onRemove,
+  captionStyleId,
+  subtitlesEnabled = false,
 }: TalkingAvatarPanelProps) {
   const preview = useAvatarPreview(
     job?.status === "completed" && job.videoUrl
@@ -122,6 +141,44 @@ export function TalkingAvatarPanel({
   );
   const downloadError =
     jobId && downloadState?.jobId === jobId ? downloadState.error : null;
+  const captionedSequence = useRef(0);
+  const captionedDownloadingRef = useRef(false);
+  const pendingCaptionDownloadRef = useRef<string | null>(null);
+  const [captionJob, setCaptionJob] =
+    useState<PublicAvatarCaptionJob | null>(null);
+  const [captionLocalError, setCaptionLocalError] = useState<string | null>(
+    null,
+  );
+  const captionForCurrentJob =
+    jobId && captionJob?.avatarJobId === jobId ? captionJob : null;
+  const captionedActive = Boolean(
+    captionForCurrentJob?.status === "queued" ||
+      captionForCurrentJob?.status === "running",
+  );
+  const captionedProgress = captionForCurrentJob?.progress ?? null;
+  const captionedError =
+    captionLocalError ??
+    (captionForCurrentJob?.status === "failed"
+      ? (captionForCurrentJob.error ?? "The caption render failed.")
+      : null);
+  // Server-side rendering needs no browser capability: any browser can
+  // start/monitor/download the job. The button is offered whenever the
+  // completed transparent job exists and subtitles are on (or a render
+  // for it is already finished/in flight).
+  const canDownloadCaptioned =
+    transparentPreview &&
+    Boolean(job?.videoUrl) &&
+    (subtitlesEnabled ||
+      captionedActive ||
+      captionForCurrentJob?.status === "completed");
+  // Guard for any future voice without word timings: explain the blocker
+  // instead of silently hiding the button. (All current Azure voices,
+  // Dragon HD included, provide SDK word boundaries.)
+  const showHdCaptionHint =
+    transparentPreview &&
+    subtitlesEnabled &&
+    !captionedActive &&
+    Boolean(job && !providerSupportsWordBoundaries("azure", job.voiceId));
 
   // Publish the current job before a fetch continuation can run. State keyed
   // by job id hides the previous download's progress and error immediately.
@@ -129,12 +186,74 @@ export function TalkingAvatarPanel({
     mountedRef.current = true;
     downloadSequence.current += 1;
     downloadingRef.current = false;
+    captionedSequence.current += 1;
+    captionedDownloadingRef.current = false;
+    pendingCaptionDownloadRef.current = null;
     return () => {
       mountedRef.current = false;
       downloadSequence.current += 1;
       downloadingRef.current = false;
+      captionedSequence.current += 1;
+      captionedDownloadingRef.current = false;
+      pendingCaptionDownloadRef.current = null;
     };
   }, [jobId]);
+
+  // Load any existing server render for this job (e.g. started from
+  // another browser) so a finished MOV is immediately downloadable.
+  useEffect(() => {
+    if (!jobId || !transparentPreview || job?.status !== "completed") return;
+    let cancelled = false;
+    const sequence = ++captionedSequence.current;
+    void fetchLatestAvatarCaptionJob(jobId)
+      .then((latest) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          sequence !== captionedSequence.current
+        ) {
+          return;
+        }
+        setCaptionJob(latest);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      captionedSequence.current += 1;
+    };
+  }, [jobId, transparentPreview, job?.status]);
+
+  // Poll while a server render is queued/running; on completion, trigger
+  // the download the user asked for (and only then — never auto-download
+  // a render that was merely discovered on mount).
+  useEffect(() => {
+    const activeId = captionedActive ? captionForCurrentJob?.id : null;
+    if (!activeId) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await fetchAvatarCaptionJob(activeId);
+        if (cancelled || !mountedRef.current) return;
+        setCaptionJob(next);
+        if (
+          next.status === "completed" &&
+          next.downloadUrl &&
+          pendingCaptionDownloadRef.current === next.id
+        ) {
+          pendingCaptionDownloadRef.current = null;
+          triggerAvatarCaptionDownload(next.downloadUrl);
+        }
+      } catch {
+        // Transient poll failures retry on the next tick.
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 3_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [captionedActive, captionForCurrentJob?.id]);
 
   async function downloadAvatar() {
     if (!job?.videoUrl || downloadingRef.current) return;
@@ -176,6 +295,74 @@ export function TalkingAvatarPanel({
       }
     }
   }
+  async function downloadCaptionedAvatar() {
+    if (!job?.videoUrl || captionedDownloadingRef.current) return;
+    // A finished server render downloads immediately, no re-render.
+    if (
+      captionForCurrentJob?.status === "completed" &&
+      captionForCurrentJob.downloadUrl
+    ) {
+      triggerAvatarCaptionDownload(captionForCurrentJob.downloadUrl);
+      return;
+    }
+    if (captionedActive) return;
+    const downloadId = ++captionedSequence.current;
+    const downloadJobId = job.id;
+    const isCurrent = () =>
+      mountedRef.current &&
+      jobId === downloadJobId &&
+      downloadId === captionedSequence.current;
+    captionedDownloadingRef.current = true;
+    setCaptionLocalError(null);
+    try {
+      // The worker fetches word timings itself, renders frames in
+      // headless Chromium, and encodes ProRes 4444 MOV with native
+      // ffmpeg — the tab only polls status (see effect above), which
+      // triggers the download when the render completes.
+      const enqueued = await enqueueAvatarCaptionJob(
+        job.id,
+        captionStyleId ?? "bounce",
+      );
+      if (!isCurrent()) return;
+      pendingCaptionDownloadRef.current = enqueued.id;
+      setCaptionJob(enqueued);
+      if (enqueued.status === "completed" && enqueued.downloadUrl) {
+        pendingCaptionDownloadRef.current = null;
+        triggerAvatarCaptionDownload(enqueued.downloadUrl);
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        setCaptionLocalError(
+          error instanceof Error
+            ? error.message
+            : "The captioned render could not be started.",
+        );
+      }
+    } finally {
+      if (isCurrent()) {
+        captionedDownloadingRef.current = false;
+      }
+    }
+  }
+
+  function cancelCaptionedAvatar() {
+    const target = captionForCurrentJob;
+    if (!target) return;
+    pendingCaptionDownloadRef.current = null;
+    // Optimistic local state so the button re-enables immediately; the
+    // DELETE response (and the next poll) reconciles with the server.
+    setCaptionJob((prev) =>
+      prev && prev.id === target.id
+        ? { ...prev, status: "cancelled", downloadUrl: null }
+        : prev,
+    );
+    void cancelAvatarCaptionJob(target.id)
+      .then((next) => {
+        if (mountedRef.current) setCaptionJob(next);
+      })
+      .catch(() => {});
+  }
+
   const status = busy
     ? "Starting the avatar job…"
     : error
@@ -492,7 +679,7 @@ export function TalkingAvatarPanel({
               variant="outline"
               size="sm"
               onClick={() => void downloadAvatar()}
-              disabled={disabled || busy || downloading}
+              disabled={disabled || busy || downloading || captionedActive}
               className="min-h-11"
             >
               {downloading ? (
@@ -506,13 +693,76 @@ export function TalkingAvatarPanel({
             </Button>
             {transparentPreview ? (
               <p className="text-xs leading-5 text-muted-foreground">
-                WebM keeps the transparent background. Some players show its alpha
-                channel as black; open it in a video editor to see the transparency.
+                WebM keeps the transparent background. Some players and editors
+                (including DaVinci Resolve) show its alpha channel as black;
+                use the ProRes download below for those, or an alpha-aware
+                editor for this WebM.
               </p>
             ) : null}
-            {downloadError && !preview.error ? (
+            {canDownloadCaptioned || captionedActive ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void downloadCaptionedAvatar()}
+                    disabled={disabled || busy || downloading || captionedActive}
+                    aria-busy={captionedActive || undefined}
+                    aria-describedby="avatar-captioned-download-help"
+                    className="min-h-11"
+                  >
+                    {captionedActive ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    ) : (
+                      <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+                    )}
+                    {captionedActive
+                      ? `Rendering avatar with subtitles… ${Math.round((captionedProgress ?? 0) * 100)}%`
+                      : "Download avatar with subtitles (.mov)"}
+                  </Button>
+                  {captionedActive ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={cancelCaptionedAvatar}
+                      disabled={disabled || busy}
+                      className="min-h-11"
+                    >
+                      <X className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Cancel render
+                    </Button>
+                  ) : null}
+                </div>
+                <p
+                  id="avatar-captioned-download-help"
+                  className="text-xs leading-5 text-muted-foreground"
+                >
+                  Rendered on the server with the animated subtitles burned
+                  in and alpha preserved, as a ProRes 4444 MOV for editors
+                  such as DaVinci Resolve or Premiere. Progress updates here
+                  while this page stays open; a finished render stays
+                  available to download.
+                </p>
+              </>
+            ) : null}
+            {captionedError && !preview.error ? (
+              <p role="alert" className="text-xs leading-5 text-destructive">
+                {captionedError}
+              </p>
+            ) : null}
+            {downloadError && !preview.error && !captionedError ? (
               <p role="alert" className="text-xs leading-5 text-destructive">
                 {downloadError}
+              </p>
+            ) : null}
+            {showHdCaptionHint ? (
+              <p className="text-xs leading-5 text-amber-800 dark:text-amber-200">
+                This avatar&apos;s voice has no word timing, so animated
+                subtitles can&apos;t be burned in. Pick a voice with word
+                timing (like Ava or Christopher) above and regenerate — the
+                captioned ProRes download will appear here.
               </p>
             ) : null}
           </div>

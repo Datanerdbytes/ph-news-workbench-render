@@ -2783,6 +2783,8 @@ function ComposeWorkspace() {
                           onGenerate={() => void generateAvatar()}
                           onCancel={() => void cancelAvatar()}
                           onRemove={() => void removeAvatar()}
+                          captionStyleId={captionStyleId}
+                          subtitlesEnabled={subtitlesEnabled}
                         />
                       ) : null}
                       {narrationMode === 'avatar' && avatarReady ? (

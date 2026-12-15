@@ -2,21 +2,39 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicAvatarJob } from "@/lib/avatar/jobs";
+import type { PublicAvatarCaptionJob } from "@/lib/avatar/caption-jobs";
 import type { AvatarUsageSnapshot } from "@/lib/avatar/usage";
 import { TalkingAvatarPanel } from "./talking-avatar-panel";
 
-const { previewState, previewMock, usageMock, fetchBlobMock, downloadMock } =
-  vi.hoisted(() => ({
-    previewState: {
-      url: "blob:validated-avatar" as string | null,
-      error: null as string | null,
-      loading: false,
-    },
-    previewMock: vi.fn(),
-    usageMock: vi.fn(),
-    fetchBlobMock: vi.fn(),
-    downloadMock: vi.fn(),
-  }));
+const {
+  previewState,
+  previewMock,
+  usageMock,
+  fetchBlobMock,
+  downloadMock,
+  enqueueCaptionMock,
+  fetchCaptionMock,
+  latestCaptionMock,
+  cancelCaptionMock,
+  triggerCaptionMock,
+  boundariesSupportMock,
+} = vi.hoisted(() => ({
+  previewState: {
+    url: "blob:validated-avatar" as string | null,
+    error: null as string | null,
+    loading: false,
+  },
+  previewMock: vi.fn(),
+  usageMock: vi.fn(),
+  fetchBlobMock: vi.fn(),
+  downloadMock: vi.fn(),
+  enqueueCaptionMock: vi.fn(),
+  fetchCaptionMock: vi.fn(),
+  latestCaptionMock: vi.fn(),
+  cancelCaptionMock: vi.fn(),
+  triggerCaptionMock: vi.fn(),
+  boundariesSupportMock: vi.fn(() => true),
+}));
 
 vi.mock("@/lib/videos/use-avatar-preview", () => ({
   useAvatarPreview: previewMock,
@@ -28,6 +46,18 @@ vi.mock("@/lib/videos/avatar-video", () => ({
 
 vi.mock("@/lib/videos/download", () => ({
   downloadVideoFile: downloadMock,
+}));
+
+vi.mock("@/lib/avatar/caption-client", () => ({
+  enqueueAvatarCaptionJob: enqueueCaptionMock,
+  fetchAvatarCaptionJob: fetchCaptionMock,
+  fetchLatestAvatarCaptionJob: latestCaptionMock,
+  cancelAvatarCaptionJob: cancelCaptionMock,
+  triggerAvatarCaptionDownload: triggerCaptionMock,
+}));
+
+vi.mock("@/lib/tts/providers", () => ({
+  providerSupportsWordBoundaries: boundariesSupportMock,
 }));
 
 vi.mock("@/lib/avatar/use-avatar-usage", () => ({
@@ -56,6 +86,7 @@ function props(overrides: Record<string, unknown> = {}) {
     onGenerate: vi.fn(),
     onCancel: vi.fn(),
     onRemove: vi.fn(),
+    subtitlesEnabled: true,
     ...overrides,
   };
 }
@@ -78,6 +109,26 @@ const readyJob: PublicAvatarJob = {
   createdAt: "2026-11-26T10:00:00.000Z",
   updatedAt: "2026-11-26T10:01:00.000Z",
 };
+
+function captionJobState(
+  overrides: Partial<PublicAvatarCaptionJob> = {},
+): PublicAvatarCaptionJob {
+  return {
+    id: "cap-1",
+    avatarJobId: "avatar-1",
+    captionStyleId: "bounce",
+    status: "queued",
+    statusMessage: "",
+    progress: 0,
+    fileSize: null,
+    durationSeconds: null,
+    error: null,
+    downloadUrl: null,
+    createdAt: "2026-12-15T10:00:00.000Z",
+    updatedAt: "2026-12-15T10:00:00.000Z",
+    ...overrides,
+  };
+}
 
 function usageSnapshot(
   overrides: Partial<AvatarUsageSnapshot> = {},
@@ -107,6 +158,22 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue(new Blob(["webm"], { type: "video/webm" }));
   downloadMock.mockReset();
+  enqueueCaptionMock.mockReset().mockResolvedValue(
+    captionJobState({ status: "queued", progress: 0, downloadUrl: null }),
+  );
+  fetchCaptionMock.mockReset().mockResolvedValue(
+    captionJobState({
+      status: "completed",
+      progress: 1,
+      downloadUrl: "/api/avatar/captions/cap-1/video",
+    }),
+  );
+  latestCaptionMock.mockReset().mockResolvedValue(null);
+  cancelCaptionMock.mockReset().mockResolvedValue(
+    captionJobState({ status: "cancelled", downloadUrl: null }),
+  );
+  triggerCaptionMock.mockReset();
+  boundariesSupportMock.mockReset().mockReturnValue(true);
 });
 
 afterEach(cleanup);
@@ -372,6 +439,296 @@ describe("TalkingAvatarPanel", () => {
     expect(file.name).toBe("avatar-avatar-1.webm");
     expect(file.type).toBe("video/webm");
   });
+
+  const alphaJob = {
+    ...readyJob,
+    videoUrl: "https://storage.example/avatar.webm",
+    outputFormat: "webm" as const,
+    hasAlpha: true,
+  };
+
+  it("starts a server render on click and downloads when it completes", async () => {
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: alphaJob, captionStyleId: "wave" })}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() =>
+      expect(triggerCaptionMock).toHaveBeenCalledWith(
+        "/api/avatar/captions/cap-1/video",
+      ),
+    );
+    expect(enqueueCaptionMock).toHaveBeenCalledWith("avatar-1", "wave");
+    expect(fetchCaptionMock).toHaveBeenCalledWith("cap-1");
+    // The raw source download stays available alongside the baked one.
+    expect(
+      screen.getByRole("button", { name: "Download avatar (.webm)" }),
+    ).toBeTruthy();
+  });
+
+  it("downloads an already-completed render without re-enqueuing", async () => {
+    latestCaptionMock.mockResolvedValue(
+      captionJobState({
+        status: "completed",
+        progress: 1,
+        downloadUrl: "/api/avatar/captions/cap-1/video",
+      }),
+    );
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    expect(triggerCaptionMock).toHaveBeenCalledWith(
+      "/api/avatar/captions/cap-1/video",
+    );
+    expect(enqueueCaptionMock).not.toHaveBeenCalled();
+  });
+
+  it("shows server render progress on the button", async () => {
+    enqueueCaptionMock.mockResolvedValue(
+      captionJobState({ status: "running", progress: 0.5 }),
+    );
+    fetchCaptionMock.mockResolvedValue(
+      captionJobState({ status: "running", progress: 0.5 }),
+    );
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: /Rendering avatar with subtitles… 50%/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("surfaces an enqueue failure and re-enables the button", async () => {
+    enqueueCaptionMock.mockRejectedValue(
+      new Error("Too many caption renders are already in progress."),
+    );
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Too many caption renders",
+      ),
+    );
+    expect(triggerCaptionMock).not.toHaveBeenCalled();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Download avatar with subtitles (.mov)",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("surfaces a failed server render's error", async () => {
+    enqueueCaptionMock.mockResolvedValue(
+      captionJobState({ status: "queued", progress: 0, downloadUrl: null }),
+    );
+    fetchCaptionMock.mockResolvedValue(
+      captionJobState({
+        status: "failed",
+        progress: null,
+        error: "The speech service returned no usable word timings for this voice.",
+        downloadUrl: null,
+      }),
+    );
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "no usable word timings",
+      ),
+    );
+    expect(triggerCaptionMock).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight server render on request", async () => {
+    enqueueCaptionMock.mockResolvedValue(
+      captionJobState({ status: "queued", progress: 0, downloadUrl: null }),
+    );
+    fetchCaptionMock.mockResolvedValue(
+      captionJobState({ status: "running", progress: 0.3 }),
+    );
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Cancel render/ }),
+    );
+    expect(cancelCaptionMock).toHaveBeenCalledWith("cap-1");
+    expect(
+      await screen.findByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    ).toBeTruthy();
+    expect(triggerCaptionMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores a double-click while a captioned render is being started", async () => {
+    enqueueCaptionMock.mockImplementation(() => new Promise(() => {}));
+    render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
+    const button = screen.getByRole("button", {
+      name: "Download avatar with subtitles (.mov)",
+    });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(enqueueCaptionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not download a render that completes after the job changes", async () => {
+    let resolveEnqueue!: (job: PublicAvatarCaptionJob) => void;
+    enqueueCaptionMock.mockImplementation(
+      () =>
+        new Promise<PublicAvatarCaptionJob>((resolve) => {
+          resolveEnqueue = resolve;
+        }),
+    );
+    const { rerender } = render(
+      <TalkingAvatarPanel {...props({ job: alphaJob })} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() => expect(enqueueCaptionMock).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <TalkingAvatarPanel
+        {...props({ job: { ...alphaJob, id: "avatar-2" } })}
+      />,
+    );
+    await act(async () => {
+      resolveEnqueue(captionJobState({ status: "queued", downloadUrl: null }));
+    });
+    expect(triggerCaptionMock).not.toHaveBeenCalled();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Download avatar with subtitles (.mov)",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("does not download a render that completes after unmount", async () => {
+    let resolveEnqueue!: (job: PublicAvatarCaptionJob) => void;
+    enqueueCaptionMock.mockImplementation(
+      () =>
+        new Promise<PublicAvatarCaptionJob>((resolve) => {
+          resolveEnqueue = resolve;
+        }),
+    );
+    const { unmount } = render(
+      <TalkingAvatarPanel {...props({ job: alphaJob })} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() => expect(enqueueCaptionMock).toHaveBeenCalledTimes(1));
+    unmount();
+
+    await act(async () => {
+      resolveEnqueue(captionJobState({ status: "queued", downloadUrl: null }));
+    });
+    expect(triggerCaptionMock).not.toHaveBeenCalled();
+  });
+
+  it("hides the captioned download for opaque avatars", () => {
+    render(<TalkingAvatarPanel {...props({ job: readyJob })} />);
+    expect(
+      screen.queryByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    ).toBeNull();
+  });
+
+  it("hides the captioned download when subtitles are off", () => {
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: alphaJob, subtitlesEnabled: false })}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: /Download avatar with subtitles/,
+      }),
+    ).toBeNull();
+  });
+
+  it("offers the captioned download in browsers without VP9/alpha preview support (server-rendered)", () => {
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: alphaJob, transparencySupported: false })}
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("explains the missing captioned download when the job voice has no word timing", () => {
+    boundariesSupportMock.mockReturnValue(false);
+    const hdJob = {
+      ...alphaJob,
+      voiceId: "en-US-Adam:DragonHDLatestNeural" as const,
+    };
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: hdJob, subtitlesEnabled: true })}
+      />,
+    );
+    expect(screen.getByText(/no word timing/)).toBeTruthy();
+    expect(screen.getByText(/Pick a voice with word timing/)).toBeTruthy();
+  });
+
+  it("does not show the no-timing hint when subtitles are off", () => {
+    boundariesSupportMock.mockReturnValue(false);
+    const hdJob = {
+      ...alphaJob,
+      voiceId: "en-US-Adam:DragonHDLatestNeural" as const,
+    };
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: hdJob, subtitlesEnabled: false })}
+      />,
+    );
+    expect(screen.queryByText(/no word timing/)).toBeNull();
+  });
+
 
   it("surfaces an avatar download failure until the job changes", async () => {
     fetchBlobMock.mockRejectedValue(new Error("storage offline"));
