@@ -1,0 +1,67 @@
+import { getAvatarCaptionJob } from "@/lib/avatar/caption-queue";
+import { requireWorkspace, unauthorized } from "@/lib/session";
+import { openStagedBlob } from "@/lib/storage";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+const MAX_CAPTION_BYTES = 2 * 1024 * 1024 * 1024;
+
+type Context = { params: Promise<{ jobId: string }> };
+
+export async function GET(request: Request, context: Context) {
+  const access = await requireWorkspace(request);
+  if (!access) return unauthorized();
+  const { jobId } = await context.params;
+  const job = await getAvatarCaptionJob(jobId, access.workspace.id);
+  if (!job || job.status !== "completed" || !job.blob_url) {
+    return Response.json(
+      { error: "Captioned video not found." },
+      { status: 404, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
+  try {
+    const upstream = await openStagedBlob(job.blob_url);
+    if (!upstream.body) throw new Error("The captioned video is empty.");
+    const lengthHeader = upstream.headers.get("content-length");
+    const contentLength = lengthHeader === null ? NaN : Number(lengthHeader);
+    const storedSize = Number(job.file_size);
+    if (
+      (Number.isFinite(contentLength) && contentLength > MAX_CAPTION_BYTES) ||
+      (Number.isFinite(storedSize) && storedSize > MAX_CAPTION_BYTES)
+    ) {
+      await upstream.body?.cancel().catch(() => {});
+      return Response.json(
+        { error: "The captioned video is too large." },
+        { status: 413, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+    const headers = new Headers({
+      "Content-Type": "video/quicktime",
+      "Content-Disposition":
+        `attachment; filename="avatar-${job.avatar_job_id}-subtitles.mov"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (Number.isFinite(contentLength) && contentLength >= 0) {
+      headers.set("Content-Length", String(contentLength));
+    }
+    return new Response(upstream.body, { status: 200, headers });
+  } catch (error) {
+    const missing =
+      error instanceof Error && /does not exist/i.test(error.message);
+    console.error("avatar caption media route failed", { id: jobId, error });
+    return Response.json(
+      {
+        error: missing
+          ? "The captioned video file is no longer available. Render it again."
+          : "The captioned video could not be loaded.",
+      },
+      {
+        status: missing ? 404 : 502,
+        headers: { "Cache-Control": "private, no-store" },
+      },
+    );
+  }
+}
