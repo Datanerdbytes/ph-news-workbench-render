@@ -122,7 +122,7 @@ describe("POST /api/tts", () => {
     expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
   });
 
-  it("uses fixed speed and disables word boundaries for Azure HD voices", async () => {
+  it("uses fixed speed for Azure HD voices but still returns their word boundaries", async () => {
     const speed = await post({
       text: "Hello",
       voiceId: "en-US-Alloy:DragonHDLatestNeural",
@@ -130,15 +130,29 @@ describe("POST /api/tts", () => {
     });
     expect(speed.status).toBe(400);
     expect((await speed.json()).code).toBe("fixed_speed");
+    expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
 
+    // Dragon HD voices emit word-boundary events through the Speech SDK
+    // (verified live), so boundary requests must reach synthesis.
+    synthesizeWorkspaceSpeechMock.mockResolvedValueOnce({
+      audio: new Uint8Array([1, 2, 3]).buffer,
+      voiceId: "en-US-Adam:DragonHDLatestNeural",
+      characters: 5,
+      wordBoundaries: [{ text: "Hello", offsetMs: 0, durationMs: 200 }],
+    });
     const boundaries = await post({
       text: "Hello",
       voiceId: "en-US-Adam:DragonHDLatestNeural",
       includeWordBoundaries: true,
     });
-    expect(boundaries.status).toBe(400);
-    expect((await boundaries.json()).code).toBe("word_boundaries_unsupported");
-    expect(synthesizeWorkspaceSpeechMock).not.toHaveBeenCalled();
+    expect(boundaries.status).toBe(200);
+    expect(boundaries.headers.get("x-tts-word-boundaries")).toBe("1");
+    expect(synthesizeWorkspaceSpeechMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voiceId: "en-US-Adam:DragonHDLatestNeural",
+        includeWordBoundaries: true,
+      }),
+    );
   });
 
   it("normalizes the draft and returns non-cacheable MP3 audio", async () => {

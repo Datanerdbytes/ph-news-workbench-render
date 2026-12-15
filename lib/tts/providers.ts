@@ -281,9 +281,10 @@ export function providerSupportsWordBoundaries(
   if (provider === "elevenlabs") return true;
   if (provider !== "azure") return false;
   const voice = TTS_VOICES.find((entry) => entry.id === voiceId);
-  return (
-    !voice ||
-    !("supportsWordBoundaries" in voice) ||
-    voice.supportsWordBoundaries
-  );
+  // No catalog voice opts out any more (Dragon HD included — verified to
+  // emit SDK word boundaries); the flag stays honored if one ever does.
+  const flag = (
+    voice as { supportsWordBoundaries?: unknown } | undefined
+  )?.supportsWordBoundaries;
+  return flag !== false;
 }

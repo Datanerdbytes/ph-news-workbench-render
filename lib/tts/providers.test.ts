@@ -69,12 +69,14 @@ describe("TTS provider registry", () => {
     expect(
       providerSupportsSpeed("azure", "en-US-Alloy:DragonHDLatestNeural"),
     ).toBe(false);
+    // Dragon HD voices fix speed but do emit SDK word boundaries
+    // (verified live), so animated subtitles are available for them.
     expect(
       providerSupportsWordBoundaries(
         "azure",
         "en-US-Adam:DragonHDLatestNeural",
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("appends configured cloned voices without duplicating built-ins", () => {
