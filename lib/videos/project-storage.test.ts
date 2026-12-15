@@ -16,6 +16,10 @@ function makeTimeline(): EditorTimeline {
   return {
     aRoll: {
       trim: null,
+      x: 0.25,
+      y: 0.3,
+      width: 0.5,
+      height: 0.4,
       segments: [
         { id: "a", startSec: 0, endSec: 4 },
         { id: "b", startSec: 10, endSec: 16 },
@@ -93,6 +97,7 @@ describe("parseTimelineSnapshot", () => {
     // previewUrl is regenerated (non-empty, different from the dropped one).
     expect(parsed!.bRoll[0].previewUrl).toMatch(/^blob:/);
     expect(parsed!.bRoll[0].x).toBe(0.7);
+    expect(parsed!.aRoll).toMatchObject({ x: 0.25, y: 0.3, width: 0.5, height: 0.4 });
     expect(parsed!.texts[0].align).toBe("left");
   });
 

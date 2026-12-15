@@ -34,6 +34,10 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
     aRoll: {
       trim: timeline.aRoll.trim,
       segments: timeline.aRoll.segments,
+      x: timeline.aRoll.x,
+      y: timeline.aRoll.y,
+      width: timeline.aRoll.width,
+      height: timeline.aRoll.height,
     },
     bRoll: timeline.bRoll.map((clip) => {
       // Strip previewUrl — it's session-scoped and meaningless after reload.
@@ -120,6 +124,14 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
     segments: Array.isArray(aRollRaw?.segments)
       ? (aRollRaw!.segments as EditorTimeline["aRoll"]["segments"])
       : undefined,
+    ...(aRollRaw?.x !== undefined || aRollRaw?.y !== undefined || aRollRaw?.width !== undefined || aRollRaw?.height !== undefined
+      ? {
+          x: clamp01(aRollRaw?.x, 0.5),
+          y: clamp01(aRollRaw?.y, 0.5),
+          width: clamp01(aRollRaw?.width, 1),
+          height: clamp01(aRollRaw?.height, 1),
+        }
+      : {}),
   };
 
   const bRoll: BRollClip[] = [];

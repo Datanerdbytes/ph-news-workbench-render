@@ -14,6 +14,7 @@ import {
 } from "@/lib/dialog-a11y";
 import { formatExportElapsed } from "@/lib/videos/export-format";
 import {
+  aRollPlacement,
   activeBRollsAt,
   bRollPlacement,
   bRollSourceTime,
@@ -31,7 +32,13 @@ import {
   undoHistory,
   type EditHistory,
 } from "@/lib/videos/edit-history";
-import type { AvatarPlacement } from "@/lib/videos/composition";
+import {
+  avatarPlacementToRect,
+  rectToAvatarPlacement,
+  verticalStackPlacements,
+  type AvatarPlacement,
+  type VideoPlacement,
+} from "@/lib/videos/composition";
 import {
   ASPECT_RATIO_PRESETS,
   DEFAULT_FRAME,
@@ -48,6 +55,7 @@ import type {
   NarrationCaptionStyleId,
 } from "@/lib/narration-captions";
 import { AvatarPreviewLayer } from "./avatar-preview-layer";
+import { VideoPlacementLayer } from "./video-placement-layer";
 import { CaptionsPreviewLayer } from "./captions-preview-layer";
 import { BRollTrackControls } from "./broll-track-controls";
 import { TextOverlayControls } from "./text-overlay-controls";
@@ -69,6 +77,7 @@ export type VideoEditorProps = {
   /** Generated talking-avatar URL composited above footage/text/captions. */
   avatarUrl?: string;
   avatarPlacement?: AvatarPlacement;
+  onAvatarPlacementChange?: (placement: AvatarPlacement) => void;
   avatarTransparent?: boolean;
   /** Timed subtitle cues; when present the preview draws them like the bake. */
   captionCues?: NarrationCaptionCue[];
@@ -123,6 +132,7 @@ export default function VideoEditor({
   disabled = false,
   avatarUrl,
   avatarPlacement,
+  onAvatarPlacementChange,
   avatarTransparent = false,
   captionCues,
   captionStyleId = "bounce",
@@ -141,6 +151,10 @@ export default function VideoEditor({
   // legacy full-frame clip all follow the same play/pause/seek sync.
   const bRollVideosRef = useRef(new Map<string, HTMLVideoElement>());
   const [selected, setSelected] = useState<TrackSelection | null>(null);
+  const [selectedVideoLayer, setSelectedVideoLayer] = useState<"aRoll" | "avatar" | null>(null);
+  const [aRollAspect, setARollAspect] = useState(16 / 9);
+  const [avatarAspect, setAvatarAspect] = useState(16 / 9);
+  const [bRollAspects, setBRollAspects] = useState<Record<string, number>>({});
   const [timelineTime, setTimelineTime] = useState(0);
   // Keep the latest trim start available to the per-frame loop without a
   // stale closure; the playhead is relative to the trimmed timeline start.
@@ -234,6 +248,12 @@ export default function VideoEditor({
   const frameRatio = aspectPresetRatio(frame.presetId);
   const frameBox = fitFrameBox(previewArea, frameRatio);
   const framePreset = aspectPreset(frame.presetId);
+  const selectedBRollId = selected?.kind === "bRoll" ? selected.id : null;
+  const stackClip = timeline.bRoll.find((clip) => clip.id === selectedBRollId) ?? timeline.bRoll[0];
+  const canStack = Boolean(
+    avatarPlacement && onAvatarPlacementChange && stackClip &&
+    (frame.presetId === "9:16" || frame.presetId === "4:5"),
+  );
   // Fit letterboxes the footage; fill crops it. Shared by both video layers
   // so the composite matches the frame it is baked into.
   const fitClass =
@@ -361,6 +381,31 @@ export default function VideoEditor({
     // one undo step instead of one entry per frame.
     setHistory((current) => commitPosition(current, next));
     onChange(next);
+  }
+
+  function updateVideoPlacement(next: EditorTimeline) {
+    setHistory((current) => commitPosition(current, next));
+    onChange(next);
+  }
+
+  function updateAvatarRect(rect: VideoPlacement) {
+    onAvatarPlacementChange?.(rectToAvatarPlacement(rect));
+  }
+
+  function applyVerticalStack() {
+    const clip = stackClip;
+    if (!clip || !avatarPlacement || !onAvatarPlacementChange) return;
+    const stacked = verticalStackPlacements(
+      avatarAspect,
+      bRollAspects[clip.id] ?? 16 / 9,
+      framePreset.width,
+      framePreset.height,
+    );
+    onAvatarPlacementChange(stacked.avatar);
+    handleTimelineChange({
+      ...timeline,
+      bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...stacked.bRoll } : item),
+    }, { kind: "bRoll", id: clip.id });
   }
 
   /** Handle Ctrl/Cmd+Z (undo) and Ctrl/Cmd+Shift+Z or Ctrl+Y (redo). */
@@ -533,32 +578,58 @@ export default function VideoEditor({
                 }}
                 data-testid="editor-preview"
               >
-                {/* A-roll base layer */}
-                <video
-                  ref={aRollPreviewRef}
-                  src={aRollUrl}
-                  playsInline
-                  preload="metadata"
-                  muted
-                  className={`h-full w-full ${fitClass}`}
-                  aria-label="Edited video preview"
-                />
+                {/* A-roll base layer: legacy full-frame, or a freeform placement. */}
+                <VideoPlacementLayer
+                  label="A-roll"
+                  placement={aRollPlacement(timeline.aRoll)}
+                  sourceAspect={aRollAspect}
+                  canvasWidth={framePreset.width}
+                  canvasHeight={framePreset.height}
+                  disabled={disabled}
+                  selected={selectedVideoLayer === "aRoll"}
+                  onSelect={() => setSelectedVideoLayer("aRoll")}
+                  onChange={(placement) => updateVideoPlacement({
+                    ...timeline,
+                    aRoll: { ...timeline.aRoll, ...placement },
+                  })}
+                >
+                  <video
+                    ref={aRollPreviewRef}
+                    src={aRollUrl}
+                    playsInline
+                    preload="metadata"
+                    muted
+                    className={`pointer-events-none h-full w-full ${fitClass}`}
+                    aria-label="Edited video preview"
+                    onLoadedMetadata={(event) => {
+                      const video = event.currentTarget;
+                      if (video.videoWidth > 0 && video.videoHeight > 0) {
+                        setARollAspect(video.videoWidth / video.videoHeight);
+                      }
+                    }}
+                  />
+                </VideoPlacementLayer>
                 {/* Active B-roll layers, bottom-to-top in array order. */}
                 {activeBRolls.map((clip) => {
                   const placement = bRollPlacement(clip);
                   const isFullFrame =
                     placement.width >= 1 && placement.height >= 1;
                   return (
-                    <div
+                    <VideoPlacementLayer
                       key={clip.id}
-                      data-testid={`b-roll-layer-${clip.id}`}
-                      className="absolute"
-                      style={{
-                        left: `${(placement.x - placement.width / 2) * 100}%`,
-                        top: `${(placement.y - placement.height / 2) * 100}%`,
-                        width: `${placement.width * 100}%`,
-                        height: `${placement.height * 100}%`,
-                      }}
+                      testId={`b-roll-layer-${clip.id}`}
+                      label="B-roll"
+                      placement={placement}
+                      sourceAspect={bRollAspects[clip.id] ?? 16 / 9}
+                      canvasWidth={framePreset.width}
+                      canvasHeight={framePreset.height}
+                      disabled={disabled}
+                      selected={selectedBRollId === clip.id}
+                      onSelect={() => setSelected({ kind: "bRoll", id: clip.id })}
+                      onChange={(next) => updateVideoPlacement({
+                        ...timeline,
+                        bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...next } : item),
+                      })}
                     >
                       <video
                         ref={(el) => {
@@ -569,13 +640,19 @@ export default function VideoEditor({
                         playsInline
                         preload="auto"
                         muted
-                        className={`h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
+                        className={`pointer-events-none h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
                         aria-label="B-roll preview"
+                        onLoadedMetadata={(event) => {
+                          const video = event.currentTarget;
+                          if (video.videoWidth > 0 && video.videoHeight > 0) {
+                            setBRollAspects((current) => ({ ...current, [clip.id]: video.videoWidth / video.videoHeight }));
+                          }
+                        }}
                         onLoadedData={(event) => {
                           event.currentTarget.currentTime = bRollSourceTime(clip, timelineTime);
                         }}
                       />
-                    </div>
+                    </VideoPlacementLayer>
                   );
                 })}
                 {/* Text overlay layer */}
@@ -595,13 +672,26 @@ export default function VideoEditor({
                 ) : null}
                 {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
                 {avatarUrl && avatarPlacement ? (
-                  <AvatarPreviewLayer
-                    avatarUrl={avatarUrl}
-                    placement={avatarPlacement}
-                    transparent={avatarTransparent}
-                    time={timelineTime}
-                    playing={playing}
-                  />
+                  <VideoPlacementLayer
+                    label="avatar"
+                    placement={avatarPlacementToRect(avatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
+                    sourceAspect={avatarAspect}
+                    canvasWidth={framePreset.width}
+                    canvasHeight={framePreset.height}
+                    disabled={disabled || !onAvatarPlacementChange}
+                    selected={selectedVideoLayer === "avatar"}
+                    bounded
+                    onSelect={() => setSelectedVideoLayer("avatar")}
+                    onChange={updateAvatarRect}
+                  >
+                    <AvatarPreviewLayer
+                      avatarUrl={avatarUrl}
+                      transparent={avatarTransparent}
+                      time={timelineTime}
+                      playing={playing}
+                      onAspectChange={setAvatarAspect}
+                    />
+                  </VideoPlacementLayer>
                 ) : null}
               </div>
             </div>
@@ -624,9 +714,32 @@ export default function VideoEditor({
               <h3 className="text-sm font-semibold">A-roll trim</h3>
               <p className="text-xs text-muted-foreground">{trimLabel}</p>
               <p className="text-xs leading-5 text-muted-foreground">
-                Drag the handles on the A-roll track to trim.
+                Drag the handles on the A-roll track to trim. Select a video layer to move or resize it.
               </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || timeline.aRoll.width === undefined}
+                onClick={() => handleTimelineChange({
+                  ...timeline,
+                  aRoll: { ...timeline.aRoll, x: undefined, y: undefined, width: undefined, height: undefined },
+                })}
+              >
+                Reset A-roll placement
+              </Button>
             </section>
+            {canStack ? (
+              <section aria-label="Vertical layout" className="space-y-2">
+                <h3 className="text-sm font-semibold">Vertical layout</h3>
+                <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={applyVerticalStack}>
+                  Stack avatar over B-roll
+                </Button>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Fits the avatar and selected B-roll into the top and bottom halves without stretching.
+                </p>
+              </section>
+            ) : null}
             <BRollTrackControls
               timeline={timeline}
               onChange={handleTimelineChange}

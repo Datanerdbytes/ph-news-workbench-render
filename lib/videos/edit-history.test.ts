@@ -255,6 +255,28 @@ describe("timelinesEqual", () => {
     ).toBe(false);
   });
 
+  it("detects A-roll and B-roll placement changes", () => {
+    const a = makeTimeline({ aRoll: { trim: null, x: 0.5, y: 0.5, width: 0.8, height: 0.8 } });
+    const b = makeTimeline({ aRoll: { trim: null, x: 0.4, y: 0.5, width: 0.8, height: 0.8 } });
+    expect(timelinesEqual(a, b)).toBe(false);
+
+    const clip = makeBRoll({ x: 0.5, y: 0.5, width: 0.4, height: 0.3 });
+    const base = makeTimeline({ bRoll: [clip] });
+    for (const patch of [{ x: 0.6 }, { y: 0.6 }, { width: 0.5 }, { height: 0.4 }]) {
+      expect(timelinesEqual(base, makeTimeline({ bRoll: [{ ...clip, ...patch }] }))).toBe(false);
+    }
+  });
+
+  it("coalesces repeated video placement gestures into one undo step", () => {
+    const clip = makeBRoll({ x: 0.5, y: 0.5 });
+    const initial = makeTimeline({ bRoll: [clip] });
+    let history = createHistory(initial);
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.6 }] }));
+    history = commitPosition(history, makeTimeline({ bRoll: [{ ...clip, x: 0.7 }] }));
+    expect(history.past).toHaveLength(1);
+    expect(undoHistory(history).present.bRoll[0].x).toBe(0.5);
+  });
+
   it("detects text overlay content, timing, position, and style changes", () => {
     const base = makeTimeline({ texts: [makeText({ id: "t1", text: "Hello" })] });
     const same = makeTimeline({ texts: [makeText({ id: "t1", text: "Hello" })] });

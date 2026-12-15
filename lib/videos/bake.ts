@@ -13,6 +13,7 @@ import {
 import {
   DEFAULT_AVATAR_PLACEMENT,
   type AvatarPlacement,
+  type VideoPlacement,
 } from './composition';
 import { ASPECT_RATIO_PRESETS, type VideoFrame } from './frame';
 import {
@@ -31,6 +32,7 @@ import {
   type VideoAttachment,
 } from './presets';
 import {
+  aRollPlacement,
   activeBRollAt,
   activeBRollsAt,
   activeTextsAt,
@@ -109,6 +111,32 @@ function drawFootage(
   const dw = vw * scale;
   const dh = vh * scale;
   ctx.drawImage(video, (box.w - dw) / 2, (box.h - dh) / 2, dw, dh);
+}
+
+/** Draw a source inside a normalized rectangle without changing its aspect. */
+export function drawPlacedVideo(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  placement: VideoPlacement,
+  box: AnimationBox,
+  fit: "contain" | "cover" = "contain",
+  zoom = 1,
+): void {
+  const dw = placement.width * box.w;
+  const dh = placement.height * box.h;
+  const dx = (placement.x - placement.width / 2) * box.w;
+  const dy = (placement.y - placement.height / 2) * box.h;
+  const vw = video.videoWidth || 16;
+  const vh = video.videoHeight || 9;
+  const scale = (fit === "contain" ? Math.min(dw / vw, dh / vh) : Math.max(dw / vw, dh / vh)) * zoom;
+  const sw = vw * scale;
+  const sh = vh * scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dx, dy, dw, dh);
+  ctx.clip();
+  ctx.drawImage(video, dx + (dw - sw) / 2, dy + (dh - sh) / 2, sw, sh);
+  ctx.restore();
 }
 
 /**
@@ -356,9 +384,9 @@ export async function bakeVideoAnimation(
   const trim = timeline?.aRoll.trim ?? null;
   const hasSegments = Boolean(timeline?.aRoll.segments?.length);
   const hasTimeline = Boolean(
-    timeline && (trim || hasSegments || timeline.bRoll.length || timeline.texts.length),
+    timeline && (trim || hasSegments || timeline.bRoll.length || timeline.texts.length || timeline.aRoll.width !== undefined),
   );
-  if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio && !hasTimeline) {
+  if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio && !hasTimeline && !frame) {
     throw new Error('Unknown animation preset.');
   }
 
@@ -440,6 +468,13 @@ export async function bakeVideoAnimation(
     video.src = '';
     throw new Error('Canvas is unavailable.');
   }
+  const drawARoll = (zoom: number) => {
+    if (timeline?.aRoll.width !== undefined) {
+      drawPlacedVideo(ctx, video, aRollPlacement(timeline.aRoll), box, contain ? "contain" : "cover", zoom);
+    } else {
+      drawFootage(ctx, video, box, zoom, contain);
+    }
+  };
 
   const audioCtx = new AudioContext();
   let audioMix: AudioMix;
@@ -751,7 +786,7 @@ export async function bakeVideoAnimation(
               if (hasPlacedBRoll) {
                 // Composite A-roll, then each active B-roll bottom-to-top into
                 // its placement rect, so overlapping PiP clips stack correctly.
-                drawFootage(ctx, video, box, zoom, contain);
+                drawARoll(zoom);
                 for (const clip of activeClips) {
                   const el = bRollVideos.get(clip);
                   if (el) drawPlacedBRoll(ctx, el, clip, box);
@@ -759,9 +794,9 @@ export async function bakeVideoAnimation(
               } else if (activeBRoll) {
                 const el = bRollVideos.get(activeBRoll);
                 if (el) drawFootage(ctx, el, box, zoom, contain);
-                else drawFootage(ctx, video, box, zoom, contain);
+                else drawARoll(zoom);
               } else {
-                drawFootage(ctx, video, box, zoom, contain);
+                drawARoll(zoom);
               }
             },
             box,

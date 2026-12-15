@@ -192,6 +192,21 @@ describe("useVideoProjectDraft", () => {
     second.unmount();
   });
 
+  it("saves and restores avatar placement with the project", async () => {
+    const avatarPlacement = { x: 0, y: 0.1, width: 1 };
+    const { result } = renderHook(() => useVideoProjectDraft(hookProps({
+      videoFile: makeFile("story.mp4"), hasEdits: true, avatarPlacement,
+    })));
+    await waitFor(() => expect(result.current.restoreSettled).toBe(true));
+    act(() => result.current.saveNow());
+    await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true));
+    const stored = backing.get(VIDEO_DRAFT_KEY) as VideoDraftData;
+    expect(stored.avatarPlacement).toEqual(avatarPlacement);
+    const onRestore = vi.fn();
+    renderHook((props) => useVideoProjectDraft(props), { initialProps: hookProps({ onRestore }) });
+    await waitFor(() => expect(onRestore).toHaveBeenCalledWith(expect.objectContaining({ avatarPlacement })));
+  });
+
   it("offers no restore when the draft is older than the max age", async () => {
     backing.set(VIDEO_DRAFT_KEY, {
       version: TIMELINE_SNAPSHOT_VERSION,

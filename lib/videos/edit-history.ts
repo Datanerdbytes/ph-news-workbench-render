@@ -9,6 +9,7 @@
 // copying them is cheap, and restoring an exact snapshot is far less bug-prone
 // than replaying inverse operations.
 
+import { clampVideoPlacement } from "./composition";
 import type { EditorTimeline } from "./edits";
 
 /** Maximum number of undo steps retained; the oldest snapshots fall off. */
@@ -52,9 +53,22 @@ function segmentsEqual(
   return true;
 }
 
-/** A-roll equality: legacy trim and the ordered segment list both compared. */
-function aRollEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
+type PlacementRecord = { x?: number; y?: number; width?: number; height?: number };
+
+function placementEqual(a: PlacementRecord, b: PlacementRecord): boolean {
+  const left = clampVideoPlacement(a);
+  const right = clampVideoPlacement(b);
+  return numbersEqual(left.x, right.x) && numbersEqual(left.y, right.y) &&
+    numbersEqual(left.width, right.width) && numbersEqual(left.height, right.height);
+}
+
+/** A-roll equality: timing, segments, and footage placement. */
+function aRollTimingEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
   return trimsEqual(a.trim, b.trim) && segmentsEqual(a.segments, b.segments);
+}
+
+function aRollEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
+  return aRollTimingEqual(a, b) && placementEqual(a, b);
 }
 
 function bRollEqual(a: EditorTimeline["bRoll"], b: EditorTimeline["bRoll"]): boolean {
@@ -105,6 +119,10 @@ export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
   if (!bRollEqual(a.bRoll, b.bRoll)) return false;
   if (a.texts.length !== b.texts.length) return false;
   if (!textsEqualExceptPosition(a.texts, b.texts)) return false;
+  if (!placementEqual(a.aRoll, b.aRoll)) return false;
+  for (let i = 0; i < a.bRoll.length; i += 1) {
+    if (!placementEqual(a.bRoll[i], b.bRoll[i])) return false;
+  }
 
   for (let i = 0; i < a.texts.length; i += 1) {
     if (!numbersEqual(a.texts[i].x, b.texts[i].x)) return false;
@@ -121,10 +139,16 @@ export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
  */
 export function isPositionOnlyChange(previous: EditorTimeline, next: EditorTimeline): boolean {
   if (previous === next) return false;
-  if (!aRollEqual(previous.aRoll, next.aRoll)) return false;
+  if (!aRollTimingEqual(previous.aRoll, next.aRoll)) return false;
   if (!bRollEqual(previous.bRoll, next.bRoll)) return false;
   if (previous.texts.length !== next.texts.length) return false;
   if (!textsEqualExceptPosition(previous.texts, next.texts)) return false;
+
+  // Video drag/resize gestures use the same coalescing rule as text anchors.
+  if (!placementEqual(previous.aRoll, next.aRoll)) return true;
+  for (let i = 0; i < previous.bRoll.length; i += 1) {
+    if (!placementEqual(previous.bRoll[i], next.bRoll[i])) return true;
+  }
 
   // Something must actually have moved; identical anchors are no change at all.
   for (let i = 0; i < previous.texts.length; i += 1) {
