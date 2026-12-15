@@ -40,4 +40,21 @@ describe("downloadVideoFile", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
     click.mockRestore();
   });
+
+  it("keeps large file URLs alive proportionally longer", () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    // 11 MB crosses the first 10 MB step, so revocation waits 2s not 1s.
+    downloadVideoFile(
+      new File([new Uint8Array(11_000_000)], "avatar-1-subtitles.mov", {
+        type: "video/quicktime",
+      }),
+    );
+    vi.advanceTimersByTime(1_000);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(999);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:download-url");
+    click.mockRestore();
+  });
 });
