@@ -22,6 +22,7 @@ export type TimelineSnapshotPayload = {
   aRoll: EditorTimeline["aRoll"];
   bRoll: BRollSnapshot[];
   texts: TextOverlay[];
+  avatarPlacement?: EditorTimeline["avatarPlacement"];
 };
 
 export type TimelineSnapshot = TimelineSnapshotPayload & {
@@ -45,6 +46,7 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
       return rest;
     }),
     texts: timeline.texts.map((overlay) => ({ ...overlay })),
+    avatarPlacement: timeline.avatarPlacement,
   };
 }
 
@@ -55,6 +57,10 @@ function finiteOr(value: unknown, fallback: number): number {
 function clamp01(value: unknown, fallback: number): number {
   const n = finiteOr(value, fallback);
   return Math.min(1, Math.max(0, n));
+}
+
+function dimension(value: unknown, fallback: number): number {
+  return Math.min(16, Math.max(0.05, finiteOr(value, fallback)));
 }
 
 function parseBRoll(raw: unknown): BRollClip | null {
@@ -76,8 +82,8 @@ function parseBRoll(raw: unknown): BRollClip | null {
       ? {
           x: clamp01(record.x, 0.5),
           y: clamp01(record.y, 0.5),
-          width: clamp01(record.width, 1),
-          height: clamp01(record.height, 1),
+          width: dimension(record.width, 1),
+          height: dimension(record.height, 1),
         }
       : {}),
   };
@@ -120,7 +126,12 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
 
   const aRollRaw = record.aRoll as Record<string, unknown> | undefined;
   const aRoll: EditorTimeline["aRoll"] = {
-    trim: null,
+    trim: aRollRaw?.trim && typeof aRollRaw.trim === "object"
+      ? {
+          startSec: Math.max(0, finiteOr((aRollRaw.trim as Record<string, unknown>).startSec, 0)),
+          endSec: Math.max(0, finiteOr((aRollRaw.trim as Record<string, unknown>).endSec, 0)),
+        }
+      : null,
     segments: Array.isArray(aRollRaw?.segments)
       ? (aRollRaw!.segments as EditorTimeline["aRoll"]["segments"])
       : undefined,
@@ -128,8 +139,8 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
       ? {
           x: clamp01(aRollRaw?.x, 0.5),
           y: clamp01(aRollRaw?.y, 0.5),
-          width: clamp01(aRollRaw?.width, 1),
-          height: clamp01(aRollRaw?.height, 1),
+          width: dimension(aRollRaw?.width, 1),
+          height: dimension(aRollRaw?.height, 1),
         }
       : {}),
   };
@@ -146,5 +157,11 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
     if (overlay) texts.push(overlay);
   }
 
-  return { aRoll, bRoll, texts };
+  const avatarRaw = record.avatarPlacement as Record<string, unknown> | undefined;
+  const avatarPlacement = avatarRaw ? {
+    x: clamp01(avatarRaw.x, 0.63),
+    y: clamp01(avatarRaw.y, 0.63),
+    width: clamp01(avatarRaw.width, 0.34),
+  } : undefined;
+  return { aRoll, bRoll, texts, avatarPlacement };
 }

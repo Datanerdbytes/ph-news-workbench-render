@@ -35,6 +35,7 @@ import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
 import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { useVideoProjectDraft, type VideoDraftData } from '@/lib/videos/use-video-project-draft';
+import { parseTimelineSnapshot } from '@/lib/videos/project-storage';
 import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
@@ -446,6 +447,10 @@ function ComposeWorkspace() {
   const [avatarPlacement, setAvatarPlacement] = useState<AvatarPlacement>(
     DEFAULT_AVATAR_PLACEMENT,
   );
+  const handleTimelineChange = useCallback((next: EditorTimeline) => {
+    setTimeline(next);
+    if (next.avatarPlacement) setAvatarPlacement(next.avatarPlacement);
+  }, []);
   // Phase 4 project recovery: persist the video, timeline, and avatar layout.
   const composerHasMediaRef = useRef(false);
   useLayoutEffect(() => {
@@ -456,8 +461,11 @@ function ComposeWorkspace() {
       setVideoFile(draft.videoFile);
       setVideoPreviewUrl(URL.createObjectURL(draft.videoFile));
     }
-    setTimeline(draft.timeline as unknown as EditorTimeline);
-    if (draft.avatarPlacement) setAvatarPlacement(draft.avatarPlacement);
+    const restoredTimeline = parseTimelineSnapshot({ ...draft.timeline, version: draft.version });
+    if (restoredTimeline) setTimeline(restoredTimeline);
+    if (restoredTimeline?.avatarPlacement ?? draft.avatarPlacement) {
+      setAvatarPlacement((restoredTimeline?.avatarPlacement ?? draft.avatarPlacement)!);
+    }
     toast.info('Restored your video edits', {
       description: 'Recovered the last saved draft of your video project.',
     });
@@ -1713,6 +1721,7 @@ function ComposeWorkspace() {
    * id so an abandoned render can never write into a newer one.
    */
   async function downloadEditedVideo() {
+    if (videoExporting || editorLockedRef.current || baking || publishingRef.current || schedulingRef.current) return;
     if (!videoPreviewUrl || !aRollDuration) {
       setVideoExportError('Open the editor with a video attached before exporting.');
       return;
@@ -3401,7 +3410,7 @@ function ComposeWorkspace() {
         aRollUrl={videoPreviewUrl ?? ''}
         aRollDuration={aRollDuration}
         timeline={timeline}
-        onChange={setTimeline}
+        onChange={handleTimelineChange}
         onClose={() => setEditorOpen(false)}
         frame={videoFrame}
         onFrameChange={handleVideoFrameChange}
@@ -3410,7 +3419,7 @@ function ComposeWorkspace() {
         exportElapsedSec={videoExportElapsedSec}
         exportError={videoExportError}
         exportFormat={exportFormatLabel(pickMimeType())}
-        disabled={editorLocked || baking || videoStaging}
+        disabled={editorLocked || baking || videoStaging || videoExporting}
         avatarUrl={avatarReady && avatarJob?.videoUrl ? avatarMediaUrl(avatarJob.id) : undefined}
         avatarPlacement={avatarPlacement}
         onAvatarPlacementChange={setAvatarPlacement}

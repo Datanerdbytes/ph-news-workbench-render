@@ -152,8 +152,12 @@ export default function VideoEditor({
   const bRollVideosRef = useRef(new Map<string, HTMLVideoElement>());
   const [selected, setSelected] = useState<TrackSelection | null>(null);
   const [selectedVideoLayer, setSelectedVideoLayer] = useState<"aRoll" | "avatar" | null>(null);
+  const [placementGesture, setPlacementGesture] = useState<string | null>(null);
+  const placementGestureRef = useRef<string | null>(null);
+  const [localAvatarAspect, setLocalAvatarAspect] = useState<number | null>(null);
+  const effectiveAvatarPlacement = timeline.avatarPlacement ?? avatarPlacement;
+  const avatarAspect = localAvatarAspect ?? 16 / 9;
   const [aRollAspect, setARollAspect] = useState(16 / 9);
-  const [avatarAspect, setAvatarAspect] = useState(16 / 9);
   const [bRollAspects, setBRollAspects] = useState<Record<string, number>>({});
   const [timelineTime, setTimelineTime] = useState(0);
   // Keep the latest trim start available to the per-frame loop without a
@@ -251,7 +255,7 @@ export default function VideoEditor({
   const selectedBRollId = selected?.kind === "bRoll" ? selected.id : null;
   const stackClip = timeline.bRoll.find((clip) => clip.id === selectedBRollId) ?? timeline.bRoll[0];
   const canStack = Boolean(
-    avatarPlacement && onAvatarPlacementChange && stackClip &&
+    avatarUrl && effectiveAvatarPlacement && onAvatarPlacementChange && stackClip &&
     (frame.presetId === "9:16" || frame.presetId === "4:5"),
   );
   // Fit letterboxes the footage; fill crops it. Shared by both video layers
@@ -278,6 +282,7 @@ export default function VideoEditor({
     setFrame((current) => (current.fit === fit ? current : { ...current, fit }));
   }
 
+  const editingDisabled = disabled || exportProgress !== null;
   const activeBRolls = activeBRollsAt(timeline.bRoll, timelineTime);
   // Topmost (last) active clip drives the "B-roll active" hint and keeps the
   // legacy single-clip behaviors intact.
@@ -384,33 +389,40 @@ export default function VideoEditor({
   }
 
   function updateVideoPlacement(next: EditorTimeline) {
-    setHistory((current) => commitPosition(current, next));
+    const gestureId = placementGesture ?? placementGestureRef.current ?? undefined;
+    placementGestureRef.current = null;
+    setHistory((current) => commitPosition(current, next, gestureId));
     onChange(next);
   }
 
+  function endPlacementGesture() {
+    placementGestureRef.current = placementGesture;
+    setPlacementGesture(null);
+  }
+
   function updateAvatarRect(rect: VideoPlacement) {
-    onAvatarPlacementChange?.(rectToAvatarPlacement(rect));
+    updateVideoPlacement({ ...timeline, avatarPlacement: rectToAvatarPlacement(rect) });
   }
 
   function applyVerticalStack() {
     const clip = stackClip;
-    if (!clip || !avatarPlacement || !onAvatarPlacementChange) return;
+    if (!clip || !effectiveAvatarPlacement || !onAvatarPlacementChange) return;
     const stacked = verticalStackPlacements(
       avatarAspect,
       bRollAspects[clip.id] ?? 16 / 9,
       framePreset.width,
       framePreset.height,
     );
-    onAvatarPlacementChange(stacked.avatar);
     handleTimelineChange({
       ...timeline,
+      avatarPlacement: stacked.avatar,
       bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...stacked.bRoll } : item),
     }, { kind: "bRoll", id: clip.id });
   }
 
   /** Handle Ctrl/Cmd+Z (undo) and Ctrl/Cmd+Shift+Z or Ctrl+Y (redo). */
   function handleHistoryShortcut(event: KeyboardEvent): boolean {
-    if (disabled) return false;
+    if (editingDisabled) return false;
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
     const key = event.key.toLowerCase();
     const wantsRedo = key === "y" || (key === "z" && event.shiftKey);
@@ -448,7 +460,7 @@ export default function VideoEditor({
               size="sm"
               variant="ghost"
               onClick={onClose}
-              disabled={disabled}
+              disabled={editingDisabled}
               aria-label="Back to Compose"
             >
               <ArrowLeft aria-hidden="true" />
@@ -474,7 +486,7 @@ export default function VideoEditor({
                     aria-label={preset.id}
                     title={`${preset.label} · ${preset.width} × ${preset.height}`}
                     onClick={() => selectAspect(preset.id)}
-                    disabled={disabled}
+                    disabled={editingDisabled}
                   >
                     {preset.id}
                   </Button>
@@ -503,7 +515,7 @@ export default function VideoEditor({
                         : "Fill the frame, cropping where needed"
                     }
                     onClick={() => selectFit(fit)}
-                    disabled={disabled}
+                    disabled={editingDisabled}
                   >
                     {label}
                   </Button>
@@ -515,7 +527,7 @@ export default function VideoEditor({
               size="sm"
               variant="outline"
               onClick={() => stepHistory("undo")}
-              disabled={disabled || !canUndo(history)}
+              disabled={editingDisabled || !canUndo(history)}
             >
               <Undo2 aria-hidden="true" />
               Undo
@@ -525,7 +537,7 @@ export default function VideoEditor({
               size="sm"
               variant="outline"
               onClick={() => stepHistory("redo")}
-              disabled={disabled || !canRedo(history)}
+              disabled={editingDisabled || !canRedo(history)}
             >
               <Redo2 aria-hidden="true" />
               Redo
@@ -556,7 +568,7 @@ export default function VideoEditor({
                 </Button>
               </>
             ) : null}
-            <Button type="button" size="sm" onClick={onClose} disabled={disabled}>
+            <Button type="button" size="sm" onClick={onClose} disabled={editingDisabled}>
               Done
             </Button>
           </div>
@@ -585,9 +597,14 @@ export default function VideoEditor({
                   sourceAspect={aRollAspect}
                   canvasWidth={framePreset.width}
                   canvasHeight={framePreset.height}
-                  disabled={disabled}
+                  disabled={editingDisabled}
                   selected={selectedVideoLayer === "aRoll"}
-                  onSelect={() => setSelectedVideoLayer("aRoll")}
+                  onSelect={() => {
+                    setSelectedVideoLayer("aRoll");
+                    setSelected(null);
+                  }}
+                  onGestureStart={setPlacementGesture}
+                  onGestureEnd={endPlacementGesture}
                   onChange={(placement) => updateVideoPlacement({
                     ...timeline,
                     aRoll: { ...timeline.aRoll, ...placement },
@@ -623,9 +640,14 @@ export default function VideoEditor({
                       sourceAspect={bRollAspects[clip.id] ?? 16 / 9}
                       canvasWidth={framePreset.width}
                       canvasHeight={framePreset.height}
-                      disabled={disabled}
+                      disabled={editingDisabled}
                       selected={selectedBRollId === clip.id}
-                      onSelect={() => setSelected({ kind: "bRoll", id: clip.id })}
+                      onSelect={() => {
+                        setSelected({ kind: "bRoll", id: clip.id });
+                        setSelectedVideoLayer(null);
+                      }}
+                      onGestureStart={setPlacementGesture}
+                      onGestureEnd={endPlacementGesture}
                       onChange={(next) => updateVideoPlacement({
                         ...timeline,
                         bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...next } : item),
@@ -659,7 +681,7 @@ export default function VideoEditor({
                 <TextOverlayPreview
                   texts={timeline.texts}
                   time={timelineTime}
-                  disabled={disabled}
+                  disabled={editingDisabled}
                   onPositionChange={updateTextPosition}
                 />
                 {/* Animated subtitle layer — same renderer as the bake */}
@@ -671,17 +693,22 @@ export default function VideoEditor({
                   />
                 ) : null}
                 {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
-                {avatarUrl && avatarPlacement ? (
+                {avatarUrl && effectiveAvatarPlacement ? (
                   <VideoPlacementLayer
                     label="avatar"
-                    placement={avatarPlacementToRect(avatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
+                    placement={avatarPlacementToRect(effectiveAvatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
                     sourceAspect={avatarAspect}
                     canvasWidth={framePreset.width}
                     canvasHeight={framePreset.height}
-                    disabled={disabled || !onAvatarPlacementChange}
+                    disabled={editingDisabled || !onAvatarPlacementChange}
                     selected={selectedVideoLayer === "avatar"}
                     bounded
-                    onSelect={() => setSelectedVideoLayer("avatar")}
+                    onSelect={() => {
+                      setSelectedVideoLayer("avatar");
+                      setSelected(null);
+                    }}
+                    onGestureStart={setPlacementGesture}
+                    onGestureEnd={endPlacementGesture}
                     onChange={updateAvatarRect}
                   >
                     <AvatarPreviewLayer
@@ -689,7 +716,7 @@ export default function VideoEditor({
                       transparent={avatarTransparent}
                       time={timelineTime}
                       playing={playing}
-                      onAspectChange={setAvatarAspect}
+                      onAspectChange={setLocalAvatarAspect}
                     />
                   </VideoPlacementLayer>
                 ) : null}
@@ -720,7 +747,7 @@ export default function VideoEditor({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={disabled || timeline.aRoll.width === undefined}
+                disabled={editingDisabled || timeline.aRoll.width === undefined}
                 onClick={() => handleTimelineChange({
                   ...timeline,
                   aRoll: { ...timeline.aRoll, x: undefined, y: undefined, width: undefined, height: undefined },
@@ -732,7 +759,7 @@ export default function VideoEditor({
             {canStack ? (
               <section aria-label="Vertical layout" className="space-y-2">
                 <h3 className="text-sm font-semibold">Vertical layout</h3>
-                <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={applyVerticalStack}>
+                <Button type="button" size="sm" variant="outline" disabled={editingDisabled} onClick={applyVerticalStack}>
                   Stack avatar over B-roll
                 </Button>
                 <p className="text-xs leading-5 text-muted-foreground">
@@ -746,7 +773,7 @@ export default function VideoEditor({
               aRollDuration={aRollDuration}
               selectedClipId={selected?.kind === "bRoll" ? selected.id : null}
               onSelectClip={(id) => setSelected({ kind: "bRoll", id })}
-              disabled={disabled}
+              disabled={editingDisabled}
               handleRef={timelineHandleRef}
             />
             <TextOverlayControls
@@ -755,7 +782,7 @@ export default function VideoEditor({
               aRollDuration={aRollDuration}
               selectedTextId={selected?.kind === "text" ? selected.id : null}
               onSelectText={(id) => setSelected(id ? { kind: "text", id } : null)}
-              disabled={disabled}
+              disabled={editingDisabled}
               handleRef={timelineHandleRef}
             />
           </aside>
@@ -767,7 +794,7 @@ export default function VideoEditor({
             aRollDuration={aRollDuration}
             timeline={timeline}
             onChange={handleTimelineChange}
-            disabled={disabled}
+            disabled={editingDisabled}
             handleRef={timelineHandleRef}
           />
         </div>

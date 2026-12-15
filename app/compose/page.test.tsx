@@ -779,7 +779,10 @@ describe("ComposePage mute audio", () => {
         videoFile: file,
         timeline: {
           aRoll: { trim: null, segments: undefined },
-          bRoll: [],
+          bRoll: [{
+            id: "b-restored", file: new File(["b"], "b.mp4", { type: "video/mp4" }),
+            sourceStartSec: 0, timelineStartSec: 0, durationSec: 1,
+          }],
           texts: [
             {
               id: "t-restored",
@@ -800,6 +803,8 @@ describe("ComposePage mute audio", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
     );
+    const restoredTimeline = videoDraftRestoreMock.mock.calls.at(-1)![0].timeline;
+    expect(restoredTimeline.bRoll[0].previewUrl).toMatch(/^blob:/);
     expect(toastMock.info).toHaveBeenCalledWith(
       "Restored your video edits",
       expect.objectContaining({ description: expect.stringContaining("Recovered") }),

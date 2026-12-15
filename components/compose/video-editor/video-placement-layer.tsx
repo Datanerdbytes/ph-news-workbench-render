@@ -1,7 +1,7 @@
 "use client";
 
 import { Maximize2 } from "lucide-react";
-import { useEffect, useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   moveVideoPlacement,
   resizeVideoPlacement,
@@ -35,6 +35,8 @@ export function VideoPlacementLayer({
   children,
   onSelect,
   onChange,
+  onGestureStart,
+  onGestureEnd,
 }: {
   label: string;
   placement: VideoPlacement;
@@ -48,12 +50,19 @@ export function VideoPlacementLayer({
   children: ReactNode;
   onSelect: () => void;
   onChange: (placement: VideoPlacement) => void;
+  onGestureStart?: (id: string) => void;
+  onGestureEnd?: () => void;
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
   const dragRef = useRef<DragState | null>(null);
   const gestureRef = useRef<{ move: (event: globalThis.PointerEvent) => void; end: (event: globalThis.PointerEvent) => void } | null>(null);
+  const onGestureEndRef = useRef(onGestureEnd);
+  useEffect(() => {
+    onGestureEndRef.current = onGestureEnd;
+  }, [onGestureEnd]);
 
-  function endDrag(event: globalThis.PointerEvent) {
+  const endDrag = useCallback((event: globalThis.PointerEvent) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (typeof drag.target.hasPointerCapture === "function" && drag.target.hasPointerCapture(drag.pointerId)) {
@@ -67,7 +76,9 @@ export function VideoPlacementLayer({
       window.removeEventListener("pointercancel", gesture.end);
     }
     gestureRef.current = null;
-  }
+    setDragging(false);
+    onGestureEndRef.current?.();
+  }, []);
 
   function moveDrag(event: globalThis.PointerEvent) {
     const drag = dragRef.current;
@@ -78,19 +89,22 @@ export function VideoPlacementLayer({
     const dy = (event.clientY - drag.startY) / bounds.height;
     drag.onChange(drag.mode === "move"
       ? moveVideoPlacement(drag.placement, dx, dy, bounded)
-      : resizeVideoPlacement(drag.placement, dx, dy, sourceAspect, canvasWidth, canvasHeight));
+      : resizeVideoPlacement(
+        { ...drag.placement, x: 0.5, y: 0.5 },
+        dx, dy, sourceAspect, canvasWidth, canvasHeight,
+      ));
   }
 
   useEffect(() => {
     if (!disabled) return;
     const drag = dragRef.current;
     if (drag) endDrag({ pointerId: drag.pointerId } as globalThis.PointerEvent);
-  }, [disabled]);
+  }, [disabled, endDrag]);
 
   useEffect(() => () => {
     const drag = dragRef.current;
     if (drag) endDrag({ pointerId: drag.pointerId } as globalThis.PointerEvent);
-  }, []);
+  }, [endDrag]);
 
   function beginDrag(event: PointerEvent<HTMLElement>, mode: DragState["mode"]) {
     if (disabled || event.button !== 0) return;
@@ -106,15 +120,20 @@ export function VideoPlacementLayer({
       target: event.currentTarget,
       onChange,
     };
+    setDragging(true);
     gestureRef.current = { move: moveDrag, end: endDrag };
     window.addEventListener("pointermove", moveDrag);
     window.addEventListener("pointerup", endDrag);
     window.addEventListener("pointercancel", endDrag);
     onSelect();
+    onGestureStart?.(`${label}-${mode}-${event.pointerId}`);
   }
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (disabled || event.target !== event.currentTarget) return;
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-", "_"].includes(event.key)) {
+      onGestureStart?.(`${label}-keyboard-${event.key}`);
+    }
     const step = event.shiftKey ? 0.05 : 0.01;
     const moves: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
@@ -123,19 +142,21 @@ export function VideoPlacementLayer({
     if (move) {
       event.preventDefault();
       onChange(moveVideoPlacement(placement, move[0], move[1], bounded));
+      onGestureEnd?.();
     } else if (["+", "=", "-", "_"].includes(event.key)) {
       event.preventDefault();
       const direction = event.key === "-" || event.key === "_" ? -1 : 1;
       onChange(resizeVideoPlacement(
         placement, direction * 0.02, 0, sourceAspect, canvasWidth, canvasHeight,
       ));
+      onGestureEnd?.();
     }
   }
 
   return (
     <div
       ref={boxRef}
-      className={cn("group/placement absolute", selected && "z-10 outline outline-2 outline-primary")}
+      className={cn("group/placement absolute", (selected || dragging) && "outline outline-2 outline-primary")}
       style={{
         left: `${videoPlacementLeft(placement) * 100}%`,
         top: `${videoPlacementTop(placement) * 100}%`,
@@ -167,8 +188,8 @@ export function VideoPlacementLayer({
         disabled={disabled}
         onPointerDown={(event) => beginDrag(event, "resize")}
         className={cn(
-          "absolute -bottom-2 -right-2 z-20 grid size-8 touch-none place-items-center rounded-full border-2 border-white bg-primary text-primary-foreground shadow-md",
-          selected ? "opacity-100" : "opacity-0 group-hover/placement:opacity-100 focus-visible:opacity-100",
+          "absolute bottom-0 right-0 z-20 grid size-8 touch-none place-items-center rounded-full border-2 border-white bg-primary text-primary-foreground shadow-md",
+          selected || dragging ? "opacity-100" : "opacity-0 group-hover/placement:opacity-100 focus-visible:opacity-100",
         )}
       >
         <Maximize2 className="size-3.5" aria-hidden="true" />

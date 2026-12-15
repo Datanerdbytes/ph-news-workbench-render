@@ -527,6 +527,28 @@ describe("VideoEditor", () => {
     expect(layer.style.top).toBe("25%");
   });
 
+  it("keeps selected A-roll beneath B-roll, text, and avatar in the preview", () => {
+    render(<VideoEditor {...props({
+      avatarUrl: "blob:avatar",
+      avatarPlacement: { x: 0, y: 0, width: 0.3 },
+      timeline: timelineWith({
+        bRoll: [{ id: "b1", file: makeFile("drone.mp4"), previewUrl: "blob:drone", sourceStartSec: 0, timelineStartSec: 0, durationSec: 5 }],
+        texts: [{ id: "t1", text: "Headline", startSec: 0, endSec: 2, x: 0.5, y: 0.5, fontScale: 0.05, color: "#fff" }],
+      }),
+    })} />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /A-roll layer/ }), { button: 0, pointerId: 1 });
+    const aRoll = screen.getByRole("button", { name: /A-roll layer/ }).parentElement as HTMLElement;
+    const bRoll = screen.getByTestId("b-roll-layer-b1");
+    expect(aRoll.className).not.toContain("z-10");
+    expect(aRoll.compareDocumentPosition(bRoll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("locks placement and frame controls during export", () => {
+    render(<VideoEditor {...props({ exportProgress: 0.5, onExport: vi.fn() })} />);
+    expect(screen.getByRole("button", { name: /A-roll layer/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "9:16" })).toBeDisabled();
+  });
+
   it("drags the A-roll layer to a normalized position", () => {
     const onChange = vi.fn();
     render(<VideoEditor {...props({ onChange })} />);
@@ -545,11 +567,12 @@ describe("VideoEditor", () => {
   });
 
   it("resizes the avatar with its corner handle", () => {
-    const onPlacementChange = vi.fn();
+    const onChange = vi.fn();
     render(<VideoEditor {...props({
       avatarUrl: "blob:avatar",
       avatarPlacement: { x: 0.25, y: 0.25, width: 0.5 },
-      onAvatarPlacementChange: onPlacementChange,
+      onAvatarPlacementChange: vi.fn(),
+      onChange,
     })} />);
     const preview = screen.getByTestId("editor-preview");
     vi.spyOn(preview, "getBoundingClientRect").mockReturnValue({
@@ -560,7 +583,9 @@ describe("VideoEditor", () => {
       button: 0, buttons: 1, pointerId: 2, clientX: 540, clientY: 784,
     });
     fireEvent(window, new PointerEvent("pointermove", { pointerId: 2, clientX: 648, clientY: 784 }));
-    expect(onPlacementChange).toHaveBeenCalledWith(expect.objectContaining({ width: 0.55 }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+      avatarPlacement: expect.objectContaining({ width: 0.55 }),
+    }));
   });
 
   it("applies the avatar-above-B-roll vertical stack preset", () => {
@@ -578,8 +603,8 @@ describe("VideoEditor", () => {
       onChange,
     })} />);
     fireEvent.click(screen.getByRole("button", { name: "Stack avatar over B-roll" }));
-    expect(onAvatarPlacementChange).toHaveBeenCalledWith({ x: 0, y: 0.091796875, width: 1 });
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+      avatarPlacement: { x: 0, y: 0.091796875, width: 1 },
       bRoll: [expect.objectContaining({ x: 0.5, y: 0.75, width: 1, height: 0.31640625 })],
     }));
   });

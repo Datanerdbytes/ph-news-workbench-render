@@ -157,6 +157,14 @@ describe("avatar composition geometry", () => {
     const full: VideoPlacement = { x: 0.5, y: 0.5, width: 1, height: 1 };
     expect(moveVideoPlacement(full, -0.1, 0.1)).toEqual({ x: 0.4, y: 0.6, width: 1, height: 1 });
     expect(moveVideoPlacement(full, -1, 1, true)).toEqual({ x: 0.5, y: 0.5, width: 1, height: 1 });
+    expect(moveVideoPlacement({ ...full, height: 1.2 }, 0, 0.1, true).height).toBe(1.2);
+  });
+
+  it("resizes unbounded footage without snapping it to full-frame", () => {
+    const placement: VideoPlacement = { x: 0, y: 0.5, width: 0.4, height: 0.1265625 };
+    const resized = resizeVideoPlacement(placement, 0.02, 0, 16 / 9, 1080, 1920);
+    expect(resized.width).toBeGreaterThan(placement.width);
+    expect(resized.height).toBeCloseTo(placement.height * resized.width / placement.width, 6);
   });
 
   it("fits landscape media into portrait frame regions without stretching", () => {
@@ -178,6 +186,15 @@ describe("avatar composition geometry", () => {
     const stacked = verticalStackPlacements(16 / 9, 16 / 9, 1080, 1920);
     expect(stacked.avatar).toEqual({ x: 0, y: 0.091796875, width: 1 });
     expect(stacked.bRoll).toEqual({ x: 0.5, y: 0.75, width: 1, height: 0.31640625 });
+  });
+
+  it("keeps square and tall sources inside their vertical stack halves", () => {
+    const stacked = verticalStackPlacements(1, 1, 1080, 1920);
+    expect(stacked.bRoll.height).toBeLessThanOrEqual(0.5);
+    expect(stacked.bRoll.y - stacked.bRoll.height / 2).toBeGreaterThanOrEqual(0.5);
+    expect(stacked.bRoll.width).toBeLessThan(1);
+    expect(stacked.avatar.y).toBeGreaterThanOrEqual(0);
+    expect(stacked.avatar.y + avatarPlacementHeight(stacked.avatar, 1, 1080, 1920)).toBeLessThanOrEqual(0.5);
   });
 
   it("clamps original audio volume", () => {

@@ -5,6 +5,7 @@
 
 import {
   clampVideoPlacement,
+  type AvatarPlacement,
   type VideoPlacement,
 } from "./composition";
 
@@ -117,6 +118,8 @@ export type EditorTimeline = {
   aRoll: ARollClip;
   bRoll: BRollClip[];
   texts: TextOverlay[];
+  /** Avatar placement participates in layout history and project recovery. */
+  avatarPlacement?: AvatarPlacement;
 };
 
 export const emptyTimeline: EditorTimeline = {
@@ -187,7 +190,7 @@ export function bRollSourceTime(clip: BRollClip, t: number): number {
  * bake because they are no longer one contiguous range.
  */
 export function isTrimOnly(timeline: EditorTimeline): boolean {
-  if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0) return false;
+  if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0 || timeline.aRoll.width !== undefined) return false;
   const segments = timeline.aRoll.segments;
   // Legacy shape: a single trim.
   if (!segments || segments.length === 0) return timeline.aRoll.trim !== null;

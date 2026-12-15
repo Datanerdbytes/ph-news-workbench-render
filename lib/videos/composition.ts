@@ -62,8 +62,8 @@ export function moveVideoPlacement(
   if (bounded) {
     return clampVideoPlacement({
       ...placement,
-      x: clamp(placement.x + finiteOr(deltaX, 0), placement.width / 2, 1 - placement.width / 2),
-      y: clamp(placement.y + finiteOr(deltaY, 0), placement.height / 2, 1 - placement.height / 2),
+      x: placement.width >= 1 ? placement.x : clamp(placement.x + finiteOr(deltaX, 0), placement.width / 2, 1 - placement.width / 2),
+      y: placement.height >= 1 ? placement.y : clamp(placement.y + finiteOr(deltaY, 0), placement.height / 2, 1 - placement.height / 2),
     });
   }
   return clampVideoPlacement({
@@ -86,12 +86,7 @@ export function resizeVideoPlacement(
   const widthPerHeight = (canvasWidth * placement.width) /
     Math.max(0.0001, canvasHeight * placement.height);
   const widthDelta = (finiteOr(deltaWidth, 0) + finiteOr(deltaHeight, 0) * widthPerHeight) / 2;
-  const maxWidth = Math.min(
-    1,
-    (aspect * canvasHeight) / canvasWidth,
-    2 * videoPlacementLeft(placement) + placement.width,
-    (2 * videoPlacementTop(placement) + placement.height) * aspect * canvasHeight / canvasWidth,
-  );
+  const maxWidth = Math.min(16, (aspect * canvasHeight * 16) / canvasWidth);
   const width = clamp(placement.width + widthDelta, Math.min(0.05, maxWidth), maxWidth);
   const height = (width * canvasWidth) / aspect / canvasHeight;
   return clampVideoPlacement({
