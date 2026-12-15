@@ -98,6 +98,7 @@ beforeEach(() => {
   removeAvatarJobMock.mockResolvedValue({
     blobUrl: BLOB_URL,
     providerSynthesisId: "job-1",
+    captionBlobUrls: ["https://store.test/caption.mov"],
   });
   deleteStagedBlobsMock.mockResolvedValue(undefined);
   deleteAvatarSynthesisMock.mockResolvedValue(undefined);
@@ -249,7 +250,10 @@ describe("DELETE /api/avatar/syntheses/[id]", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(requestAvatarCancellationMock).not.toHaveBeenCalled();
     expect(removeAvatarJobMock).toHaveBeenCalledWith("job-1", "ws-1");
-    expect(deleteStagedBlobsMock).toHaveBeenCalledWith([BLOB_URL]);
+    expect(deleteStagedBlobsMock).toHaveBeenCalledWith([
+      BLOB_URL,
+      "https://store.test/caption.mov",
+    ]);
     expect(deleteAvatarSynthesisMock).toHaveBeenCalledWith("job-1");
     expect(deleteStagedBlobsMock.mock.invocationCallOrder[0]).toBeLessThan(
       deleteAvatarSynthesisMock.mock.invocationCallOrder[0],
@@ -264,7 +268,10 @@ describe("DELETE /api/avatar/syntheses/[id]", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ deleted: true });
-    expect(deleteStagedBlobsMock).toHaveBeenCalledWith([BLOB_URL]);
+    expect(deleteStagedBlobsMock).toHaveBeenCalledWith([
+      BLOB_URL,
+      "https://store.test/caption.mov",
+    ]);
   });
 
   it("does not call cleanup for a terminal job with no outputs", async () => {
@@ -272,6 +279,7 @@ describe("DELETE /api/avatar/syntheses/[id]", () => {
     removeAvatarJobMock.mockResolvedValue({
       blobUrl: null,
       providerSynthesisId: null,
+      captionBlobUrls: [],
     });
 
     const response = await remove();

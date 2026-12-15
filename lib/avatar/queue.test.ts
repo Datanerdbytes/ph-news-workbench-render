@@ -470,12 +470,14 @@ describe("removal and publishing", () => {
       {
         blob_url: "https://store.test/avatar.mp4",
         provider_synthesis_id: "job-1",
+        caption_blob_urls: ["https://store.test/caption.mov"],
       },
     ]);
 
     await expect(removeAvatarJob("job-1", "ws-1")).resolves.toEqual({
       blobUrl: "https://store.test/avatar.mp4",
       providerSynthesisId: "job-1",
+      captionBlobUrls: ["https://store.test/caption.mov"],
     });
     const text = query(sqlMock.mock.calls[0]);
     expect(text).toContain("status IN ('completed', 'failed', 'cancelled')");
@@ -484,6 +486,7 @@ describe("removal and publishing", () => {
     expect(text).toContain("scheduled_posts WHERE avatar_job_id = avatar_jobs.id");
     expect(text).toContain("jobs = GREATEST(0, usage.jobs - 1)");
     expect(text).toContain("removed.status = 'completed'");
+    expect(text).toContain("avatar_caption_jobs");
     expect(sqlMock.mock.calls[0].slice(1)).toEqual(["job-1", "ws-1"]);
 
     sqlMock.mockResolvedValue([]);
