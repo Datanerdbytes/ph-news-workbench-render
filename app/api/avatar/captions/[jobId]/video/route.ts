@@ -41,7 +41,9 @@ export async function GET(request: Request, context: Context) {
       "Content-Type": "video/quicktime",
       "Content-Disposition":
         `attachment; filename="avatar-${job.avatar_job_id}-subtitles.mov"`,
-      "Cache-Control": "private, no-store",
+      // Completed renders are immutable at this job-scoped URL; cache
+      // hard so repeat downloads/seeks don't re-read Blob egress.
+      "Cache-Control": "private, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
     });
     if (Number.isFinite(contentLength) && contentLength >= 0) {

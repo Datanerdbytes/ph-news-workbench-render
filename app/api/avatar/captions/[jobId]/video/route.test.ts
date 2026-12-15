@@ -76,6 +76,9 @@ describe("GET /api/avatar/captions/[jobId]/video", () => {
       'attachment; filename="avatar-avatar-1-subtitles.mov"',
     );
     expect(res.headers.get("content-length")).toBe("9");
+    expect(res.headers.get("cache-control")).toBe(
+      "private, max-age=31536000, immutable",
+    );
     expect(await res.text()).toBe("mov-bytes");
     expect(openBlobMock).toHaveBeenCalledWith("https://store.test/caption.mov");
   });

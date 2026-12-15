@@ -104,7 +104,9 @@ describe("GET /api/avatar/syntheses/[id]/video", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("video/mp4");
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("cache-control")).toBe(
+      "private, max-age=31536000, immutable",
+    );
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("accept-ranges")).toBe("bytes");
     expect(getAvatarJobMock).toHaveBeenCalledWith("job-1", "ws-1");
