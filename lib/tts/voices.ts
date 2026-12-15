@@ -47,6 +47,10 @@ export const TTS_VOICES = [
     name: "Christopher",
     gender: "Male",
   },
+  // Dragon HD voices fix the speaking speed (supportsSpeed: false) but DO
+  // emit word-boundary events through the Speech SDK — verified live
+  // (Adam HD returned exact word offsets via RequestWordBoundary), so they
+  // must not carry supportsWordBoundaries: false.
   {
     id: "en-US-Alloy:DragonHDLatestNeural",
     locale: "en-US",
@@ -55,7 +59,6 @@ export const TTS_VOICES = [
     name: "Alloy Dragon HD Latest",
     gender: "Neutral",
     supportsSpeed: false,
-    supportsWordBoundaries: false,
   },
   {
     id: "en-US-Adam:DragonHDLatestNeural",
@@ -65,7 +68,6 @@ export const TTS_VOICES = [
     name: "Adam Dragon HD Latest",
     gender: "Male",
     supportsSpeed: false,
-    supportsWordBoundaries: false,
   },
 ] as const;
 

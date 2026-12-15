@@ -177,7 +177,11 @@ export async function GET(request: Request, context: Context) {
         range.end >= 7);
     const headers = new Headers({
       "Content-Type": avatarMediaType(outputFormat),
-      "Cache-Control": "private, no-store",
+      // Completed job media is immutable at this job-scoped URL (a new
+      // generation is a new job/id), so let the browser cache it hard:
+      // with no-store every preview mount/seek/range re-read the bytes
+      // from Blob storage through this route, multiplying egress.
+      "Cache-Control": "private, max-age=31536000, immutable",
       "Content-Disposition": `inline; filename="avatar.${avatarMediaExtension(outputFormat)}"`,
       "X-Content-Type-Options": "nosniff",
       // Without this the browser treats the avatar as an unseekable stream:

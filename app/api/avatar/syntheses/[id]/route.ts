@@ -62,7 +62,16 @@ export async function DELETE(request: Request, context: Context) {
       { status: 409, headers: { "Cache-Control": "no-store" } },
     );
   }
-  if (removed.blobUrl) await deleteStagedBlobs([removed.blobUrl]);
+  // Caption MOVs are large (ProRes) and would otherwise leak in storage
+  // forever once this job's row cascades away.
+  const urlsToDelete = [
+    ...new Set(
+      [removed.blobUrl, ...(removed.captionBlobUrls ?? [])].filter(
+        (url): url is string => Boolean(url),
+      ),
+    ),
+  ];
+  if (urlsToDelete.length) await deleteStagedBlobs(urlsToDelete);
   if (removed.providerSynthesisId) {
     try {
       await deleteAvatarSynthesis(removed.providerSynthesisId);

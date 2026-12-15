@@ -289,7 +289,11 @@ export async function requestAvatarCancellation(
 export async function removeAvatarJob(
   id: string,
   workspaceId: string,
-): Promise<{ blobUrl: string | null; providerSynthesisId: string | null } | null> {
+): Promise<{
+  blobUrl: string | null;
+  providerSynthesisId: string | null;
+  captionBlobUrls: string[];
+} | null> {
   const rows = (await sql`
     WITH removed AS (
       DELETE FROM avatar_jobs
@@ -299,7 +303,7 @@ export async function removeAvatarJob(
         AND NOT EXISTS (
           SELECT 1 FROM scheduled_posts WHERE avatar_job_id = avatar_jobs.id
         )
-      RETURNING blob_url, provider_synthesis_id, workspace_id, status,
+      RETURNING id, blob_url, provider_synthesis_id, workspace_id, status,
                 (created_at AT TIME ZONE 'utc')::date AS day
     ), refunded AS (
       -- Deleting a finished generation gives its daily job slot back. Seconds
@@ -312,14 +316,20 @@ export async function removeAvatarJob(
         AND usage.day = removed.day
         AND removed.status = 'completed'
     )
-    SELECT blob_url, provider_synthesis_id FROM removed`) as unknown as Array<{
+    SELECT blob_url, provider_synthesis_id,
+           (SELECT COALESCE(array_agg(c.blob_url) FILTER (WHERE c.blob_url IS NOT NULL), '{}'::text[])
+            FROM avatar_caption_jobs c
+            WHERE c.avatar_job_id = removed.id) AS caption_blob_urls
+    FROM removed`) as unknown as Array<{
     blob_url: string | null;
     provider_synthesis_id: string | null;
+    caption_blob_urls: string[] | null;
   }>;
   if (!rows.length) return null;
   return {
     blobUrl: rows[0].blob_url,
     providerSynthesisId: rows[0].provider_synthesis_id,
+    captionBlobUrls: rows[0].caption_blob_urls ?? [],
   };
 }
 

@@ -523,6 +523,14 @@ function ComposeWorkspace() {
     const speed = avatarJob.speed;
     let cancelled = false;
     const controller = new AbortController();
+    // A failed fetch must not leave the previous job's timings in place:
+    // stale boundaries from another voice/job would otherwise pass the
+    // previewSubtitles gate and burn mismatched captions onto this job.
+    const clearIfCurrent = () => {
+      if (!cancelled && avatarJobRef.current?.id === jobId) {
+        setAvatarWordBoundaries(null);
+      }
+    };
     void (async () => {
       try {
         const response = await fetch('/api/tts', {
@@ -536,7 +544,11 @@ function ComposeWorkspace() {
           }),
           signal: controller.signal,
         });
-        if (!response.ok || cancelled) return;
+        if (!response.ok) {
+          clearIfCurrent();
+          return;
+        }
+        if (cancelled) return;
         let boundaries: TtsWordBoundary[] | undefined;
         if (response.headers.get('Content-Type')?.includes('multipart/form-data')) {
           const formData = await response.formData();
@@ -544,15 +556,16 @@ function ComposeWorkspace() {
           if (typeof metadata === 'string') {
             let parsed: { wordBoundaries?: unknown };
             try { parsed = JSON.parse(metadata) as { wordBoundaries?: unknown }; }
-            catch { return; }
+            catch { clearIfCurrent(); return; }
             boundaries = normalizeTtsWordBoundaries(parsed.wordBoundaries);
           }
         }
-        if (!cancelled && boundaries?.length && avatarJobRef.current?.id === jobId) {
-          setAvatarWordBoundaries(boundaries);
+        if (!cancelled && avatarJobRef.current?.id === jobId) {
+          setAvatarWordBoundaries(boundaries?.length ? boundaries : null);
         }
       } catch {
-        // Caption timing is best-effort — silent failure is fine.
+        // Caption timing is best-effort, but never keep another job's.
+        clearIfCurrent();
       }
     })();
     return () => { cancelled = true; controller.abort(); };
@@ -2770,6 +2783,8 @@ function ComposeWorkspace() {
                           onGenerate={() => void generateAvatar()}
                           onCancel={() => void cancelAvatar()}
                           onRemove={() => void removeAvatar()}
+                          captionStyleId={captionStyleId}
+                          subtitlesEnabled={subtitlesEnabled}
                         />
                       ) : null}
                       {narrationMode === 'avatar' && avatarReady ? (

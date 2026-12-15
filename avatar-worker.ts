@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { avatarEndpoint } from "./lib/avatar/azure";
 import {
+  claimNextAvatarCaptionJob,
+  recoverStaleAvatarCaptionJobs,
+} from "./lib/avatar/caption-queue";
+import { processAvatarCaptionJob } from "./lib/avatar/caption-worker";
+import {
   claimNextAvatarJob,
   recoverStaleAvatarJobs,
 } from "./lib/avatar/queue";
@@ -9,6 +14,7 @@ import { processAvatarJob } from "./lib/avatar/worker";
 const workerId = randomUUID();
 let stopping = false;
 const active = new Set<Promise<void>>();
+const activeCaptions = new Set<Promise<void>>();
 
 async function main(): Promise<void> {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
@@ -24,6 +30,27 @@ async function main(): Promise<void> {
   while (!stopping) {
     try {
       await recoverStaleAvatarJobs();
+      await recoverStaleAvatarCaptionJobs();
+      // Caption renders are CPU-heavy (frame rendering + encode): run at
+      // most one at a time alongside avatar generation.
+      while (!stopping && activeCaptions.size < 1) {
+        const captionJob = await claimNextAvatarCaptionJob(workerId);
+        if (!captionJob) break;
+        const captionTask = processAvatarCaptionJob(captionJob)
+          .catch((error) => {
+            console.error(
+              JSON.stringify({
+                event: "avatar_caption_job_failed",
+                captionJobId: captionJob.id,
+                error:
+                  error instanceof Error ? error.message : "The caption job could not be processed.",
+                stack: error instanceof Error ? error.stack : undefined,
+              }),
+            );
+          })
+          .finally(() => activeCaptions.delete(captionTask));
+        activeCaptions.add(captionTask);
+      }
       while (!stopping && active.size < 2) {
         const job = await claimNextAvatarJob(workerId);
         if (!job) break;
@@ -52,7 +79,7 @@ async function main(): Promise<void> {
     }
     await new Promise((resolve) => setTimeout(resolve, 3_000));
   }
-  await Promise.allSettled([...active]);
+  await Promise.allSettled([...active, ...activeCaptions]);
 }
 
 main().catch(() => {
