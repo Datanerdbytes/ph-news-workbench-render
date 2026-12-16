@@ -39,6 +39,7 @@ export const REQUIRED_TABLES = [
   "tts_usage_daily",
   "avatar_jobs",
   "avatar_usage_daily",
+  "avatar_caption_jobs",
   "facebook_connections",
   "facebook_pages",
   "youtube_connections",

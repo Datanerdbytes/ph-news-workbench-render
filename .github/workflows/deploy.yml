@@ -1,11 +1,17 @@
 name: Deploy
 
-# The production pipeline: a merge into main runs the same CI the pull
-# request ran, and only a green run deploys to Render.
+# Production pipeline after the Render retirement: a merge into main runs
+# the same CI the pull request ran, applies pending database migrations,
+# and verifies the production schema. Serving is handled by the Vercel
+# Git integration (the connected repo auto-deploys on push to main), so
+# this workflow no longer deploys anything itself — it gates the schema
+# the Vercel deployment will serve against.
 #
-# The deploy job waits for Render to report the deploy live and then checks
-# the production health endpoint. A failed deploy fails this workflow, so the
-# failure is visible on the commit and not only in the Render dashboard.
+# Vercel's build and the migrate job below start at roughly the same time
+# on push. Migrations are additive and idempotent (`ADD COLUMN IF NOT
+# EXISTS`, `CREATE TABLE IF NOT EXISTS`), so the currently-serving code
+# keeps working during the window; the verify job fails the pipeline if
+# the schema is still behind after migrations settle.
 #
 # Pull requests never reach this file — they run `.github/workflows/ci.yml`.
 on:
@@ -18,9 +24,9 @@ on:
         required: false
         type: string
 
-# One production deploy at a time. A second push queues behind the running
-# deploy instead of cancelling it — cancelling a build mid-flight leaves
-# Render with a half-finished release.
+# One production pipeline at a time. A second push queues behind the
+# running one instead of cancelling it — cancelling a migration mid-flight
+# could leave the schema half-applied.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
@@ -29,8 +35,8 @@ permissions:
   contents: read
 
 jobs:
-  # One sha for the whole pipeline: CI checks it out, the image is tagged with
-  # it and Render deploys it. The value is validated here so a dispatch input
+  # One sha for the whole pipeline: CI checks it out and the migrate job
+  # applies its migrations. The value is validated here so a dispatch input
   # can never turn into a ref or a command.
   resolve:
     name: Resolve the commit to deploy
@@ -73,10 +79,10 @@ jobs:
       # working production deploy.
       actions: read
 
-  # Runs every pending migrate-*.mjs against the production database BEFORE
-  # Render is told to deploy, so new code never serves against an old schema.
-  # A failed migration aborts the pipeline here and the previous version keeps
-  # serving. Each script runs at most once (tracked in schema_migrations).
+  # Runs every pending migrate-*.mjs against the production database on
+  # merge to main, in parallel with the Vercel Git deployment of the same
+  # commit. A failed migration fails this pipeline visibly; re-run it
+  # before relying on the new code paths.
   migrate:
     name: Migrate the production database
     needs: [resolve, ci]
@@ -112,58 +118,38 @@ jobs:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
         run: node scripts/run-migrations.mjs
 
-  deploy:
-    name: Deploy to Render
+  # Post-migrate schema check: queries information_schema on the production
+  # database and fails the pipeline if any table or column the app expects
+  # is missing — the exact failure mode that caused the Dec 2026 outage
+  # (code selected a column its migration had never created). A manual
+  # rollback, a Neon branch reset, or a race with the Vercel deployment
+  # could still leave the schema behind; this makes that visible instead
+  # of silently serving 500s.
+  verify:
+    name: Verify production schema
     needs: [resolve, ci, migrate]
-    # Only main deploys to production. A manual run from another branch still
-    # runs the CI, but it must not touch the live service.
+    # Only main verifies production. A manual run from another branch still
+    # runs the CI and migrations, but must not touch the live service.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # The deployment history lives in this environment, and the Render
-    # credentials are scoped to it — a pull request workflow cannot read
-    # them. Adding a required reviewer turns every deploy into a manual step.
+    timeout-minutes: 15
+    # The production database secret lives in this environment, and the
+    # migrate/verify jobs are the only places it is released. A pull
+    # request can rewrite a workflow, so anything stored at repository
+    # scope is readable by a pull request's own code — scoping it here
+    # keeps it out of reach of every pull request workflow.
     environment: production
     permissions:
       contents: read
     steps:
-      # The deploy scripts come from the trusted head of main, not from the
-      # commit that is being deployed.
+      # The schema script comes from the commit being deployed (its
+      # REQUIRED_TABLES/COLUMNS match that commit's queries). It is
+      # read-only: information_schema selects only.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: ${{ needs.resolve.outputs.sha }}
 
-      # A deleted or renamed env var only takes effect on the next restart,
-      # so it can sit undetected until a deploy kills the feature silently.
-      # Fail here, naming the key, while the previous version still serves.
-      - name: Verify the service's required environment variables
-        env:
-          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-        run: node scripts/verify-render-env.mjs
-
-      - name: Deploy the commit to Render
-        env:
-          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-          RENDER_DEPLOY_SHA: ${{ needs.resolve.outputs.sha }}
-          RENDER_DEPLOY_TIMEOUT_MINUTES: ${{ vars.RENDER_DEPLOY_TIMEOUT_MINUTES }}
-        run: node scripts/render-deploy.mjs
-
-      - name: Verify the production health endpoint
-        env:
-          RENDER_HEALTH_URL: ${{ vars.RENDER_HEALTH_URL }}
-          RENDER_HEALTH_TIMEOUT_MINUTES: ${{ vars.RENDER_HEALTH_TIMEOUT_MINUTES }}
-        run: node scripts/verify-production.mjs
-
-      # Post-deploy schema check: queries information_schema on the production
-      # database and fails the pipeline if any table or column the app expects
-      # is missing — the exact failure mode that caused the Dec 2026 outage
-      # (code selected a column its migration had never created). The migration
-      # job ran earlier, but a manual rollback, a Neon branch reset, or a race
-      # with an older deploy could still leave the schema behind; this step
-      # makes that visible instead of silently serving 500s.
       - name: Verify the production database schema
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
