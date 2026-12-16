@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { listMock, delMock, uploaderMock, completeMock } = vi.hoisted(() => ({
   listMock: vi.fn(),
@@ -110,6 +110,75 @@ describe("removeSupersededBlobs", () => {
       removeSupersededBlobs(blobJobPrefix("ws-1", "job-1"), UPLOADED, 2)
     ).resolves.toBeUndefined();
     expect(delMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("local storage driver", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "ph-local-downloads-"));
+    vi.stubEnv("STORAGE_DRIVER", "local");
+    vi.stubEnv("LOCAL_STORAGE_DIR", root);
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("uploads into the local root instead of the Blob store", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ph-local-upload-"));
+    const file = path.join(dir, "clip.mp4");
+    await writeFile(file, "video-bytes");
+
+    try {
+      const result = await uploadJobVideo(
+        blobJobPrefix("ws-1", "job-1"),
+        file,
+        "clip.mp4",
+        2,
+      );
+
+      expect(result.url).toBe(
+        "local-staged://downloads/ws-1/job-1/attempt-2/clip.mp4",
+      );
+      expect(result.pathname).toBe(
+        "downloads/ws-1/job-1/attempt-2/clip.mp4",
+      );
+      expect(uploaderMock).not.toHaveBeenCalled();
+      expect(
+        await readFile(
+          path.join(root, "downloads/ws-1/job-1/attempt-2/clip.mp4"),
+          "utf8",
+        ),
+      ).toBe("video-bytes");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prunes superseded local attempts and keeps newer ones", async () => {
+    for (const name of ["attempt-1/old.mp4", "attempt-2/new.mp4", "attempt-3/future.mp4"]) {
+      const target = path.join(root, "downloads/ws-1/job-1", name);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, "x");
+    }
+    const keepUrl = "local-staged://downloads/ws-1/job-1/attempt-2/new.mp4";
+
+    await removeSupersededBlobs(blobJobPrefix("ws-1", "job-1"), keepUrl, 2);
+
+    expect(listMock).not.toHaveBeenCalled();
+    expect(delMock).not.toHaveBeenCalled();
+    await expect(
+      stat(path.join(root, "downloads/ws-1/job-1/attempt-1/old.mp4")),
+    ).rejects.toThrow();
+    expect(
+      (await stat(path.join(root, "downloads/ws-1/job-1/attempt-2/new.mp4"))).isFile(),
+    ).toBe(true);
+    expect(
+      (await stat(path.join(root, "downloads/ws-1/job-1/attempt-3/future.mp4"))).isFile(),
+    ).toBe(true);
   });
 });
 

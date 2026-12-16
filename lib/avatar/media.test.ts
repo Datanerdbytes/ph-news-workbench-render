@@ -32,6 +32,16 @@ describe("avatar composite media", () => {
     ).toBe(true);
   });
 
+  it("recognizes a composite staged with the local driver", () => {
+    // local-staged:// URLs have no authority: the URL parser would treat
+    // "compose" as the hostname and drop it from the pathname.
+    const localUrl = `local-staged://compose/avatars/${jobId}/1797405701887-avatar-photos.mp4-3ad3b2f7`;
+    expect(isAvatarCompositeUrl(jobId, localUrl)).toBe(true);
+    expect(
+      isAvatarCompositeUrl("22222222-2222-4222-8222-222222222222", localUrl),
+    ).toBe(false);
+  });
+
   it("rejects another avatar's composite or a malformed URL", () => {
     expect(
       isAvatarCompositeUrl(

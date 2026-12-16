@@ -1,0 +1,127 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildLocalEnv,
+  isPidAlive,
+  pidFilePath,
+  readPidFile,
+  serviceDefinitions,
+  stopService,
+  writePidFile,
+} from "./local.mjs";
+
+const scratchDirs: string[] = [];
+afterEach(() => {
+  for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "local-supervisor-"));
+  scratchDirs.push(dir);
+  return dir;
+}
+
+describe("buildLocalEnv", () => {
+  const rootDir = "/repo";
+
+  it("forces the local storage driver and a localhost auth surface", () => {
+    const env = buildLocalEnv({
+      rootDir,
+      port: 3100,
+      processEnv: {},
+      fileEnv: { BETTER_AUTH_SECRET: "s3cr3t" },
+    });
+    expect(env.STORAGE_DRIVER).toBe("local");
+    expect(env.NEXT_PUBLIC_STORAGE_DRIVER).toBe("local");
+    expect(env.LOCAL_STORAGE_DIR).toBe(join(rootDir, "storage-data"));
+    expect(env.BETTER_AUTH_URL).toBe("http://localhost:3100");
+    expect(env.BETTER_AUTH_TRUSTED_ORIGINS).toBe("http://localhost:3100");
+    expect(env.BETTER_AUTH_SECRET).toBe("s3cr3t");
+  });
+
+  it("keeps existing trusted origins, appends localhost once, and honors explicit overrides", () => {
+    const env = buildLocalEnv({
+      rootDir,
+      port: 3100,
+      processEnv: { LOCAL_STORAGE_DIR: "/custom/data" },
+      fileEnv: {
+        BETTER_AUTH_TRUSTED_ORIGINS: "https://app.example.com, http://localhost:3100",
+        LOCAL_STORAGE_DIR: "/from-file",
+      },
+    });
+    expect(env.LOCAL_STORAGE_DIR).toBe("/custom/data");
+    expect(env.BETTER_AUTH_TRUSTED_ORIGINS).toBe(
+      "https://app.example.com,http://localhost:3100",
+    );
+  });
+
+  it("prefers process env over the env file", () => {
+    const env = buildLocalEnv({
+      rootDir,
+      port: 3101,
+      processEnv: { BETTER_AUTH_SECRET: "from-process" },
+      fileEnv: { BETTER_AUTH_SECRET: "from-file", DATABASE_URL: "postgres://file" },
+    });
+    expect(env.BETTER_AUTH_SECRET).toBe("from-process");
+    expect(env.DATABASE_URL).toBe("postgres://file");
+    expect(env.BETTER_AUTH_URL).toBe("http://localhost:3101");
+  });
+});
+
+describe("serviceDefinitions", () => {
+  it("defines web, avatar, and download services in the repo root", () => {
+    const env = buildLocalEnv({ rootDir: "/repo", port: 3100, processEnv: {}, fileEnv: {} });
+    const services = serviceDefinitions("/repo", env);
+    expect(services.map((s) => s.name)).toEqual(["web", "avatar", "download"]);
+    for (const service of services) {
+      expect(service.cwd).toBe("/repo");
+      expect(service.env.STORAGE_DRIVER).toBe("local");
+    }
+    const web = services.find((s) => s.name === "web")!;
+    expect(web.args.join(" ")).toContain("next");
+    expect(web.args.join(" ")).toContain("3100");
+    const avatar = services.find((s) => s.name === "avatar")!;
+    expect(avatar.args.join(" ")).toContain("avatar-worker.ts");
+  });
+});
+
+describe("pid files and stopService", () => {
+  it("round-trips a pid file and reports dead pids", async () => {
+    const root = scratch();
+    writePidFile(root, "web", 4242);
+    expect(pidFilePath(root, "web")).toBe(join(root, "storage-data", "pids", "web.pid"));
+    expect(readPidFile(root, "web")).toBe(4242);
+    expect(readPidFile(root, "missing")).toBeNull();
+    expect(isPidAlive(process.pid)).toBe(true);
+    expect(isPidAlive(999_999_999)).toBe(false);
+  });
+
+  it("stopService terminates a spawned service process group", async () => {
+    const root = scratch();
+    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    child.unref();
+    writePidFile(root, "web", child.pid!);
+    expect(isPidAlive(child.pid!)).toBe(true);
+
+    await stopService(root, "web", "sleep");
+
+    expect(isPidAlive(child.pid!)).toBe(false);
+    expect(readPidFile(root, "web")).toBeNull();
+  });
+
+  it("stopService refuses to kill a recycled pid that is not the service", async () => {
+    const root = scratch();
+    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    child.unref();
+    writePidFile(root, "web", child.pid!);
+
+    await stopService(root, "web", "definitely-not-the-sleep-command");
+
+    expect(isPidAlive(child.pid!)).toBe(true);
+    expect(readPidFile(root, "web")).toBeNull();
+    process.kill(child.pid!, "SIGKILL");
+  });
+});

@@ -82,7 +82,7 @@ set `DISABLE_LOCAL_SCHEDULER=1` on one of them. A fresh database needs the
 
 ## Storage drivers
 
-Staging (browser → storage → publish route) supports three backends. The
+Staging (browser → storage → publish route) supports four backends. The
 client half is chosen at **build time** via `NEXT_PUBLIC_STORAGE_DRIVER`
 (inlined into the bundle; pass it as a Docker build arg). The server half
 falls back to the same value unless `STORAGE_DRIVER` overrides it — keep both
@@ -93,9 +93,35 @@ on the same driver.
 | `blob` (default) | `BLOB_READ_WRITE_TOKEN` | Direct to Vercel Blob via `/api/blob` | Vercel Blob API | Verified still reachable during the Vercel pause |
 | `s3` | `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE` | Presigned PUT straight to the bucket (fast, 1 GB ok) | Plain GET on the public base | Recommended fallback. R2: endpoint `https://<accountid>.r2.cloudflarestorage.com`, region `auto`, public base `https://pub-<hash>.r2.dev`. Bucket needs public-read GET |
 | `hf` | `HF_TOKEN` (or `HF_API_KEY`), `HF_STAGING_REPO` | Multipart POST through the app server | Tokened GET/DELETE on the dataset repo | Private dataset repo. Tokened reads mean `<img>` previews of staged files won't render — prefer `s3` for full fidelity |
+| `local` | none (disk; `LOCAL_STORAGE_DIR`, default `<repo>/storage-data/`) | Multipart POST through the app server (`/api/stage`) | Disk reads/writes via the storage seam; browser previews via `/api/storage-files` | Fully-local mode: zero storage-provider dependency. URLs are `local-staged://<key>`. The web server and every worker MUST share the same disk — never use with serverless hosting. Avatar generation/caption renders, publishing, and downloads all work locally; Instagram/TikTok pull-from-URL publishing does not (documented limitation) |
 
 Switching drivers later only affects *new* stagings — staged copies are
 transient and gone after each publish, so nothing to migrate.
+
+## Running fully locally
+
+With `STORAGE_DRIVER=local` the whole stack (web server, avatar/download
+workers, media) runs on one machine with no storage provider. The database
+can still be the production Neon DB (Phase 2 default) or local Docker
+Postgres — see `.env.local.example`. If `DATABASE_URL` is the production
+database, `BETTER_AUTH_SECRET` must be the production secret or the stored
+Facebook/YouTube/TikTok tokens cannot be decrypted.
+
+```bash
+cp .env.local.example .env.local   # fill in the secrets
+npm install
+npm run local:check                # Node ≥22, ffmpeg, Chromium, DB, port
+npm run local:start                # web (3100) + avatar worker + download worker
+npm run local:status               # pidfiles + web probe
+npm run local:stop                 # stop everything the supervisor started
+```
+
+Foreground equivalents: `npm run dev:local`, `npm run worker:avatar:local`,
+`npm run worker:download:local`. Logs land in `storage-data/logs/`, pids in
+`storage-data/pids/`. Scheduled posts fire from the web server's in-process
+scheduler while it runs (machine-on publishing; set
+`DISABLE_LOCAL_SCHEDULER=1` to opt out). Full plan:
+`docs/local-full-local-plan.md`.
 
 ## Live Restream
 

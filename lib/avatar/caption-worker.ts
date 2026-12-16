@@ -12,6 +12,7 @@ import {
   stageServerFile,
   stagedFileToTempFile,
 } from "@/lib/storage";
+import { StorageStageError } from "@/lib/storage-stage-error";
 import { synthesizeWorkspaceSpeech } from "@/lib/tts/synthesize";
 import { TtsError } from "@/lib/tts/shared";
 import type { TtsWordBoundary } from "@/lib/tts/boundaries";
@@ -57,6 +58,9 @@ function safeCaptionError(error: unknown): {
       message: error.message,
       retryable: error.status === 429 || error.status >= 500,
     };
+  }
+  if (error instanceof StorageStageError) {
+    return { message: error.message, retryable: error.retryable };
   }
   return {
     message: "The captioned video could not be rendered. Please try again.",

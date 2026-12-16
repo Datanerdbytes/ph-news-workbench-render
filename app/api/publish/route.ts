@@ -5,10 +5,10 @@ import { resolvePageTargets } from '@/lib/publishing/connection';
 import { stripMarkdown } from '@/lib/format';
 import {
   FacebookApiError,
-  parseImages,
   publishPagePost,
   redactTokens,
 } from '@/lib/facebook';
+import { resolvePublishImages } from '@/lib/publishing/images';
 import {
   downloadVideoFromUrl,
   MAX_VIDEO_BYTES,
@@ -282,7 +282,7 @@ export async function POST(request: Request) {
         await downloaded.cleanup();
       }
     } else {
-      const images = parseImages(imageUrls);
+      const images = await resolvePublishImages(imageUrls);
       graphStarted = true;
       const post = await publishPagePost({
         pageId: target.id,

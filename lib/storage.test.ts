@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,14 +30,20 @@ vi.mock("@/lib/db", () => ({ sql: vi.fn() }));
 import { sql } from "@/lib/db";
 import {
   assertStagedBlob,
+  deleteStagedBlobs,
   deleteStagedBlobsInFolder,
   getManagedStoragePublicOrigin,
+  isManagedStagedUrl,
+  listLocalStagedFiles,
   openStagedBlob,
+  stageLocalFile,
+  stageLocalPath,
   stageServerFile,
   stagedFileExtension,
   stagedFileToTempFile,
   sweepOrphanedUploads,
 } from "./storage";
+import { StorageStageError } from "./storage-stage-error";
 
 const sqlMock = sql as unknown as ReturnType<typeof vi.fn>;
 
@@ -494,6 +500,294 @@ describe("stageServerFile", () => {
       stageServerFile("avatars/directory.mp4", dir, "video/mp4"),
     ).rejects.toThrow("The staged upload has an invalid file size.");
     expect(putMock).not.toHaveBeenCalled();
+  });
+
+  it("classifies a suspended Blob store as a non-retryable storage failure", async () => {
+    const file = await tempFile();
+    const suspended = new Error("This store has been suspended.");
+    suspended.name = "BlobStoreSuspendedError";
+    putMock.mockRejectedValue(suspended);
+
+    const error = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(StorageStageError);
+    expect(error).toMatchObject({ retryable: false });
+    expect((error as Error).message).toMatch(/suspended/i);
+  });
+
+  it("classifies transient Blob failures as retryable storage failures", async () => {
+    const file = await tempFile();
+    putMock.mockRejectedValue(new Error("fetch failed"));
+
+    const error = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(StorageStageError);
+    expect(error).toMatchObject({ retryable: true });
+    expect((error as Error).message).toMatch(/could not be saved to storage/i);
+  });
+});
+
+describe("local storage driver", () => {
+  let localRoot: string;
+
+  beforeEach(async () => {
+    vi.stubEnv("STORAGE_DRIVER", "local");
+    vi.stubEnv("NEXT_PUBLIC_STORAGE_DRIVER", "local");
+    localRoot = await mkdtemp(path.join(os.tmpdir(), "ph-local-storage-"));
+    tempDirs.push(localRoot);
+    vi.stubEnv("LOCAL_STORAGE_DIR", localRoot);
+  });
+
+  async function sourceFile(contents = "video-bytes") {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ph-local-src-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "avatar.mp4");
+    await writeFile(file, contents);
+    return file;
+  }
+
+  it("stages a server file under the local root and reads it back by url", async () => {
+    const file = await sourceFile();
+
+    const result = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+      1024,
+    );
+
+    expect(result.url).toMatch(
+      /^local-staged:\/\/avatars\/ws-1\/job-1\/avatar-[0-9a-f]{8}\.mp4$/,
+    );
+    const key = result.url.slice("local-staged://".length);
+    expect(await readFile(path.join(localRoot, key), "utf8")).toBe(
+      "video-bytes",
+    );
+    const response = await openStagedBlob(result.url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("video-bytes");
+    expect(stagedFileExtension(result.url)).toBe(".mp4");
+  });
+
+  it("stages a browser File with the staged-key suffix and reads it back", async () => {
+    const file = new File(["photo-bytes"], "photo.jpg", {
+      type: "image/jpeg",
+    });
+
+    const url = await stageLocalFile("photos/photo.jpg", file);
+
+    expect(url).toMatch(/^local-staged:\/\/photos\/photo\.jpg-[0-9a-f]{8}$/);
+    const response = await openStagedBlob(url);
+    expect(await response.text()).toBe("photo-bytes");
+    expect(stagedFileExtension(url)).toBe(".jpg");
+  });
+
+  it("honours closed, open-ended, and suffix ranges with 206 semantics", async () => {
+    const file = await sourceFile("abcdefgh");
+    const { url } = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+      1024,
+    );
+
+    const closed = await openStagedBlob(url, { range: "bytes=2-4" });
+    expect(closed.status).toBe(206);
+    expect(closed.headers.get("content-range")).toBe("bytes 2-4/8");
+    expect(closed.headers.get("content-length")).toBe("3");
+    expect(await closed.text()).toBe("cde");
+
+    const open = await openStagedBlob(url, { range: "bytes=5-" });
+    expect(open.status).toBe(206);
+    expect(open.headers.get("content-range")).toBe("bytes 5-7/8");
+    expect(await open.text()).toBe("fgh");
+
+    const suffix = await openStagedBlob(url, { range: "bytes=-3" });
+    expect(suffix.status).toBe(206);
+    expect(suffix.headers.get("content-range")).toBe("bytes 5-7/8");
+    expect(await suffix.text()).toBe("fgh");
+  });
+
+  it("rejects unsatisfiable ranges like the fetch-backed drivers", async () => {
+    const file = await sourceFile("abc");
+    const { url } = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+      1024,
+    );
+
+    await expect(
+      openStagedBlob(url, { range: "bytes=99-" }),
+    ).rejects.toThrow("The staged file could not be read.");
+  });
+
+  it("reports missing local files as not existing", async () => {
+    const url = "local-staged://avatars/ws-1/job-1/avatar-1234abcd.mp4";
+
+    await expect(assertStagedBlob(url)).rejects.toThrow(/does not exist/);
+    await expect(openStagedBlob(url)).rejects.toThrow(/does not exist/);
+  });
+
+  it("accepts only well-formed local urls as managed staged urls", () => {
+    expect(
+      isManagedStagedUrl("local-staged://avatars/ws-1/job-1/avatar-1234abcd.mp4"),
+    ).toBe(true);
+    expect(isManagedStagedUrl("local-staged://../secret.txt")).toBe(false);
+    expect(isManagedStagedUrl("local-staged://avatars/../../secret.txt")).toBe(
+      false,
+    );
+    expect(isManagedStagedUrl("local-staged:///etc/passwd")).toBe(false);
+    expect(isManagedStagedUrl("local-staged://avatars/%2e%2e/secret.txt")).toBe(
+      false,
+    );
+    expect(
+      isManagedStagedUrl(
+        "https://store.public.blob.vercel-storage.com/avatars/job-1/avatar.mp4",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses traversal urls before touching the filesystem", async () => {
+    await expect(
+      openStagedBlob("local-staged://../secret.txt"),
+    ).rejects.toThrow("The staged URL does not belong to this app.");
+    await expect(
+      openStagedBlob("local-staged://avatars/%2e%2e/%2e%2e/etc/passwd"),
+    ).rejects.toThrow("The staged URL does not belong to this app.");
+  });
+
+  it("deletes local files and ignores missing ones", async () => {
+    const file = await sourceFile();
+    const { url } = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+      1024,
+    );
+    const key = url.slice("local-staged://".length);
+    const onDisk = path.join(localRoot, key);
+    expect((await stat(onDisk)).isFile()).toBe(true);
+
+    await deleteStagedBlobs([url]);
+    await expect(stat(onDisk)).rejects.toThrow();
+
+    await expect(
+      deleteStagedBlobs(["local-staged://avatars/ws-1/job-1/gone-1234abcd.mp4"]),
+    ).resolves.toBeUndefined();
+  });
+
+  it("copies local files to a temp file for publishing", async () => {
+    const file = await sourceFile("publish-me");
+    const { url } = await stageServerFile(
+      "avatars/ws-1/job-1/avatar.mp4",
+      file,
+      "video/mp4",
+      1024,
+    );
+
+    const result = await stagedFileToTempFile(url);
+    tempDirs.push(result.workDir);
+
+    expect(result.size).toBe(10);
+    expect(path.basename(result.path)).toBe("video.mp4");
+    expect(await readFile(result.path, "utf8")).toBe("publish-me");
+  });
+
+  it("stages an exact local path without a random suffix", async () => {
+    const file = await sourceFile("exact-bytes");
+
+    const result = await stageLocalPath(
+      "downloads/ws-1/job-1/attempt-2/clip.mp4",
+      file,
+    );
+
+    expect(result).toEqual({
+      url: "local-staged://downloads/ws-1/job-1/attempt-2/clip.mp4",
+      pathname: "downloads/ws-1/job-1/attempt-2/clip.mp4",
+    });
+    expect(
+      await readFile(
+        path.join(localRoot, "downloads/ws-1/job-1/attempt-2/clip.mp4"),
+        "utf8",
+      ),
+    ).toBe("exact-bytes");
+    await expect(stageLocalPath("../evil.mp4", file)).rejects.toThrow(
+      "The staged upload path is invalid.",
+    );
+  });
+
+  it("lists local files under a folder prefix", async () => {
+    const file = await sourceFile("x");
+    await stageLocalPath("downloads/ws-1/job-1/attempt-1/old.mp4", file);
+    await stageLocalPath("downloads/ws-1/job-1/attempt-2/new.mp4", file);
+    await stageLocalPath("downloads/ws-1/job-2/attempt-1/other.mp4", file);
+
+    const entries = await listLocalStagedFiles("downloads/ws-1/job-1/");
+
+    expect(entries).toEqual([
+      {
+        url: "local-staged://downloads/ws-1/job-1/attempt-1/old.mp4",
+        pathname: "downloads/ws-1/job-1/attempt-1/old.mp4",
+      },
+      {
+        url: "local-staged://downloads/ws-1/job-1/attempt-2/new.mp4",
+        pathname: "downloads/ws-1/job-1/attempt-2/new.mp4",
+      },
+    ]);
+  });
+
+  it("reads extensions from single-segment local keys", () => {
+    expect(stagedFileExtension("local-staged://photo.jpg-abcd1234")).toBe(".jpg");
+    expect(stagedFileExtension("local-staged://clip.mp4-1234abcd")).toBe(".mp4");
+    expect(
+      stagedFileExtension("local-staged://avatars/ws-1/job-1/avatar-ab12cd34.webm"),
+    ).toBe(".webm");
+  });
+
+  it("deletes every local file in a download job folder", async () => {
+    const file = await sourceFile("victim");
+    const oldUpload = await stageLocalPath(
+      "downloads/ws-1/job-1/attempt-1/old.mp4",
+      file,
+    );
+    await stageLocalPath("downloads/ws-1/job-1/attempt-1/extra.mp4", file);
+    const otherJob = await stageLocalPath(
+      "downloads/ws-1/job-2/attempt-1/keep.mp4",
+      file,
+    );
+
+    await deleteStagedBlobsInFolder([oldUpload.url]);
+
+    await expect(
+      stat(path.join(localRoot, "downloads/ws-1/job-1/attempt-1/old.mp4")),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(localRoot, "downloads/ws-1/job-1/attempt-1/extra.mp4")),
+    ).rejects.toThrow();
+    expect(
+      (
+        await stat(
+          path.join(localRoot, "downloads/ws-1/job-2/attempt-1/keep.mp4"),
+        )
+      ).isFile(),
+    ).toBe(true);
+    expect(otherJob.url).toContain("job-2");
+  });
+
+  it("refuses a traversal pathname in stageLocalFile", async () => {
+    const file = new File(["x"], "x.jpg", { type: "image/jpeg" });
+
+    await expect(stageLocalFile("../evil.jpg", file)).rejects.toThrow();
+    await expect(stat(path.join(localRoot, "..", "evil.jpg"))).rejects.toThrow();
   });
 });
 

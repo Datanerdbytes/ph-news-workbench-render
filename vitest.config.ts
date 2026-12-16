@@ -31,5 +31,21 @@ export default defineConfig({
       // and fails on modules that cannot resolve outside the real tree.
       "**/.orca-preparing/**",
     ],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "lcov"],
+      reportsDirectory: "./coverage",
+      // CLI supervisor/preflight glue under scripts/ is exercised manually
+      // via `npm run local:check` and live runs rather than unit tests;
+      // counting it here would drown the application coverage that gates
+      // merges. Ratchet thresholds: raise toward 80% as coverage improves.
+      exclude: ["scripts/**", "**/*.test.*", "e2e/**", "coverage/**"],
+      thresholds: {
+        statements: 77,
+        branches: 70,
+        functions: 75,
+        lines: 80,
+      },
+    },
   },
 });

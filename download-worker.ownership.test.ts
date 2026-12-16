@@ -103,7 +103,7 @@ it('keeps the newer attempt intact when the claim is reclaimed during upload', a
     expect(status).toBe('fetching');
     expect(result).toBeNull();
     expect(mocks.list).not.toHaveBeenCalled();
-    expect(mocks.del).toHaveBeenCalledWith(staleUrl);
+    expect(mocks.del).toHaveBeenCalledWith([staleUrl]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

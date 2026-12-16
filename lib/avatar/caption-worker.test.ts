@@ -65,6 +65,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
+import { StorageStageError } from "@/lib/storage-stage-error";
 import { processAvatarCaptionJob } from "./caption-worker";
 
 class FakeChild extends EventEmitter {
@@ -268,6 +269,22 @@ describe("processAvatarCaptionJob", () => {
     );
     expect(failMock).not.toHaveBeenCalled();
     expect(browserClose).toHaveBeenCalled();
+  });
+
+  it("fails non-retryably with the storage message when saving is suspended", async () => {
+    const message =
+      "The file could not be saved to storage because the storage store is suspended. Check the storage quota/billing in the provider dashboard, free up space if needed, then try again.";
+    stageServerFileMock.mockRejectedValue(
+      new StorageStageError(message, false),
+    );
+
+    await processAvatarCaptionJob(captionRow());
+
+    expect(failMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "cap-1" }),
+      { message, retryable: false },
+    );
+    expect(completeMock).not.toHaveBeenCalled();
   });
 
   it("fails non-retryably when the voice returns no word timings", async () => {

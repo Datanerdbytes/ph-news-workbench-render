@@ -5,6 +5,7 @@ import {
   getStorageDriver,
   presignStagedUpload,
   stageFileToRepo,
+  stageLocalFile,
   trackStagedUpload,
   type StorageDriver,
 } from '@/lib/storage';
@@ -42,13 +43,15 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 /**
- * Staging ingest for the s3 and hf drivers (the blob driver stages straight
- * from the browser via /api/blob and never lands here):
+ * Staging ingest for the s3, hf and local drivers (the blob driver stages
+ * straight from the browser via /api/blob and never lands here):
  *   - s3 → answer with a presigned PUT so the browser uploads directly to
  *     the bucket and large reels never cross the app server;
  *   - hf → accept a multipart body and stream it into the private dataset
- *     repo, since Hugging Face has no direct browser upload API.
- * Both paths enforce the same media types and size caps as /api/blob.
+ *     repo, since Hugging Face has no direct browser upload API;
+ *   - local → accept a multipart body and stream it to the local storage
+ *     root, answering with a `local-staged://` URL.
+ * All paths enforce the same media types and size caps as /api/blob.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   const user = await requireUser(request);
@@ -113,7 +116,16 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (problem) {
       return NextResponse.json({ error: problem }, { status: 400 });
     }
-    const url = await stageFileToRepo(pathname, file);
+    if (driver === 'local' && !isValidLocalStagePathname(pathname)) {
+      return NextResponse.json(
+        { error: 'The upload path is invalid.' },
+        { status: 400 }
+      );
+    }
+    const url =
+      driver === 'local'
+        ? await stageLocalFile(pathname, file)
+        : await stageFileToRepo(pathname, file);
     void trackStagedUpload(url, user.id);
     return NextResponse.json({ url });
   } catch (error) {
@@ -125,6 +137,19 @@ export async function POST(request: Request): Promise<NextResponse> {
       { status: 500 }
     );
   }
+}
+
+/**
+ * Local keys become filesystem paths, so reject traversal shapes up front
+ * with a client error instead of surfacing the storage layer's 500.
+ */
+function isValidLocalStagePathname(pathname: string): boolean {
+  return (
+    !pathname.startsWith('/') &&
+    !pathname.includes('\\') &&
+    !pathname.includes('//') &&
+    !pathname.split('/').includes('..')
+  );
 }
 
 function assertMediaType(contentType: string, sizeBytes: number): string | null {

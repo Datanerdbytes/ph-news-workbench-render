@@ -252,6 +252,55 @@ describe("SlideshowCanvasFrame", () => {
     );
   });
 
+  it("plays the avatar audio and drives captions from its playhead", async () => {
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        avatarUrl="/api/avatar/syntheses/job-1/video"
+        avatarDuration={4}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await photosLoaded();
+    const avatar = screen.getByLabelText(
+      "Avatar preview audio",
+    ) as HTMLVideoElement;
+    expect(avatar.tagName).toBe("VIDEO");
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    avatar.currentTime = 1.25;
+    await act(async () => pushFrame());
+
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1250,
+      { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+    expect(drawSlideshowFrame).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1.25,
+      4,
+      expect.anything(),
+      "straight",
+      { loop: false },
+    );
+  });
+
   it("repaints a paused narration canvas when caption style or waveform changes", async () => {
     const { rerender } = render(
       <SlideshowCanvasFrame

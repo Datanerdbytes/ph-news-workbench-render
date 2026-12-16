@@ -52,6 +52,16 @@ describe("neon-local connection routing", () => {
     expect(new URL(requests[1]).hostname).toBe("primary.example.test");
   });
 
+  it("does not invent a LOCAL_DATABASE_URL when only DATABASE_URL is configured", async () => {
+    const result = await runShim([
+      `console.log(process.env.LOCAL_DATABASE_URL ?? 'absent')`,
+    ], {
+      DATABASE_URL: "postgresql://user:pass@primary.example.test/neondb?sslmode=require",
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe("absent");
+  });
+
   it("preserves an explicitly configured local queue when DATABASE_URL is remote", async () => {
     const result = await runShim([
       `console.log(JSON.stringify({ local: process.env.LOCAL_DATABASE_URL, primary: process.env.DATABASE_URL }))`,

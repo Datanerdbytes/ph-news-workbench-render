@@ -10,6 +10,13 @@ import {
   graphRequest,
   type GraphUploadFile,
 } from '@/lib/facebook';
+import {
+  getStorageDriver,
+  isLocalStagedUrl,
+  stagedFileExtension,
+  stagedFileSize,
+  stagedFileToTempFile,
+} from '@/lib/storage';
 import { scheduledFields } from './schedule';
 
 export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
@@ -171,6 +178,49 @@ export async function downloadVideoFromUrl(
   url: string,
   filename = 'video.mp4',
 ): Promise<DownloadedVideo> {
+  // Local-driver staged files already live on this disk: copy through the
+  // storage seam (which validates the key) instead of fetching a URL the
+  // SSRF guard below rightly rejects. Callers keep the same
+  // {upload, cleanup} contract; cleanup removes only the temp copy.
+  if (getStorageDriver() === 'local' && isLocalStagedUrl(url)) {
+    if ((await stagedFileSize(url)) > MAX_VIDEO_BYTES) {
+      throw new Error('Videos must be 1 GB or smaller.');
+    }
+    const staged = await stagedFileToTempFile(url);
+    if (staged.size === 0 || staged.size > MAX_VIDEO_BYTES) {
+      await rm(staged.workDir, { recursive: true, force: true }).catch(
+        () => {},
+      );
+      throw new Error(
+        staged.size === 0
+          ? 'The attached video could not be read from storage.'
+          : 'Videos must be 1 GB or smaller.',
+      );
+    }
+    const extension = stagedFileExtension(url);
+    let cleaned = false;
+    return {
+      upload: {
+        path: staged.path,
+        size: staged.size,
+        type:
+          extension === '.mov'
+            ? 'video/quicktime'
+            : extension === '.webm'
+              ? 'video/webm'
+              : 'video/mp4',
+        filename,
+      },
+      cleanup: async () => {
+        if (cleaned) return;
+        cleaned = true;
+        await rm(staged.workDir, { recursive: true, force: true }).catch(
+          () => {},
+        );
+      },
+    };
+  }
+
   // The URL comes from the request body, so the server fetch must not become
   // a probe of the internal network: block loopback/private/link-local hosts
   // and allow only http(s).

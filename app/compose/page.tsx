@@ -3402,6 +3402,14 @@ function ComposeWorkspace() {
                             narrationDuration={
                               voiceOverReady ? narration?.duration : 0
                             }
+                            avatarUrl={
+                              avatarReady && avatarJob?.videoUrl
+                                ? avatarMediaUrl(avatarJob.id)
+                                : null
+                            }
+                            avatarDuration={
+                              avatarReady ? avatarJob?.durationSeconds ?? 0 : 0
+                            }
                             captionCues={
                               previewSubtitles ? captionCues : NO_CAPTION_CUES
                             }

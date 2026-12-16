@@ -49,6 +49,21 @@ export type NarratedSlideshowOptions = {
 
 export { drawSlideshowImage } from './slideshow-presets';
 
+/**
+ * The clock captions are drawn against during an avatar slideshow bake.
+ * With an avatar, its element playhead is the clock the recorded audio runs
+ * on, so captions must follow it: wall-clock elapsed races ahead during any
+ * element stall (buffering, seek, main-thread jank during the realtime
+ * encode) and permanently offsets every later caption. Without an avatar
+ * (narration path) wall-clock elapsed from recorder start is the timeline.
+ */
+export function slideshowCaptionTimeSeconds(
+  avatarTime: number | null,
+  elapsed: number,
+): number {
+  return avatarTime ?? elapsed;
+}
+
 function loadImage(source: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new window.Image();
@@ -215,7 +230,9 @@ export async function bakeNarratedSlideshow(
         duration: audioMix.duration,
       });
     }
-    drawSlideshowCaptions(0);
+    drawSlideshowCaptions(
+      slideshowCaptionTimeSeconds(avatar?.currentTime ?? null, 0),
+    );
     recorder.start(250);
     if (hasAvatar) audioMix.startAvatar();
     else audioMix.startNarration();
@@ -294,7 +311,12 @@ export async function bakeNarratedSlideshow(
                 duration: audioMix.duration,
               });
             }
-            drawSlideshowCaptions(elapsed);
+            drawSlideshowCaptions(
+              slideshowCaptionTimeSeconds(
+                avatar ? avatarPlayhead : null,
+                elapsed,
+              ),
+            );
             options.onProgress?.(Math.min(1, elapsed / audioMix.duration));
           }
           finishIfReady();

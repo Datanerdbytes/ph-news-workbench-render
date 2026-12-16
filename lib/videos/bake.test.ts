@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bakeAndFinalizeVideo,
   bakeVideoAnimation,
+  bakeCaptionTimeSeconds,
   composeVideoFrame,
   outputSize,
   widescreenSize,
@@ -1908,5 +1909,37 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     aRoll.onended?.();
     await expect(bake).resolves.toBeInstanceOf(Blob);
     expect(revokedObjectUrls).toEqual(createdObjectUrls);
+  });
+});
+
+describe("bakeCaptionTimeSeconds", () => {
+  it("uses the avatar playhead for avatar-driven captions", () => {
+    expect(
+      bakeCaptionTimeSeconds({
+        hasNarration: false,
+        avatarPlayhead: 12.5,
+        timelineTime: 15,
+      }),
+    ).toBe(12.5);
+  });
+
+  it("keeps the timeline clock for narration-driven captions", () => {
+    expect(
+      bakeCaptionTimeSeconds({
+        hasNarration: true,
+        avatarPlayhead: 12.5,
+        timelineTime: 15,
+      }),
+    ).toBe(15);
+  });
+
+  it("falls back to the timeline clock when there is no avatar", () => {
+    expect(
+      bakeCaptionTimeSeconds({
+        hasNarration: false,
+        avatarPlayhead: null,
+        timelineTime: 15,
+      }),
+    ).toBe(15);
   });
 });

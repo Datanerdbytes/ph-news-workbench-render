@@ -48,6 +48,7 @@ vi.mock("./queue", () => ({
 }));
 
 import { AvatarError } from "./azure";
+import { StorageStageError } from "@/lib/storage-stage-error";
 import { MAX_AVATAR_OUTPUT_BYTES } from "./config";
 import type { AvatarJobRow } from "./jobs";
 import { processAvatarJob } from "./worker";
@@ -576,6 +577,51 @@ describe("failure handling", () => {
     });
     expect(mocks.deleteAvatarSynthesis).not.toHaveBeenCalled();
     expect(mocks.rm).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails fast when saving to storage is suspended and preserves the provider output", async () => {
+    const current = job({ provider_synthesis_id: "job-1" });
+    mocks.getAvatarJob.mockResolvedValue(current);
+    const message =
+      "The file could not be saved to storage because the storage store is suspended. Check the storage quota/billing in the provider dashboard, free up space if needed, then try again.";
+    mocks.stageServerFile.mockRejectedValue(
+      new StorageStageError(message, false),
+    );
+    mocks.failAvatarJob.mockResolvedValue("failed");
+
+    await processAvatarJob(current);
+
+    // A suspended store will not recover between immediate retries, so the
+    // job fails at once with the actionable message instead of looping
+    // 25% -> 90% -> restart. The Azure output is kept (24h TTL) so the job
+    // can be requeued after storage is fixed instead of paying to
+    // regenerate the video.
+    expect(mocks.failAvatarJob).toHaveBeenCalledWith(current, {
+      message,
+      retryable: false,
+    });
+    expect(mocks.deleteAvatarSynthesis).not.toHaveBeenCalled();
+    expect(mocks.completeAvatarJob).not.toHaveBeenCalled();
+    expect(mocks.rm).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries transient storage failures with the storage message", async () => {
+    const current = job({ provider_synthesis_id: "job-1" });
+    mocks.getAvatarJob.mockResolvedValue(current);
+    const message = "The file could not be saved to storage. Please try again.";
+    mocks.stageServerFile.mockRejectedValue(
+      new StorageStageError(message, true),
+    );
+    mocks.failAvatarJob.mockResolvedValue("queued");
+
+    await processAvatarJob(current);
+
+    expect(mocks.failAvatarJob).toHaveBeenCalledWith(current, {
+      message,
+      retryable: true,
+    });
+    expect(mocks.deleteAvatarSynthesis).not.toHaveBeenCalled();
+    expect(mocks.completeAvatarJob).not.toHaveBeenCalled();
   });
 
   it("cleans a staged upload if completion accounting throws", async () => {

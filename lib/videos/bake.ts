@@ -300,6 +300,24 @@ async function loadBRollVideo(
 }
 
 /**
+ * The clock captions are drawn against during a bake. With an avatar (and
+ * no narration), the avatar element's playhead is the clock its recorded
+ * audio runs on, so captions must follow it — the timeline/wall clock
+ * races ahead during any element stall and permanently offsets captions.
+ * Narration keeps its own audio clock via the timeline time; without an
+ * avatar the timeline time is the only clock there is.
+ */
+export function bakeCaptionTimeSeconds(input: {
+  hasNarration: boolean;
+  avatarPlayhead: number | null;
+  timelineTime: number;
+}): number {
+  return !input.hasNarration && input.avatarPlayhead !== null
+    ? input.avatarPlayhead
+    : input.timelineTime;
+}
+
+/**
  * Draws one composited frame: footage (with every active camera zoom
  * multiplied in), then each active overlay in attachment order. Exported for
  * tests.
@@ -801,7 +819,11 @@ export async function bakeVideoAnimation(
             },
             box,
             captionCues,
-            timelineTime,
+            bakeCaptionTimeSeconds({
+              hasNarration,
+              avatarPlayhead: avatar ? avatarPlayhead : null,
+              timelineTime,
+            }),
             captionStyleId,
           );
           // Timed texts, after footage but before the avatar.

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bakeNarratedSlideshow,
   drawSlideshowImage,
+  slideshowCaptionTimeSeconds,
 } from "./slideshow";
 import { drawNarrationCaptions } from "@/lib/narration-captions";
 
@@ -491,5 +492,18 @@ describe("bakeNarratedSlideshow", () => {
       }),
     ).rejects.toThrow("Narrated slideshows are limited to 10 minutes.");
     expect(recorders).toHaveLength(0);
+  });
+});
+
+describe("slideshowCaptionTimeSeconds", () => {
+  it("follows the avatar element clock when an avatar drives the audio", () => {
+    // Wall-clock elapsed races ahead during any element stall; captions must
+    // track the element that actually produces the recorded audio.
+    expect(slideshowCaptionTimeSeconds(12.5, 15)).toBe(12.5);
+    expect(slideshowCaptionTimeSeconds(0, 3)).toBe(0);
+  });
+
+  it("falls back to wall-clock elapsed without an avatar", () => {
+    expect(slideshowCaptionTimeSeconds(null, 15)).toBe(15);
   });
 });

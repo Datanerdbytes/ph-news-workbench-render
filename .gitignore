@@ -40,6 +40,10 @@ next-env.d.ts
 # ZCode local workspace
 .zcode/
 .env*
+!.env.local.example
+
+# local storage driver data (STORAGE_DRIVER=local)
+storage-data/
 
 # playwright (regression suite)
 /test-results
