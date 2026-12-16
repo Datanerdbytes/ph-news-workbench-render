@@ -2242,10 +2242,14 @@ describe("ComposePage slideshow animation preset", () => {
     fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
       target: { value: "wave" },
     });
+    fireEvent.change(screen.getByRole("slider", { name: /Subtitle size/ }), {
+      target: { value: "1.5" },
+    });
 
     await waitFor(() => {
       const last = overlayProps.at(-1)!;
       expect(last.captionStyleId).toBe("wave");
+      expect(last.captionFontScale).toBe(1.5);
       expect((last.audioRef as { current: unknown }).current).toBeInstanceOf(
         HTMLAudioElement,
       );
@@ -2259,6 +2263,7 @@ describe("ComposePage slideshow animation preset", () => {
       expect.objectContaining({
         narration: expect.any(Blob),
         captionStyleId: "wave",
+        captionFontScale: 1.5,
         captionCues: [
           expect.objectContaining({ startMs: 0, endMs: 1100 }),
           expect.objectContaining({ startMs: 1100, endMs: 1500 }),

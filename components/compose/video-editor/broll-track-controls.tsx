@@ -171,7 +171,7 @@ export function BRollTrackControls({
         </Button>
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
-        Overlay a second clip above the main footage. New clips start at the playhead.
+        Overlay a second clip above the main footage, with its audio. New clips start at the playhead.
       </p>
       {error ? (
         <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -231,6 +231,23 @@ export function BRollTrackControls({
                     }))
                   }
                   className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                />
+              </label>
+
+              <label className="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-medium">
+                <span>Mute clip audio</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(clip.muted)}
+                  disabled={disabled}
+                  aria-label={`Mute ${clip.file.name} audio`}
+                  onChange={(event) =>
+                    updateClip(clip.id, (current) => ({
+                      ...current,
+                      muted: event.target.checked,
+                    }))
+                  }
+                  className="size-4 accent-primary"
                 />
               </label>
 

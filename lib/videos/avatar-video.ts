@@ -3,6 +3,7 @@ import {
   hasAvatarHeader,
 } from "@/lib/avatar/output";
 import type { AvatarOutputFormat } from "@/lib/avatar/jobs";
+import { aspectPreset, type VideoFrame } from "./frame";
 import { transcodeInBrowser } from "@/lib/reels/browser-normalize";
 import {
   COMPOSITION_HEIGHT,
@@ -307,14 +308,27 @@ export async function loadAvatarVideo(source: string): Promise<LoadedAvatarVideo
 export async function flattenTransparentAvatar(
   source: string,
   onProgress?: (ratio: number) => void,
+  frame?: VideoFrame,
 ): Promise<File> {
   const blob = await fetchValidatedAvatarBlob(source);
   if (!hasAvatarHeader(new Uint8Array(await blob.slice(0, 4).arrayBuffer()), "webm")) {
     throw new Error("The transparent avatar source is not a valid WebM video.");
   }
-  return transcodeInBrowser(blob, "avatar.webm", onProgress, {
-    preserveAspect: true,
-  });
+  const preset = frame ? aspectPreset(frame.presetId) : null;
+  return transcodeInBrowser(
+    blob,
+    "avatar.webm",
+    onProgress,
+    preset
+      ? {
+          outputSize: {
+            width: preset.width,
+            height: preset.height,
+            fit: frame?.fit ?? "fit",
+          },
+        }
+      : { preserveAspect: true },
+  );
 }
 
 export function drawAvatarVideo(

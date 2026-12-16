@@ -11,7 +11,8 @@ import {
 const { drawNarrationCaptionsMock } = vi.hoisted(() => ({
   drawNarrationCaptionsMock: vi.fn(),
 }));
-vi.mock('@/lib/narration-captions', () => ({
+vi.mock('@/lib/narration-captions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/narration-captions')>()),
   drawNarrationCaptions: drawNarrationCaptionsMock,
 }));
 vi.mock('@/lib/videos/presets', async (importOriginal) => {
@@ -168,6 +169,69 @@ describe('VideoAnimationOverlay', () => {
       captionCues,
       250,
       { width: 320, height: 180, fontSize: 11, styleId: 'typewriter' },
+    );
+    raf.mockRestore();
+    vi.restoreAllMocks();
+  });
+
+  it('scales caption font size when captionFontScale is provided', () => {
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(() => 1);
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const ctx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+    const videoRef = createRef<HTMLVideoElement>();
+    const audioRef = createRef<HTMLAudioElement>();
+    const captionCues = [
+      {
+        words: [{ text: 'Hello', offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+    render(
+      <div>
+        <video ref={videoRef} />
+        <audio ref={audioRef} />
+        <VideoAnimationOverlay
+          videoRef={videoRef}
+          audioRef={audioRef}
+          captionCues={captionCues}
+          captionStyleId="wave"
+          captionFontScale={2}
+          slots={emptySlots}
+          loops={noLoops}
+          values={{}}
+        />
+      </div>,
+    );
+    const video = videoRef.current!;
+    Object.defineProperties(video, {
+      clientWidth: { value: 320 },
+      clientHeight: { value: 180 },
+      videoWidth: { value: 1920 },
+      videoHeight: { value: 1080 },
+    });
+    Object.defineProperty(audioRef.current!, 'currentTime', { value: 0.25 });
+    const tick = raf.mock.calls.at(-1)?.[0];
+    drawNarrationCaptionsMock.mockClear();
+    tick?.(16);
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      captionCues,
+      250,
+      {
+        width: 320,
+        height: 180,
+        fontSize: Math.round(320 * 0.035 * 2),
+        styleId: 'wave',
+      },
     );
     raf.mockRestore();
     vi.restoreAllMocks();

@@ -382,6 +382,39 @@ describe("VideoEditor", () => {
     expect(bRoll.pause).toHaveBeenCalled();
   });
 
+  it("previews B-roll audio by default and honors the mute toggle", () => {
+    const clip = {
+      id: "b1",
+      file: makeFile("drone.mp4"),
+      previewUrl: "blob:drone",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 5,
+    };
+    const editorProps = props({ timeline: timelineWith({ bRoll: [clip] }) });
+    const { rerender } = render(<VideoEditor {...editorProps} />);
+    expect(
+      (screen.getByLabelText("B-roll preview") as HTMLVideoElement).muted,
+    ).toBe(false);
+
+    const toggle = screen.getByLabelText("Mute drone.mp4 audio");
+    fireEvent.click(toggle);
+    const next = (editorProps.onChange as ReturnType<typeof vi.fn>).mock
+      .calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll[0].muted).toBe(true);
+
+    rerender(
+      <VideoEditor
+        {...props({
+          timeline: timelineWith({ bRoll: [{ ...clip, muted: true }] }),
+        })}
+      />,
+    );
+    expect(
+      (screen.getByLabelText("B-roll preview") as HTMLVideoElement).muted,
+    ).toBe(true);
+  });
+
   it("shows no B-roll layer when the playhead is outside every clip", () => {
     const clip = {
       id: "b1",
@@ -463,6 +496,46 @@ describe("VideoEditor", () => {
     });
 
     expect(preview.currentTime).toBeCloseTo(11, 1);
+  });
+
+  it("seeks the visible A-roll preview through the segment mapping when scrubbed", async () => {
+    const editorProps = props({
+      timeline: timelineWith({
+        aRoll: {
+          trim: null,
+          segments: [{ id: "only", startSec: 20, endSec: 30 }],
+        },
+      }),
+    });
+    render(<VideoEditor {...editorProps} />);
+
+    const preview = screen.getByLabelText(
+      "Edited video preview",
+    ) as HTMLVideoElement;
+    Object.defineProperty(preview, "currentTime", {
+      writable: true,
+      value: 0,
+      configurable: true,
+    });
+
+    // Hidden timeline element at source 25s = timeline 5s (segment starts
+    // at 20). The visible preview must seek to SOURCE 25, not timeline 5.
+    const timelineVideo = document.querySelector(
+      'video[data-testid="timeline-a-roll"]',
+    ) as HTMLVideoElement;
+    Object.defineProperty(timelineVideo, "currentTime", {
+      writable: true,
+      value: 25,
+      configurable: true,
+    });
+    await act(async () => {
+      fireEvent.timeUpdate(timelineVideo);
+    });
+    await act(async () => {
+      flushFrames(2);
+    });
+
+    expect(preview.currentTime).toBeCloseTo(25, 1);
   });
 
   it("renders the talking-avatar layer above the footage when avatar props are provided", () => {
@@ -883,6 +956,30 @@ describe("VideoEditor workspace frame", () => {
         (screen.getByRole("button", { name }) as HTMLButtonElement).disabled,
       ).toBe(true);
     }
+  });
+
+  it("exposes the subtitle size slider inside the editor when cues and handler are passed", () => {
+    const onCaptionFontScaleChange = vi.fn();
+    render(
+      <VideoEditor
+        {...props({
+          captionCues: [
+            {
+              words: [{ text: "Hello", offsetMs: 0, durationMs: 400 }],
+              startMs: 0,
+              endMs: 400,
+            },
+          ],
+          captionFontScale: 1.4,
+          onCaptionFontScaleChange,
+        })}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", { name: /Subtitle size/ });
+    expect(slider).toHaveValue("1.4");
+    fireEvent.change(slider, { target: { value: "0.8" } });
+    expect(onCaptionFontScaleChange).toHaveBeenCalledWith(0.8);
   });
 });
 

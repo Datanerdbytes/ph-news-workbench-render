@@ -84,6 +84,7 @@ function bRollEqual(a: EditorTimeline["bRoll"], b: EditorTimeline["bRoll"]): boo
     if (!numbersEqual(left.sourceStartSec, right.sourceStartSec)) return false;
     if (!numbersEqual(left.timelineStartSec, right.timelineStartSec)) return false;
     if (!numbersEqual(left.durationSec, right.durationSec)) return false;
+    if (Boolean(left.muted) !== Boolean(right.muted)) return false;
   }
   return true;
 }

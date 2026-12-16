@@ -252,6 +252,22 @@ describe("SlideshowCanvasFrame", () => {
     );
   });
 
+  it("sizes the canvas to the chosen frame aspect", async () => {
+    const { container } = render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        frame={{ presetId: "9:16", fit: "fit" }}
+      />,
+    );
+    await photosLoaded();
+    const canvas = container.querySelector("canvas")!;
+    expect(canvas.height).toBeGreaterThan(canvas.width);
+  });
+
   it("plays the avatar audio and drives captions from its playhead", async () => {
     render(
       <SlideshowCanvasFrame
@@ -298,6 +314,43 @@ describe("SlideshowCanvasFrame", () => {
       expect.anything(),
       "straight",
       { loop: false },
+    );
+  });
+
+  it("scales caption font size in the slideshow preview", async () => {
+    render(
+      <SlideshowCanvasFrame
+        images={["photo-1"]}
+        presetId="straight"
+        peaks={null}
+        showWaveform={false}
+        loopPhotos={false}
+        narrationUrl="blob:narration"
+        narrationDuration={4}
+        captionFontScale={2}
+        captionCues={[
+          {
+            words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+            startMs: 0,
+            endMs: 500,
+          },
+        ]}
+        captionStyleId="wave"
+      />,
+    );
+    await photosLoaded();
+    const audio = screen.getByLabelText(
+      "Narration preview audio",
+    ) as HTMLAudioElement;
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    audio.currentTime = 1.25;
+    await act(async () => pushFrame());
+
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      1250,
+      { width: 1920, height: 1080, fontSize: 134, styleId: "wave" },
     );
   });
 

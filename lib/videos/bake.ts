@@ -17,6 +17,7 @@ import {
 } from './composition';
 import { ASPECT_RATIO_PRESETS, type VideoFrame } from './frame';
 import {
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -193,6 +194,8 @@ export type BakeVideoOptions = {
   /** Timed narration words drawn after the footage overlays. */
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  /** Subtitle size multiplier relative to the default 3.5% frame width. */
+  captionFontScale?: number;
   /** Original footage volume while narration or an avatar is present. */
   originalAudioVolume?: number;
   /** Managed avatar MP4 composited above the footage. */
@@ -275,10 +278,10 @@ async function loadBRollVideo(
   el.src = ownedUrl;
   el.playsInline = true;
   el.preload = 'auto';
-  el.muted = true;
-  // B-roll never enters the audio mix, but mark it so the intent is explicit
-  // and to guard against future autoplay policy requiring the flag.
-  el.setAttribute('muted', '');
+  // B-roll audio enters the mix (see createAudioMix call) unless the clip
+  // is explicitly muted in the editor.
+  el.muted = clip.muted ?? false;
+  if (el.muted) el.setAttribute('muted', '');
   el.setAttribute('playsinline', '');
   try {
     await new Promise<void>((resolve, reject) => {
@@ -331,6 +334,7 @@ export function composeVideoFrame(
   captionCues?: NarrationCaptionCue[],
   narrationTime = 0,
   captionStyleId?: NarrationCaptionStyleId,
+  captionFontScale?: number,
 ): void {
   let zoom = 1;
   const frames = plannedVideoFrames(effects, videoTime);
@@ -350,7 +354,7 @@ export function composeVideoFrame(
     drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
       width: box.w,
       height: box.h,
-      fontSize: Math.round(box.w * 0.035),
+      fontSize: captionFontSize(box.w, captionFontScale),
       styleId: captionStyleId,
     });
     ctx.restore();
@@ -376,6 +380,7 @@ export async function bakeVideoAnimation(
     narration,
     captionCues,
     captionStyleId,
+    captionFontScale,
     originalAudioVolume,
     avatarUrl,
     avatarPlacement = DEFAULT_AVATAR_PLACEMENT,
@@ -439,8 +444,8 @@ export async function bakeVideoAnimation(
     }
   }
   const avatar = loadedAvatar?.video;
-  // Preload one muted hidden <video> per b-roll clip. They are visual-only:
-  // createAudioMix below never sees them, so they can never feed the mix.
+  // Preload one hidden <video> per b-roll clip. Unmuted clips feed the
+  // audio mix below; muted clips stay visual-only.
   // Each clip gets a bake-owned object URL from clip.file (NOT the editor-
   // owned previewUrl, which the editor may have already revoked); the owned
   // URLs are tracked so cleanup can revoke exactly what we created.
@@ -500,6 +505,9 @@ export async function bakeVideoAnimation(
     audioMix = await createAudioMix(audioCtx, {
       video,
       avatar,
+      bRoll: [...bRollVideos]
+        .filter(([clip]) => !clip.muted)
+        .map(([, element]) => element),
       narration,
       originalVolume: originalAudioVolume,
     });
@@ -825,6 +833,7 @@ export async function bakeVideoAnimation(
               timelineTime,
             }),
             captionStyleId,
+            captionFontScale,
           );
           // Timed texts, after footage but before the avatar.
           if (timeline?.texts.length) {

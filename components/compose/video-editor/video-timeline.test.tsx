@@ -91,8 +91,8 @@ describe("VideoTimeline", () => {
     expect(screen.getByText("A-roll")).toBeTruthy();
     expect(screen.getByText("B-roll")).toBeTruthy();
     expect(screen.getByText("Text")).toBeTruthy();
-    expect(screen.getByRole("slider", { name: "Trim start" })).toBeTruthy();
-    expect(screen.getByRole("slider", { name: "Trim end" })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "Trim segment 1 start" })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "Trim segment 1 end" })).toBeTruthy();
   });
 
   it("shows one block per B-roll clip and one bar per text overlay", () => {
@@ -114,12 +114,14 @@ describe("VideoTimeline", () => {
     const p = props({ timeline });
     render(<VideoTimeline {...p} />);
 
-    const handle = screen.getByRole("slider", { name: "Trim start" });
+    const handle = screen.getByRole("slider", { name: "Trim segment 1 start" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
-    // startSec -0.1 → clamped to 0.
-    expect(next.aRoll.trim!.startSec).toBe(0);
-    expect(next.aRoll.trim!.endSec).toBe(20);
+    // startSec -0.1 → clamped to 0 (now expressed as the segment bound).
+    expect(next.aRoll.segments).toEqual([
+      expect.objectContaining({ startSec: 0, endSec: 20 }),
+    ]);
+    expect(next.aRoll.trim).toBeNull();
   });
 
   it("moves a B-roll clip with pointer drag", () => {
@@ -159,12 +161,12 @@ describe("VideoTimeline", () => {
 
     const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
     expect(block.style.left).toBe("100px");
-    // Pointer at source 11s maps to compacted timeline 5s. The clip is grabbed
-    // at its left edge, so its next timeline start is exactly 5s.
+    // Compacted lane: pointer x=600 is timeline 6s. The clip is grabbed at
+    // its left edge (timeline 1s), so its next timeline start is exactly 6s.
     fireEvent.pointerDown(block, { button: 0, pointerId: 51, clientX: 100 });
-    fireEvent.pointerMove(lane, { pointerId: 51, clientX: 1100 });
+    fireEvent.pointerMove(lane, { pointerId: 51, clientX: 600 });
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
-    expect(next.bRoll[0].timelineStartSec).toBeCloseTo(5, 5);
+    expect(next.bRoll[0].timelineStartSec).toBeCloseTo(6, 5);
   });
 
   it("maps a text drag and its rendered position through split A-roll segments", () => {
@@ -184,10 +186,10 @@ describe("VideoTimeline", () => {
     const lane = mockLaneGeometry();
 
     const bar = screen.getByRole("button", { name: /Text overlay Hello/ });
-    // Timeline 5s begins at source 11s, not source 5s (which was removed).
-    expect(bar.style.left).toBe("1100px");
-    fireEvent.pointerDown(bar, { button: 0, pointerId: 52, clientX: 1100 });
-    fireEvent.pointerMove(lane, { pointerId: 52, clientX: 1200 });
+    // Compacted lane: timeline 5s sits at x=500 regardless of source gaps.
+    expect(bar.style.left).toBe("500px");
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 52, clientX: 500 });
+    fireEvent.pointerMove(lane, { pointerId: 52, clientX: 600 });
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
     expect(next.texts[0].startSec).toBeCloseTo(6, 5);
     expect(next.texts[0].endSec).toBeCloseTo(8, 5);
@@ -210,8 +212,8 @@ describe("VideoTimeline", () => {
     const lane = mockLaneGeometry();
 
     const handle = screen.getAllByRole("slider", { name: "Resize text start" })[0];
-    fireEvent.pointerDown(handle, { button: 0, pointerId: 53, clientX: 1100 });
-    fireEvent.pointerMove(lane, { pointerId: 53, clientX: 1150 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 53, clientX: 500 });
+    fireEvent.pointerMove(lane, { pointerId: 53, clientX: 550 });
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
     expect(next.texts[0].startSec).toBeCloseTo(5.5, 5);
   });
@@ -328,19 +330,35 @@ describe("VideoTimeline", () => {
     expect(currentTimeSpy.mock.calls.at(-1)![0]).toBeCloseTo(5, 1);
   });
 
-  it("sizes the lane from the full source duration with the trim region highlighted (#8)", () => {
+  it("lays segments out compacted in playback order (#8)", () => {
     const timeline = timelineWith({
       aRoll: { trim: { startSec: 5, endSec: 10 } },
     });
     render(<VideoTimeline {...props({ timeline })} />);
-    const region = screen.getByTestId("a-roll-trim-region");
-    // aRollDuration=30, pixelsPerSecond=100 → trim start 500px, width 500px.
-    expect(region.style.left).toBe("500px");
-    expect(region.style.width).toBe("500px");
-    // The scrollable content spans the full 30s source, not the 5s trim.
-    const scrollContent = region.closest(".overflow-x-auto")!
+    const segment = screen.getByTestId("a-roll-segment-trim-5-10");
+    // Compacted: the single kept segment starts at timeline 0 and the lane
+    // spans the 5s timeline, not the 30s source.
+    expect(segment.style.left).toBe("0px");
+    expect(segment.style.width).toBe("500px");
+    const scrollContent = segment.closest(".overflow-x-auto")!
       .firstElementChild as HTMLElement;
-    expect(scrollContent.style.width).toBe("3000px");
+    expect(scrollContent.style.width).toBe("500px");
+  });
+
+  it("positions later segments after earlier ones in playback order", () => {
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "a", startSec: 20, endSec: 30 },
+          { id: "b", startSec: 0, endSec: 5 },
+        ],
+      },
+    });
+    render(<VideoTimeline {...props({ timeline })} />);
+    // Reordered: segment a (source 20-30) plays first at left 0; b follows.
+    expect(screen.getByTestId("a-roll-segment-a").style.left).toBe("0px");
+    expect(screen.getByTestId("a-roll-segment-b").style.left).toBe("1000px");
   });
 
   it("lets the trim end handle drag back out past the current trim (#3)", () => {
@@ -351,7 +369,7 @@ describe("VideoTimeline", () => {
     render(<VideoTimeline {...p} />);
     mockLaneGeometry();
 
-    const handle = screen.getByRole("slider", { name: "Trim end" });
+    const handle = screen.getByRole("slider", { name: "Trim segment 1 end" });
     // Drag outward to source x=2500 → 25s, beyond the current 10s trim end.
     fireEvent.pointerDown(handle, { button: 0, pointerId: 20, clientX: 1000 });
     fireEvent.pointerMove(screen.getByTestId("timeline-lane"), {
@@ -360,8 +378,41 @@ describe("VideoTimeline", () => {
     });
 
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
-    expect(next.aRoll.trim!.endSec).toBe(25);
-    expect(next.aRoll.trim!.startSec).toBe(0);
+    expect(next.aRoll.segments).toEqual([
+      expect.objectContaining({ startSec: 0, endSec: 25 }),
+    ]);
+    expect(next.aRoll.trim).toBeNull();
+  });
+
+  it("trims the first segment in place without collapsing segmented edits", () => {
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        x: 0.4,
+        segments: [
+          { id: "a", startSec: 0, endSec: 10 },
+          { id: "b", startSec: 20, endSec: 30 },
+        ],
+      },
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    const handle = screen.getByRole("slider", { name: "Trim segment 1 start" });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 22, clientX: 0 });
+    fireEvent.pointerMove(screen.getByTestId("timeline-lane"), {
+      pointerId: 22,
+      clientX: 500,
+    });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.segments).toEqual([
+      { id: "a", startSec: 5, endSec: 10 },
+      { id: "b", startSec: 20, endSec: 30 },
+    ]);
+    expect(next.aRoll.trim).toBeNull();
+    expect(next.aRoll.x).toBe(0.4);
   });
 
   it("lets the trim start handle drag back out to an earlier source time (#3)", () => {
@@ -372,17 +423,20 @@ describe("VideoTimeline", () => {
     render(<VideoTimeline {...p} />);
     mockLaneGeometry();
 
-    const handle = screen.getByRole("slider", { name: "Trim start" });
-    // Drag outward to source x=300 → 3s, before the current 10s trim start.
-    fireEvent.pointerDown(handle, { button: 0, pointerId: 21, clientX: 1000 });
+    const handle = screen.getByRole("slider", { name: "Trim segment 1 start" });
+    // The start edge sits at lane x=0; drag 700px left of it (delta -7s)
+    // to re-extend the start from 10s back to 3s.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 21, clientX: 0 });
     fireEvent.pointerMove(screen.getByTestId("timeline-lane"), {
       pointerId: 21,
-      clientX: 300,
+      clientX: -700,
     });
 
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
-    expect(next.aRoll.trim!.startSec).toBe(3);
-    expect(next.aRoll.trim!.endSec).toBe(20);
+    expect(next.aRoll.segments).toEqual([
+      expect.objectContaining({ startSec: 3, endSec: 20 }),
+    ]);
+    expect(next.aRoll.trim).toBeNull();
   });
 
   it("captures the scrub pointer on the ruler and scrubs on ruler pointermove (#4)", () => {
@@ -439,7 +493,7 @@ describe("VideoTimeline", () => {
     const bar = screen.getByRole("button", { name: /Text overlay Hello/ });
     fireEvent.keyDown(bar, { key: "ArrowRight" });
 
-    const handle = screen.getByRole("slider", { name: "Trim start" });
+    const handle = screen.getByRole("slider", { name: "Trim segment 1 start" });
     fireEvent.keyDown(handle, { key: "ArrowRight" });
 
     expect(p.onChange).not.toHaveBeenCalled();

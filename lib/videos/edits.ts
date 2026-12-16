@@ -51,6 +51,11 @@ export type BRollClip = {
   /** How long this clip covers the A-roll frame, seconds. */
   durationSec: number;
   /**
+   * Silence this clip in preview and bake. Unset = audible: the clip's
+   * audio is mixed at unity gain while its window is active.
+   */
+  muted?: boolean;
+  /**
    * Picture-in-picture placement (Phase 2), normalized 0..1 of the frame.
    * x/y anchor the CENTER of the overlay; width/height are fractions of the
    * frame. Absent or unset means the legacy full-frame behavior.
@@ -364,6 +369,102 @@ export function removeSegment(
   if (remaining.length === segments.length) return aRoll; // unknown id
   if (remaining.length === 0) return aRoll;
   return withSegments(aRoll, remaining);
+}
+
+/** Shortest segment the outer trim handles will leave behind, seconds. */
+export const MIN_SEGMENT_SECONDS = 0.1;
+
+/**
+ * Move the outer trim start: adjust the FIRST segment's source start,
+ * preserving every other segment and the clip placement. This is what the
+ * timeline's trim-start handle drives — replacing the clip with a legacy
+ * single trim (the pre-segment behavior) would silently discard split /
+ * reorder edits. Clamped to [0, first.end - MIN_SEGMENT_SECONDS]; a no-op
+ * returns the clip unchanged (same reference).
+ */
+export function adjustFirstSegmentStart(
+  aRoll: ARollClip,
+  startSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const first = resolveSegments(aRoll, sourceDuration)[0];
+  return first
+    ? adjustSegmentStart(aRoll, first.id, startSec, sourceDuration)
+    : aRoll;
+}
+
+/**
+ * Move the outer trim end: adjust the LAST segment's source end, preserving
+ * every other segment and the clip placement. Clamped to
+ * [last.start + MIN_SEGMENT_SECONDS, sourceDuration]; a no-op returns the
+ * clip unchanged (same reference).
+ */
+export function adjustLastSegmentEnd(
+  aRoll: ARollClip,
+  endSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const last = segments[segments.length - 1];
+  return last
+    ? adjustSegmentEnd(aRoll, last.id, endSec, sourceDuration)
+    : aRoll;
+}
+
+/**
+ * Move one segment's source start (its left edge in the timeline), clamped
+ * to [0, segment.end - MIN_SEGMENT_SECONDS]. Other segments are untouched —
+ * edges may meet or gap against neighbors in source time, which the model
+ * already tolerates. Unknown id or an unmoved edge returns the clip as-is.
+ */
+export function adjustSegmentStart(
+  aRoll: ARollClip,
+  id: string,
+  startSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const index = segments.findIndex((segment) => segment.id === id);
+  if (index < 0) return aRoll;
+  const segment = segments[index];
+  const requested = Number.isFinite(startSec) ? startSec : 0;
+  const nextStart = Math.min(
+    Math.max(0, segment.endSec - MIN_SEGMENT_SECONDS),
+    Math.max(0, requested),
+  );
+  if (nextStart === segment.startSec) return aRoll;
+  const next = segments.slice();
+  next[index] = { ...segment, startSec: nextStart };
+  return withSegments(aRoll, next);
+}
+
+/**
+ * Move one segment's source end (its right edge), clamped to
+ * [segment.start + MIN_SEGMENT_SECONDS, sourceDuration]. Unknown id or an
+ * unmoved edge returns the clip as-is.
+ */
+export function adjustSegmentEnd(
+  aRoll: ARollClip,
+  id: string,
+  endSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const duration = Number.isFinite(sourceDuration)
+    ? Math.max(0, sourceDuration)
+    : 0;
+  const index = segments.findIndex((segment) => segment.id === id);
+  if (index < 0) return aRoll;
+  const segment = segments[index];
+  const requested = Number.isFinite(endSec) ? endSec : duration;
+  const nextEnd = Math.min(
+    duration,
+    Math.max(segment.startSec + MIN_SEGMENT_SECONDS, requested),
+  );
+  if (nextEnd === segment.endSec) return aRoll;
+  const next = segments.slice();
+  next[index] = { ...segment, endSec: nextEnd };
+  return withSegments(aRoll, next);
 }
 
 /**

@@ -12,7 +12,8 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  clampTrim,
+  adjustSegmentEnd,
+  adjustSegmentStart,
   moveSegment,
   removeSegment,
   resolveSegments,
@@ -24,7 +25,6 @@ import {
   type BRollClip,
   type EditorTimeline,
   type TextOverlay,
-  type TrimRange,
 } from "@/lib/videos/edits";
 import { cn } from "@/lib/utils";
 
@@ -40,7 +40,14 @@ export type TimelineHandle = {
 
 type DragState =
   | { kind: "scrub"; pointerId: number }
-  | { kind: "trim-start" | "trim-end"; pointerId: number; original: TrimRange }
+  | {
+      kind: "segment-start" | "segment-end";
+      pointerId: number;
+      id: string;
+      originTime: number;
+      originalStartSec: number;
+      originalEndSec: number;
+    }
   | {
       kind: "broll-move" | "broll-start" | "broll-end";
       pointerId: number;
@@ -69,6 +76,20 @@ function timeLabel(seconds: number): string {
   return `${minutes}:${rest.toFixed(1).padStart(4, "0")}`;
 }
 
+function computeSegmentLayouts(
+  segments: ReadonlyArray<{ startSec: number; endSec: number }>,
+  pixelsPerSecond: number,
+): Array<{ left: number; length: number }> {
+  const layouts: Array<{ left: number; length: number }> = [];
+  let cursor = 0;
+  for (const segment of segments) {
+    const length = Math.max(0, segment.endSec - segment.startSec);
+    layouts.push({ left: cursor * pixelsPerSecond, length });
+    cursor += length;
+  }
+  return layouts;
+}
+
 /** Shared timing scale + drag math for the three tracks. */
 export function VideoTimeline({
   aRollUrl,
@@ -92,25 +113,20 @@ export function VideoTimeline({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
-  // Latest time/total/trim for the imperative handle without stale closures.
-  const latestRef = useRef({ time: 0, totalDuration: 0, trimStart: 0 });
+  // Latest time/total for the imperative handle without stale closures.
+  const latestRef = useRef({ time: 0, totalDuration: 0 });
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
   // Canonical ordered segments: a single legacy trim resolves to one segment,
   // an untouched clip to the full source. All source-time mapping below goes
   // through these so split/reordered segments play back correctly.
   const segments = resolveSegments(timeline.aRoll, aRollDuration);
-  // Legacy trim bounds, used only to keep the single-trim handles working on
-  // the first/last segment. When segments exist the first segment's start and
-  // the last segment's end define the same outer bounds.
-  const trim: TrimRange = {
-    startSec: segments[0]?.startSec ?? 0,
-    endSec: segments[segments.length - 1]?.endSec ?? aRollDuration,
-  };
-  // Size the lane from the full source duration so the trim region is just a
-  // highlighted window inside it — otherwise source outside the trim is
-  // unreachable and the handles can't re-extend the trim.
-  const contentWidth = Math.max(aRollDuration * pixelsPerSecond, 1);
+  // Outer bounds are no longer a separate concept: per-segment edge handles
+  // trim the first segment's start / last segment's end in place.
+  const segmentsRef = useRef(segments);
+  // The lane is sized to the compacted timeline: segments lay end-to-end in
+  // playback order, so the lane shows the sequence the bake will produce.
+  const contentWidth = Math.max(totalDuration * pixelsPerSecond, 1);
 
   function timelineToSourceTime(t: number): number {
     return timelineToSource(segments, t);
@@ -124,7 +140,7 @@ export function VideoTimeline({
   }
 
   useEffect(() => {
-    latestRef.current = { time, totalDuration, trimStart: trim.startSec };
+    latestRef.current = { time, totalDuration };
   });
 
   useImperativeHandle(handleRef, () => ({
@@ -132,20 +148,34 @@ export function VideoTimeline({
       return latestRef.current.time;
     },
     seekTo(t: number) {
-      const { totalDuration: total, trimStart } = latestRef.current;
+      const { totalDuration: total } = latestRef.current;
       const clamped = clamp(t, 0, total);
       setTime(clamped);
       const video = videoRef.current;
-      if (video) video.currentTime = trimStart + clamped;
+      if (video) {
+        video.currentTime = timelineToSource(segmentsRef.current, clamped);
+      }
     },
   }), []);
 
+  /**
+   * Pointer x → timeline time (the lane is in compacted timeline coords).
+   * Deliberately NOT clamped to [0, totalDuration]: segment edge drags are
+   * delta-based from the drag origin, and extending the first segment back
+   * into removed head footage (or the last past the current end) requires
+   * pointer positions outside the lane. Scrub/B-roll/text consumers clamp
+   * downstream to the timeline bounds.
+   */
   function timeAtClientX(clientX: number): number {
     const lane = laneRef.current;
     if (!lane) return 0;
     const rect = lane.getBoundingClientRect();
     if (!rect.width) return 0;
-    return clamp((clientX - rect.left) / pixelsPerSecond, 0, aRollDuration);
+    return clamp(
+      (clientX - rect.left) / pixelsPerSecond,
+      -aRollDuration,
+      aRollDuration,
+    );
   }
 
   function beginDrag(event: ReactPointerEvent<HTMLElement>, state: DragState) {
@@ -159,25 +189,36 @@ export function VideoTimeline({
   function moveDrag(event: ReactPointerEvent<HTMLElement>) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const sourceTime = timeAtClientX(event.clientX);
-    // Overlay windows live in compacted timeline coordinates. Invert the
-    // segment mapping so pointer positions on the source-width lane never
-    // land in removed footage. Single-trim timelines map identically to the
-    // previous sourceTime - trim.startSec calculation.
-    const t = sourceToTimeline(segments, sourceTime);
+    // The lane is in compacted timeline coordinates, so the pointer already
+    // gives timeline time directly.
+    const t = timeAtClientX(event.clientX);
 
     if (drag.kind === "scrub") {
       seekTo(t);
       return;
     }
-    if (drag.kind === "trim-start" || drag.kind === "trim-end") {
-      const next =
-        drag.kind === "trim-start"
-          ? clampTrim({ ...drag.original, startSec: sourceTime }, aRollDuration)
-          : clampTrim({ ...drag.original, endSec: sourceTime }, aRollDuration);
+    if (drag.kind === "segment-start" || drag.kind === "segment-end") {
+      // Edge drags are delta-based from the drag origin: in compacted
+      // coordinates the edge's own position moves as segments resize, so an
+      // absolute pointer->source mapping would feed back on itself.
+      const delta = t - drag.originTime;
+      const nextAroll =
+        drag.kind === "segment-start"
+          ? adjustSegmentStart(
+              timeline.aRoll,
+              drag.id,
+              drag.originalStartSec + delta,
+              aRollDuration,
+            )
+          : adjustSegmentEnd(
+              timeline.aRoll,
+              drag.id,
+              drag.originalEndSec + delta,
+              aRollDuration,
+            );
       onChange(
-        { ...timeline, aRoll: { trim: next } },
-        { kind: "aRoll", which: drag.kind === "trim-start" ? "start" : "end" },
+        { ...timeline, aRoll: nextAroll },
+        { kind: "aRoll", which: drag.kind === "segment-start" ? "start" : "end" },
       );
       return;
     }
@@ -270,21 +311,21 @@ export function VideoTimeline({
     apply(direction * (event.shiftKey ? NUDGE_SHIFT_SECONDS : NUDGE_SECONDS));
   }
 
-  // The lane uses SOURCE coordinates: the full source spans contentWidth, and
-  // every element (segments, B-roll, text, playhead) is positioned at its
-  // source-time pixel. The playhead is the source frame the current timeline
-  // time maps to, so it tracks correctly across split/reordered segments.
-  const playheadSource = timelineToSource(segments, time);
+  // The lane uses compacted TIMELINE coordinates: segments lay end-to-end
+  // in playback order and every element (segments, B-roll, text, playhead)
+  // is positioned at its timeline-time pixel. Segment blocks therefore show
+  // the sequence the bake will produce; source mapping happens only where
+  // the hidden element clock is read/written.
   const playheadStyle: CSSProperties = {
-    left: `${playheadSource * pixelsPerSecond}px`,
+    left: `${time * pixelsPerSecond}px`,
   };
+  const segmentLayouts = computeSegmentLayouts(segments, pixelsPerSecond);
 
   // Playhead follows the A-roll video. The playhead is the inverse segment
   // mapping of the element's source clock, so split/reordered segments place
   // the playhead correctly. During playback the element also seeks across
   // segment boundaries: when the source clock passes the current segment's
   // end, jump to the next segment's source start.
-  const segmentsRef = useRef(segments);
   useEffect(() => {
     segmentsRef.current = segments;
   }, [segments]);
@@ -327,7 +368,7 @@ export function VideoTimeline({
     // Only resync when the segment layout changes; timeupdate drives normal
     // playback.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trim.startSec, trim.endSec, segments.length]);
+  }, [segments]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -400,7 +441,7 @@ export function VideoTimeline({
             aria-disabled={disabled}
             onPointerDown={(e) => {
               beginDrag(e, { kind: "scrub", pointerId: e.pointerId });
-              seekTo(sourceToTimeline(segments, timeAtClientX(e.clientX)));
+              seekTo(timeAtClientX(e.clientX));
             }}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
@@ -408,7 +449,7 @@ export function VideoTimeline({
             onKeyDown={(e) => nudge(e, (delta) => seekTo(time + delta))}
             className="relative h-7 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {Array.from({ length: Math.max(1, Math.ceil(aRollDuration) + 1) }, (_, i) => (
+            {Array.from({ length: Math.max(1, Math.ceil(totalDuration) + 1) }, (_, i) => (
               <span
                 key={i}
                 className="pointer-events-none absolute top-0 h-full border-l border-border/70 pl-1 text-[10px] leading-7 text-muted-foreground"
@@ -433,28 +474,17 @@ export function VideoTimeline({
             onPointerCancel={endDrag}
             className="relative"
           >
-            {/* A-roll segments, each drawn at its source position. A single
-                legacy trim renders as one block; split/reordered segments show
-                as separate blocks with the removed source as gaps. */}
+            {/* A-roll segments laid end-to-end in playback (compacted
+                timeline) order. Removed source simply does not appear; each
+                segment's edges drag its own source bounds. */}
             <div className="relative h-12 border-b border-border/60 bg-card/40">
               <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
                 A-roll
               </span>
-              {/* Aggregate highlight across the kept source span, retained for
-                  the single-trim layout assertion. */}
-              <div
-                data-testid="a-roll-trim-region"
-                className="absolute top-5 h-6 rounded bg-primary/25"
-                style={{
-                  left: trim.startSec * pixelsPerSecond,
-                  width: Math.max(0, (trim.endSec - trim.startSec) * pixelsPerSecond),
-                }}
-                aria-hidden="true"
-              />
               {segments.map((segment, index) => {
-                const left = segment.startSec * pixelsPerSecond;
+                const left = segmentLayouts[index].left;
                 const width = Math.max(
-                  (segment.endSec - segment.startSec) * pixelsPerSecond,
+                  segmentLayouts[index].length * pixelsPerSecond,
                   12,
                 );
                 const label = `Segment ${index + 1}`;
@@ -467,6 +497,63 @@ export function VideoTimeline({
                     className="absolute top-5 z-10 flex h-6 items-center gap-0.5 rounded bg-primary/40 px-0.5"
                     style={{ left, width }}
                   >
+                    {(["start", "end"] as const).map((edge) => (
+                      <span
+                        key={edge}
+                        role="slider"
+                        tabIndex={disabled ? -1 : 0}
+                        aria-label={`Trim segment ${index + 1} ${edge}`}
+                        aria-valuemin={0}
+                        aria-valuemax={Number(aRollDuration.toFixed(1))}
+                        aria-valuenow={Number(
+                          (edge === "start"
+                            ? segment.startSec
+                            : segment.endSec
+                          ).toFixed(1),
+                        )}
+                        aria-disabled={disabled}
+                        onPointerDown={(e) =>
+                          beginDrag(e, {
+                            kind:
+                              edge === "start"
+                                ? "segment-start"
+                                : "segment-end",
+                            pointerId: e.pointerId,
+                            id: segment.id,
+                            originTime: timeAtClientX(e.clientX),
+                            originalStartSec: segment.startSec,
+                            originalEndSec: segment.endSec,
+                          })
+                        }
+                        onKeyDown={(e) =>
+                          nudge(e, (delta) => {
+                            const nextAroll =
+                              edge === "start"
+                                ? adjustSegmentStart(
+                                    timeline.aRoll,
+                                    segment.id,
+                                    segment.startSec + delta,
+                                    aRollDuration,
+                                  )
+                                : adjustSegmentEnd(
+                                    timeline.aRoll,
+                                    segment.id,
+                                    segment.endSec + delta,
+                                    aRollDuration,
+                                  );
+                            onChange(
+                              { ...timeline, aRoll: nextAroll },
+                              { kind: "aRoll", which: edge },
+                            );
+                          })
+                        }
+                        className={cn(
+                          "absolute top-0 h-full w-2 cursor-ew-resize touch-none bg-primary-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          edge === "start" ? "left-0" : "right-0",
+                          disabled && "cursor-not-allowed opacity-50",
+                        )}
+                      />
+                    ))}
                     {index > 0 ? (
                       <Button
                         type="button"
@@ -530,56 +617,6 @@ export function VideoTimeline({
                   </div>
                 );
               })}
-              {/* Trim handles operate on the outer bounds (first segment start,
-                  last segment end), preserving the single-trim editing flow. */}
-              {(["start", "end"] as const).map((which) => {
-                const sourceSec = which === "start" ? trim.startSec : trim.endSec;
-                return (
-                  <div
-                    key={which}
-                    role="slider"
-                    tabIndex={disabled ? -1 : 0}
-                    aria-label={`Trim ${which === "start" ? "start" : "end"}`}
-                    aria-valuemin={0}
-                    aria-valuemax={Number(aRollDuration.toFixed(1))}
-                    aria-valuenow={Number(sourceSec.toFixed(1))}
-                    aria-disabled={disabled}
-                    onPointerDown={(e) =>
-                      beginDrag(e, {
-                        kind: which === "start" ? "trim-start" : "trim-end",
-                        pointerId: e.pointerId,
-                        original: trim,
-                      })
-                    }
-                    onKeyDown={(e) =>
-                      nudge(e, (delta) => {
-                        const next = clampTrim(
-                          which === "start"
-                            ? { ...trim, startSec: trim.startSec + delta }
-                            : { ...trim, endSec: trim.endSec + delta },
-                          aRollDuration,
-                        );
-                        onChange(
-                          { ...timeline, aRoll: { trim: next } },
-                          { kind: "aRoll", which },
-                        );
-                      })
-                    }
-                    className={cn(
-                      "absolute top-5 z-10 flex h-6 w-3 cursor-ew-resize touch-none items-center justify-center rounded-sm bg-primary text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      disabled && "cursor-not-allowed opacity-50",
-                    )}
-                    style={{
-                      left:
-                        which === "start"
-                          ? trim.startSec * pixelsPerSecond
-                          : Math.max(0, trim.endSec * pixelsPerSecond - 12),
-                    }}
-                  >
-                    <span className="h-3 w-px bg-primary-foreground/80" aria-hidden="true" />
-                  </div>
-                );
-              })}
             </div>
 
             {/* B-roll track */}
@@ -588,7 +625,7 @@ export function VideoTimeline({
                 B-roll
               </span>
               {timeline.bRoll.map((clip) => {
-                const left = timelineToSource(segments, clip.timelineStartSec) * pixelsPerSecond;
+                const left = clip.timelineStartSec * pixelsPerSecond;
                 const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
                 return (
                   <div
@@ -604,7 +641,7 @@ export function VideoTimeline({
                         pointerId: e.pointerId,
                         clip,
                         grabOffsetSec:
-                          sourceToTimeline(segments, timeAtClientX(e.clientX)) - clip.timelineStartSec,
+                          timeAtClientX(e.clientX) - clip.timelineStartSec,
                       })
                     }
                     onKeyDown={(e) =>
@@ -714,7 +751,7 @@ export function VideoTimeline({
                 Text
               </span>
               {timeline.texts.map((overlay) => {
-                const left = timelineToSource(segments, overlay.startSec) * pixelsPerSecond;
+                const left = overlay.startSec * pixelsPerSecond;
                 const width = Math.max(
                   (overlay.endSec - overlay.startSec) * pixelsPerSecond,
                   12,
@@ -733,7 +770,7 @@ export function VideoTimeline({
                         pointerId: e.pointerId,
                         overlay,
                         grabOffsetSec:
-                          sourceToTimeline(segments, timeAtClientX(e.clientX)) - overlay.startSec,
+                          timeAtClientX(e.clientX) - overlay.startSec,
                       })
                     }
                     onKeyDown={(e) =>

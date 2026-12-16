@@ -33,6 +33,26 @@ export type NarrationCaptionStyleId =
   | "wave"
   | "typewriter";
 
+export const CAPTION_FONT_SCALE_MIN = 0.6;
+export const CAPTION_FONT_SCALE_MAX = 2;
+export const DEFAULT_CAPTION_FONT_SCALE = 1;
+
+/**
+ * Shared caption font sizing: 3.5% of the frame width, scaled by the user's
+ * subtitle-size preference and clamped to a sane range. Every preview and
+ * bake path sizes captions through here so the editor preview matches the
+ * published output at any scale.
+ */
+export function captionFontSize(
+  width: number,
+  scale: number = DEFAULT_CAPTION_FONT_SCALE,
+): number {
+  const safeScale = Number.isFinite(scale)
+    ? Math.min(CAPTION_FONT_SCALE_MAX, Math.max(CAPTION_FONT_SCALE_MIN, scale))
+    : DEFAULT_CAPTION_FONT_SCALE;
+  return Math.max(1, Math.round(width * 0.035 * safeScale));
+}
+
 export type NarrationCaptionStyle = {
   id: NarrationCaptionStyleId;
   label: string;

@@ -173,6 +173,24 @@ describe("buildBrowserTranscodeArgs", () => {
     );
   });
 
+  it("cover-crops to an explicit output size when requested", () => {
+    const args = buildBrowserTranscodeArgs("input.webm", "output.mp4", {
+      outputSize: { width: 1080, height: 1080, fit: "fill" },
+    });
+    expect(args).toContain(
+      "scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080",
+    );
+  });
+
+  it("letterboxes to an explicit output size when fit is requested", () => {
+    const args = buildBrowserTranscodeArgs("input.webm", "output.mp4", {
+      outputSize: { width: 1080, height: 1920, fit: "fit" },
+    });
+    expect(args).toContain(
+      "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2",
+    );
+  });
+
   it("preserves the recorded aspect ratio when requested", () => {
     const args = buildBrowserTranscodeArgs("input.webm", "output.mp4", {
       preserveAspect: true,

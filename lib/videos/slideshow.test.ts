@@ -255,6 +255,21 @@ describe("bakeNarratedSlideshow", () => {
     expect(onProgress).toHaveBeenLastCalledWith(1);
   });
 
+  it("bakes at the chosen frame aspect instead of always 16:9", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      frame: { presetId: "9:16", fit: "fit" },
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(capturedCanvases[0].width).toBe(1080);
+    expect(capturedCanvases[0].height).toBe(1920);
+
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("draws the avatar over each photo and records its audio", async () => {
     const onProgress = vi.fn();
     const bake = bakeNarratedSlideshow({
@@ -426,6 +441,37 @@ describe("bakeNarratedSlideshow", () => {
       expect.any(Array),
       1_100,
       { width: 1920, height: 1080, fontSize: 67, styleId: "wave" },
+    );
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("scales caption font size in slideshow bakes when captionFontScale is set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      captionCues: [
+        {
+          words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+          startMs: 0,
+          endMs: 500,
+        },
+      ],
+      captionStyleId: "wave",
+      captionFontScale: 1.5,
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      0,
+      {
+        width: 1920,
+        height: 1080,
+        fontSize: Math.round(1920 * 0.035 * 1.5),
+        styleId: "wave",
+      },
     );
     now = 2_100;
     frames.shift()?.(2_100);

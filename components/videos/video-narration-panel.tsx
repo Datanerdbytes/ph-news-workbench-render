@@ -3,7 +3,10 @@
 import { Button } from "@/components/ui/button";
 import { VoiceOverPanel } from "@/components/compose/voice-over-panel";
 import { NarrationCaptionControls } from "@/components/compose/narration-caption-controls";
-import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  type NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
 import { providerSupportsWordBoundaries } from "@/lib/tts/providers";
 import type { TtsNarrationController } from "@/components/tts/use-tts-narration";
 import {
@@ -88,6 +91,8 @@ export function VideoNarrationPanel({
   onSubtitlesEnabledChange = () => {},
   captionStyleId = 'bounce',
   onCaptionStyleIdChange = () => {},
+  captionFontScale = DEFAULT_CAPTION_FONT_SCALE,
+  onCaptionFontScaleChange,
   originalAudioMuted = false,
   disabled,
 }: {
@@ -100,6 +105,8 @@ export function VideoNarrationPanel({
   onSubtitlesEnabledChange?: (enabled: boolean) => void;
   captionStyleId?: NarrationCaptionStyleId;
   onCaptionStyleIdChange?: (styleId: NarrationCaptionStyleId) => void;
+  captionFontScale?: number;
+  onCaptionFontScaleChange?: (scale: number) => void;
   originalAudioMuted?: boolean;
   disabled: boolean;
 }) {
@@ -156,6 +163,8 @@ export function VideoNarrationPanel({
           onEnabledChange={onSubtitlesEnabledChange}
           styleId={captionStyleId}
           onStyleChange={onCaptionStyleIdChange}
+          fontScale={captionFontScale}
+          onFontScaleChange={onCaptionFontScaleChange}
           mediaLabel="video"
           disabled={disabled || narration.generating}
         />

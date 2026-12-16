@@ -15,7 +15,8 @@ const { finalizeBakedVideoMock, drawNarrationCaptionsMock } = vi.hoisted(() => (
   finalizeBakedVideoMock: vi.fn(),
   drawNarrationCaptionsMock: vi.fn(),
 }));
-vi.mock("@/lib/narration-captions", () => ({
+vi.mock("@/lib/narration-captions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/narration-captions")>()),
   drawNarrationCaptions: drawNarrationCaptionsMock,
 }));
 
@@ -179,6 +180,25 @@ describe("composeVideoFrame", () => {
       width: 1920,
       height: 1080,
       fontSize: 67,
+      styleId: "wave",
+    });
+  });
+
+  it("scales narration caption font size when a scale is supplied", () => {
+    drawNarrationCaptionsMock.mockClear();
+    const { ctx } = stubCtx();
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+    composeVideoFrame(ctx, [], 2, vi.fn(), BOX, captionCues, 1.25, "wave", 1.5);
+    expect(drawNarrationCaptionsMock).toHaveBeenCalledWith(ctx, captionCues, 1250, {
+      width: 1920,
+      height: 1080,
+      fontSize: Math.round(1920 * 0.035 * 1.5),
       styleId: "wave",
     });
   });
@@ -929,6 +949,49 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     await expect(bake).rejects.toThrow("Recording failed.");
   });
 
+  it("forwards captionFontScale into drawNarrationCaptions during bake", async () => {
+    drawNarrationCaptionsMock.mockClear();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    audioClock.currentTime = 10;
+    const captionCues = [
+      {
+        words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+        startMs: 0,
+        endMs: 500,
+      },
+    ];
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      captionCues,
+      captionStyleId: "wave",
+      captionFontScale: 1.5,
+    });
+    await vi.waitFor(() => expect(narrationSources[0]?.start).toHaveBeenCalled());
+
+    try {
+      now = 1_000;
+      audioClock.currentTime = 10.25;
+      frames.shift()?.(1_000);
+
+      expect(drawNarrationCaptionsMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        captionCues,
+        250,
+        expect.objectContaining({
+          fontSize: Math.round(1920 * 0.035 * 1.5),
+          styleId: "wave",
+        }),
+      );
+    } finally {
+      recorders[0]?.onerror?.();
+      await expect(bake).rejects.toThrow("Recording failed.");
+    }
+  });
+
   it("mixes narration over lowered original audio without requiring animations", async () => {
     const bake = bakeVideoAnimation({
       videoUrl: "blob:test",
@@ -1390,7 +1453,8 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     await vi.waitFor(() => expect(recorders).toHaveLength(1));
     expect(createdVideos).toHaveLength(2);
     const bEl = bRollElements[0];
-    expect(bEl.muted).toBe(true);
+    // Unmuted by default: the clip's audio enters the mix.
+    expect(bEl.muted).toBe(false);
 
     // t=0.5 → outside b-roll window: A-roll drawn.
     aRoll.currentTime = 0.5;
@@ -1595,7 +1659,7 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     await expect(bake).resolves.toBeInstanceOf(Blob);
   });
 
-  it("b-roll: never connects to the audio mix", async () => {
+  it("b-roll: connects to the audio mix unless muted", async () => {
     aRoll.duration = 2;
     vi.spyOn(performance, "now").mockImplementation(() => 0);
     const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
@@ -1620,7 +1684,40 @@ describe("bakeVideoAnimation multi-source timeline", () => {
       },
     });
     await vi.waitFor(() => expect(recorders).toHaveLength(1));
-    // createMediaElementSource is called exactly once, for the A-roll only.
+    // createMediaElementSource runs for the A-roll and the unmuted B-roll.
+    expect(mediaSources).toEqual([aRoll, bRollElements[0]]);
+
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("b-roll: a muted clip stays out of the audio mix", async () => {
+    aRoll.duration = 2;
+    vi.spyOn(performance, "now").mockImplementation(() => 0);
+    const fakeFile = new File(["x"], "b.mp4", { type: "video/mp4" });
+    const clip = {
+      id: "b1",
+      file: fakeFile,
+      previewUrl: "blob:b1",
+      sourceStartSec: 0,
+      timelineStartSec: 0,
+      durationSec: 1,
+      muted: true,
+    };
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [
+        { presetId: "cinema-title", slot: "start", loop: false },
+      ],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [clip],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(bRollElements[0].muted).toBe(true);
     expect(mediaSources).toEqual([aRoll]);
 
     recorders[0].onerror?.();

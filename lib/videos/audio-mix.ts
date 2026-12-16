@@ -38,6 +38,8 @@ export async function createAudioMix(
   options: {
     video?: HTMLVideoElement;
     avatar?: HTMLVideoElement;
+    /** B-roll elements audible in the mix at unity gain while they play. */
+    bRoll?: HTMLVideoElement[];
     narration?: Blob;
     originalVolume?: number;
   },
@@ -84,6 +86,10 @@ export async function createAudioMix(
     const connected = connectMedia(options.avatar, 1);
     avatarSource = connected.source;
     avatarGain = connected.gain;
+  }
+  const bRollSources: MediaElementAudioSourceNode[] = [];
+  for (const element of options.bRoll ?? []) {
+    bRollSources.push(connectMedia(element, 1).source);
   }
 
   await resumeAudioContext(context);
@@ -154,6 +160,7 @@ export async function createAudioMix(
       originalGain?.disconnect();
       avatarSource?.disconnect();
       avatarGain?.disconnect();
+      for (const source of bRollSources) source.disconnect();
       for (const monitor of monitors) monitor.disconnect();
     },
   };

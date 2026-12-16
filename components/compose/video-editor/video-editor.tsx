@@ -18,7 +18,10 @@ import {
   activeBRollsAt,
   bRollPlacement,
   bRollSourceTime,
+  resolveSegments,
   timelineDuration,
+  timelineToSource,
+  type ARollSegment,
   type EditorTimeline,
 } from "@/lib/videos/edits";
 import {
@@ -50,10 +53,12 @@ import {
   type FrameFit,
   type VideoFrame,
 } from "@/lib/videos/frame";
-import type {
-  NarrationCaptionCue,
-  NarrationCaptionStyleId,
+import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
 } from "@/lib/narration-captions";
+import { SubtitleSizeSlider } from "../narration-caption-controls";
 import { AvatarPreviewLayer } from "./avatar-preview-layer";
 import { VideoPlacementLayer } from "./video-placement-layer";
 import { CaptionsPreviewLayer } from "./captions-preview-layer";
@@ -82,6 +87,8 @@ export type VideoEditorProps = {
   /** Timed subtitle cues; when present the preview draws them like the bake. */
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  captionFontScale?: number;
+  onCaptionFontScaleChange?: (scale: number) => void;
   /**
    * Controlled output frame (Phase 3). Compose owns it so the same preset/fit
    * drives both the preview and the export bake. When omitted the editor keeps
@@ -136,6 +143,8 @@ export default function VideoEditor({
   avatarTransparent = false,
   captionCues,
   captionStyleId = "bounce",
+  captionFontScale = DEFAULT_CAPTION_FONT_SCALE,
+  onCaptionFontScaleChange,
   frame: frameProp,
   onFrameChange,
   onExport,
@@ -160,12 +169,16 @@ export default function VideoEditor({
   const [aRollAspect, setARollAspect] = useState(16 / 9);
   const [bRollAspects, setBRollAspects] = useState<Record<string, number>>({});
   const [timelineTime, setTimelineTime] = useState(0);
-  // Keep the latest trim start available to the per-frame loop without a
-  // stale closure; the playhead is relative to the trimmed timeline start.
-  const trimStartRef = useRef(0);
+  // Keep the latest resolved segments available to the per-frame loop
+  // without a stale closure; the visible preview seeks through the same
+  // segment mapping the timeline plays, so split/reordered edits show the
+  // frames actually being played.
+  const segmentsRef = useRef<ARollSegment[]>(
+    resolveSegments(timeline.aRoll, aRollDuration),
+  );
   useEffect(() => {
-    trimStartRef.current = timeline.aRoll.trim?.startSec ?? 0;
-  }, [timeline.aRoll.trim?.startSec]);
+    segmentsRef.current = resolveSegments(timeline.aRoll, aRollDuration);
+  }, [timeline, aRollDuration]);
   // Mirror playback state so the visible preview plays/pauses with the
   // timeline's hidden A-roll element (which actually drives playback).
   const aRollPlayingRef = useRef(false);
@@ -304,7 +317,7 @@ export default function VideoEditor({
           Math.abs(previous - playhead) > 0.01 ? playhead : previous,
         );
         if (preview) {
-          const target = trimStartRef.current + playhead;
+          const target = timelineToSource(segmentsRef.current, playhead);
           // Widen the tolerance during playback so the advancing preview
           // clock isn't re-seeked by tiny per-frame drift; keep it tight when
           // paused so a scrub lands exactly on the playhead.
@@ -435,9 +448,21 @@ export default function VideoEditor({
 
   if (!open) return null;
 
-  const trimLabel = timeline.aRoll.trim
-    ? `${formatClock(timeline.aRoll.trim.startSec)} – ${formatClock(timeline.aRoll.trim.endSec)}`
-    : "Full clip";
+  const editorSegments = resolveSegments(timeline.aRoll, aRollDuration);
+  const outerTrimStart = editorSegments[0]?.startSec ?? 0;
+  const outerTrimEnd =
+    editorSegments[editorSegments.length - 1]?.endSec ?? aRollDuration;
+  const trimLabel =
+    editorSegments.length === 1 &&
+    outerTrimStart <= 0 &&
+    aRollDuration > 0 &&
+    outerTrimEnd >= aRollDuration
+      ? "Full clip"
+      : `${formatClock(outerTrimStart)} – ${formatClock(outerTrimEnd)}${
+          editorSegments.length > 1
+            ? ` · ${editorSegments.length} segments`
+            : ""
+        }`;
 
   return (
     <div className="fixed inset-0 z-[80] flex bg-background">
@@ -661,7 +686,7 @@ export default function VideoEditor({
                         src={clip.previewUrl}
                         playsInline
                         preload="auto"
-                        muted
+                        muted={Boolean(clip.muted)}
                         className={`pointer-events-none h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
                         aria-label="B-roll preview"
                         onLoadedMetadata={(event) => {
@@ -690,6 +715,7 @@ export default function VideoEditor({
                     cues={captionCues}
                     time={timelineTime}
                     styleId={captionStyleId}
+                    fontScale={captionFontScale}
                   />
                 ) : null}
                 {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
@@ -765,6 +791,17 @@ export default function VideoEditor({
                 <p className="text-xs leading-5 text-muted-foreground">
                   Fits the avatar and selected B-roll into the top and bottom halves without stretching.
                 </p>
+              </section>
+            ) : null}
+            {captionCues?.length && onCaptionFontScaleChange ? (
+              <section aria-label="Subtitle controls" className="space-y-2">
+                <h3 className="text-sm font-semibold">Subtitles</h3>
+                <SubtitleSizeSlider
+                  fontScale={captionFontScale}
+                  onFontScaleChange={onCaptionFontScaleChange}
+                  disabled={editingDisabled}
+                  className="h-2 w-full cursor-pointer accent-primary disabled:opacity-60"
+                />
               </section>
             ) : null}
             <BRollTrackControls

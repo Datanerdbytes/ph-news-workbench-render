@@ -49,6 +49,10 @@ touched files.
 | 13 | Download worker uploads/prunes/deletes through the storage seam: local driver writes attempt folders to disk and prunes superseded attempts (incl. keeping newer attempts); blob path unchanged | `download-worker.blobs.test.ts: local storage driver`, `lib/storage.test.ts: stages an exact local path… / lists local files…` | integration | PASS |
 | 14 | Avatar composite URLs staged with the local driver are recognized as composites (the URL parser drops the first key segment as a hostname for `local-staged://`), so the publish claim fences correctly instead of reporting "already been used" | `lib/avatar/media.test.ts: recognizes a composite staged with the local driver` | unit | PASS |
 | 15 | Avatar bake captions follow the avatar element playhead, not the wall clock, so bake start delay/stalls cannot offset published subtitles from speech | `lib/videos/slideshow.test.ts: slideshowCaptionTimeSeconds`, `lib/videos/bake.test.ts: bakeCaptionTimeSeconds` | unit | PASS |
+| 16 | Outer trim drags/nudges adjust first/last segment bounds in place — segmented edits and A-roll placement survive trimming | `lib/videos/edits.test.ts: outer segment trims`, `video-timeline.test.tsx: trims the first segment in place…` | unit | PASS |
+| 17 | Editor preview and imperative seek follow the segment source mapping, not legacy trimStart+playhead math | `video-editor.test.tsx: seeks the visible A-roll preview through the segment mapping…` | component | PASS |
+| 18 | Photo-slideshow bakes and previews honor the chosen output frame instead of always 1920×1080 | `lib/videos/slideshow.test.ts: bakes at the chosen frame aspect…`, `slideshow-post-preview.test.tsx: sizes the canvas to the chosen frame aspect` | integration | PASS |
+| 19 | Subtitle size (`captionFontScale`) scales preview and baked caption font size uniformly via `captionFontSize` | `lib/narration-captions.test.ts: captionFontSize…`, `lib/videos/bake.test.ts`, `lib/videos/slideshow.test.ts`, `slideshow-post-preview.test.tsx`, `video-animation-overlay.test.tsx`, `video-editor.test.tsx` | unit/component | PASS |
 
 ## Coverage / known gaps
 

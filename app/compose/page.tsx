@@ -145,6 +145,7 @@ import {
   type PresetValues,
 } from '@/lib/videos/presets';
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
   buildNarrationCaptionCues,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -385,6 +386,9 @@ function ComposeWorkspace() {
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const [captionStyleId, setCaptionStyleId] =
     useState<NarrationCaptionStyleId>('bounce');
+  const [captionFontScale, setCaptionFontScale] = useState(
+    DEFAULT_CAPTION_FONT_SCALE,
+  );
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [ttsError, setTtsError] = useState('');
   const ttsSequence = useRef(0);
@@ -1478,6 +1482,7 @@ function ComposeWorkspace() {
             narration: narration.blob,
             captionCues,
             captionStyleId,
+            captionFontScale,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1489,9 +1494,11 @@ function ComposeWorkspace() {
             narration: narration.blob,
             captionCues,
             captionStyleId,
+            captionFontScale,
             showWaveform,
             presetId: slideshowPresetId,
             loopPhotos,
+            frame: videoFrame,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1558,6 +1565,7 @@ function ComposeWorkspace() {
             (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
+            videoFrame,
           );
         } else if (videoUrl && videoPreviewUrl) {
           finalized = await bakeAndFinalizeVideo({
@@ -1570,6 +1578,7 @@ function ComposeWorkspace() {
             avatarPlacement,
             captionCues: previewSubtitles ? captionCues : undefined,
             captionStyleId,
+            captionFontScale,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1582,8 +1591,10 @@ function ComposeWorkspace() {
             avatarPlacement,
             captionCues: previewSubtitles ? captionCues : undefined,
             captionStyleId,
+            captionFontScale,
             presetId: slideshowPresetId,
             loopPhotos,
+            frame: videoFrame,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1685,6 +1696,7 @@ function ComposeWorkspace() {
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
               captionStyleId,
+              captionFontScale,
               originalAudioVolume: originalVolume,
               onProgress,
             })
@@ -1694,8 +1706,10 @@ function ComposeWorkspace() {
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
               captionStyleId,
+              captionFontScale,
               presetId: slideshowPresetId,
               loopPhotos,
+              frame: videoFrame,
               onProgress,
             });
       // Switching stories or removing a source cannot stop MediaRecorder, but
@@ -1763,6 +1777,7 @@ function ComposeWorkspace() {
         avatarPlacement,
         captionCues: previewSubtitles ? captionCues : undefined,
         captionStyleId,
+        captionFontScale,
         originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
         onProgress: (pct) => {
           if (ownsExport()) setVideoExportPct(pct);
@@ -2734,6 +2749,8 @@ function ComposeWorkspace() {
                               onEnabledChange={setSubtitlesEnabled}
                               styleId={captionStyleId}
                               onStyleChange={setCaptionStyleId}
+                              fontScale={captionFontScale}
+                              onFontScaleChange={setCaptionFontScale}
                               mediaLabel={
                                 images.length && !videoFile
                                   ? 'photo slideshow'
@@ -2793,6 +2810,8 @@ function ComposeWorkspace() {
                           onEnabledChange={setSubtitlesEnabled}
                           styleId={captionStyleId}
                           onStyleChange={setCaptionStyleId}
+                          fontScale={captionFontScale}
+                          onFontScaleChange={setCaptionFontScale}
                           mediaLabel={
                             images.length && !videoFile
                               ? 'photo slideshow'
@@ -3366,6 +3385,7 @@ function ComposeWorkspace() {
                             previewSubtitles ? captionCues : NO_CAPTION_CUES
                           }
                           captionStyleId={captionStyleId}
+                          captionFontScale={captionFontScale}
                         />
                         {previewNarrationUrl ? (
                           <audio
@@ -3410,10 +3430,12 @@ function ComposeWorkspace() {
                             avatarDuration={
                               avatarReady ? avatarJob?.durationSeconds ?? 0 : 0
                             }
+                            frame={videoFrame}
                             captionCues={
                               previewSubtitles ? captionCues : NO_CAPTION_CUES
                             }
                             captionStyleId={captionStyleId}
+                            captionFontScale={captionFontScale}
                           />
                         ) : undefined
                       }
@@ -3449,6 +3471,8 @@ function ComposeWorkspace() {
         avatarTransparent={avatarTransparent}
         captionCues={previewSubtitles ? captionCues : NO_CAPTION_CUES}
         captionStyleId={captionStyleId}
+        captionFontScale={captionFontScale}
+        onCaptionFontScaleChange={setCaptionFontScale}
       />
       <AssistantChat
         draft={draft}

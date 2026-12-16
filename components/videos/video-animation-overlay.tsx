@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -78,6 +80,7 @@ export function VideoAnimationOverlay({
   audioRef,
   captionCues = [],
   captionStyleId = 'bounce',
+  captionFontScale = DEFAULT_CAPTION_FONT_SCALE,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   slots: Record<PresetSlot, string | null>;
@@ -87,6 +90,7 @@ export function VideoAnimationOverlay({
   audioRef?: RefObject<HTMLAudioElement | null>;
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  captionFontScale?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hasCaptions = captionCues.length > 0;
@@ -161,7 +165,7 @@ export function VideoAnimationOverlay({
         drawNarrationCaptions(ctx, captionCues, narrationTime * 1000, {
           width: box.w,
           height: box.h,
-          fontSize: Math.round(box.w * 0.035),
+          fontSize: captionFontSize(box.w, captionFontScale),
           styleId: captionStyleId,
         });
         ctx.restore();
@@ -172,7 +176,7 @@ export function VideoAnimationOverlay({
       cancelAnimationFrame(raf);
       video.style.transform = '';
     };
-  }, [active, slots, loops, values, videoRef, audioRef, hasCaptions, captionCues, captionStyleId]);
+  }, [active, slots, loops, values, videoRef, audioRef, hasCaptions, captionCues, captionStyleId, captionFontScale]);
 
   if (!active) return null;
   return (

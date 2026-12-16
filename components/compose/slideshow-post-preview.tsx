@@ -11,16 +11,21 @@ import {
 import { Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
 } from "@/lib/narration-captions";
 import {
   drawSlideshowFrame,
-  SLIDESHOW_HEIGHT,
   SLIDESHOW_LOOP_SECONDS,
-  SLIDESHOW_WIDTH,
 } from "@/lib/videos/slideshow-presets";
+import {
+  aspectPreset,
+  fitFrameBox,
+  type VideoFrame,
+} from "@/lib/videos/frame";
 import {
   drawNarrationWaveform,
   WAVEFORM_BAR_COUNT,
@@ -29,9 +34,8 @@ import { pauseOtherAudio } from "@/lib/media-playback";
 
 export { useNarrationPeaks } from "@/components/tts/use-narration-peaks";
 
-/** Backing-store size; the element scales it to the preview column. */
-const BOX = { w: 640, h: 360 };
-const DESIGN = { w: SLIDESHOW_WIDTH, h: SLIDESHOW_HEIGHT };
+/** Largest preview backing size; the chosen frame's ratio fits inside it. */
+const BOX_FIT = { w: 640, h: 360 };
 
 /** Seconds each photo gets in the looping preview, mirroring the picker. */
 const PREVIEW_WINDOW_SECONDS = 2.4;
@@ -78,8 +82,10 @@ export function SlideshowCanvasFrame({
   narrationDuration = 0,
   avatarUrl = null,
   avatarDuration = 0,
+  frame,
   captionCues = [],
   captionStyleId = "bounce",
+  captionFontScale = DEFAULT_CAPTION_FONT_SCALE,
 }: {
   images: string[];
   presetId: string;
@@ -97,8 +103,11 @@ export function SlideshowCanvasFrame({
    */
   avatarUrl?: string | null;
   avatarDuration?: number;
+  /** Output frame (aspect preset); the canvas paints at the preset's design size. */
+  frame?: VideoFrame;
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  captionFontScale?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Offscreen design canvas reused across paints: with narration the paint
@@ -116,6 +125,16 @@ export function SlideshowCanvasFrame({
   const hasAvatar = Boolean(avatarUrl);
   const hasTimelineAudio = hasNarration || hasAvatar;
   const audioSrc = narrationUrl ?? avatarUrl;
+  const preset = aspectPreset(frame?.presetId);
+  const designSize = { w: preset.width, h: preset.height };
+  const fittedBox = fitFrameBox(
+    { width: BOX_FIT.w, height: BOX_FIT.h },
+    preset.width / preset.height,
+  );
+  const boxSize = {
+    w: fittedBox.width > 0 ? Math.round(fittedBox.width) : BOX_FIT.w,
+    h: fittedBox.height > 0 ? Math.round(fittedBox.height) : BOX_FIT.h,
+  };
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
   // The audio element's own metadata duration, not VoiceOverPanel's estimate:
@@ -137,6 +156,7 @@ export function SlideshowCanvasFrame({
     loopPhotos,
     captionCues,
     captionStyleId,
+    captionFontScale,
     photos: [] as HTMLImageElement[],
   });
   // Bumped when a photo batch finishes loading so the static (reduced-motion)
@@ -174,6 +194,7 @@ export function SlideshowCanvasFrame({
       loopPhotos,
       captionCues,
       captionStyleId,
+      captionFontScale,
     };
   });
 
@@ -224,9 +245,11 @@ export function SlideshowCanvasFrame({
     let design = designCanvasRef.current;
     if (!design) {
       design = document.createElement("canvas");
-      design.width = DESIGN.w;
-      design.height = DESIGN.h;
       designCanvasRef.current = design;
+    }
+    if (design.width !== designSize.w || design.height !== designSize.h) {
+      design.width = designSize.w;
+      design.height = designSize.h;
     }
     const designContext = design.getContext("2d");
     if (!designContext) return;
@@ -242,7 +265,7 @@ export function SlideshowCanvasFrame({
           : durationFor(count, state.loopPhotos);
       const barPeaks =
         state.peaks ?? new Array(WAVEFORM_BAR_COUNT).fill(0.5);
-      const { w, h } = DESIGN;
+      const { w, h } = designSize;
       designContext.clearRect(0, 0, w, h);
       if (photos.length) {
         drawSlideshowFrame(
@@ -250,7 +273,7 @@ export function SlideshowCanvasFrame({
           photos,
           elapsed,
           duration,
-          DESIGN,
+          designSize,
           state.presetId,
           { loop: state.loopPhotos }
         );
@@ -260,7 +283,7 @@ export function SlideshowCanvasFrame({
       }
       if (state.showWaveform) {
         drawNarrationWaveform(designContext, {
-          box: DESIGN,
+          box: designSize,
           peaks: barPeaks,
           elapsed,
           duration: photos.length ? duration : 1,
@@ -271,13 +294,13 @@ export function SlideshowCanvasFrame({
         drawNarrationCaptions(designContext, state.captionCues, elapsed * 1000, {
           width: w,
           height: h,
-          fontSize: Math.round(w * 0.035),
+          fontSize: captionFontSize(w, state.captionFontScale),
           styleId: state.captionStyleId,
         });
         designContext.restore();
       }
-      context.clearRect(0, 0, BOX.w, BOX.h);
-      context.drawImage(design, 0, 0, BOX.w, BOX.h);
+      context.clearRect(0, 0, boxSize.w, boxSize.h);
+      context.drawImage(design, 0, 0, boxSize.w, boxSize.h);
     };
 
     // Narration/avatar audio is a user-driven timeline, not a detached
@@ -318,6 +341,7 @@ export function SlideshowCanvasFrame({
     hasTimelineAudio,
     narrationDuration,
     avatarDuration,
+    frame?.presetId,
     audioDuration,
     reducedMotion,
     presetId,
@@ -326,6 +350,7 @@ export function SlideshowCanvasFrame({
     loopPhotos,
     captionCues,
     captionStyleId,
+    captionFontScale,
   ]);
 
   useEffect(() => {
@@ -373,11 +398,11 @@ export function SlideshowCanvasFrame({
     <div>
       <canvas
         ref={canvasRef}
-        width={BOX.w}
-        height={BOX.h}
+        width={boxSize.w}
+        height={boxSize.h}
         aria-label="Slideshow video preview"
         role="img"
-        className="block aspect-video h-auto w-full"
+        className="block h-auto w-full"
       />
       {hasTimelineAudio ? (
         <>

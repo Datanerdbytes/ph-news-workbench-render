@@ -131,6 +131,22 @@ describe("createAudioMix", () => {
     mix.stop();
   });
 
+  it("connects b-roll elements into the mix at unity gain", async () => {
+    const { context, gains } = makeContext();
+    const first = makeVideo();
+    const second = makeVideo();
+
+    const mix = await createAudioMix(context, { bRoll: [first, second] });
+
+    expect(context.createMediaElementSource).toHaveBeenCalledTimes(2);
+    expect(context.createMediaElementSource).toHaveBeenCalledWith(first);
+    expect(context.createMediaElementSource).toHaveBeenCalledWith(second);
+    // Each connection creates a unity mix gain plus a silent monitor gain.
+    expect(gains).toHaveLength(4);
+    expect(gains.filter((gain) => gain.gain.value === 1)).toHaveLength(2);
+    mix.stop();
+  });
+
   it("rejects narration that cannot be decoded", async () => {
     const { context, decodeAudioData } = makeContext();
     decodeAudioData.mockRejectedValueOnce(new Error("decode failed"));

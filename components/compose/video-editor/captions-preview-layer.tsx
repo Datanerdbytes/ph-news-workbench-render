@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react";
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -9,8 +11,8 @@ import {
 
 /**
  * Animated subtitle canvas for the editor preview. Reuses the same
- * drawNarrationCaptions renderer and the bake's font-size rule (3.5% of box
- * width) so the on-screen word timing, highlighting, and wrapping match the
+ * drawNarrationCaptions renderer and the bake's captionFontSize helper so the
+ * on-screen word timing, highlighting, wrapping, and scale match the
  * published output. Time comes from the editor's shared playhead (seconds);
  * the renderer expects milliseconds.
  */
@@ -18,19 +20,21 @@ export function CaptionsPreviewLayer({
   cues,
   time,
   styleId,
+  fontScale = DEFAULT_CAPTION_FONT_SCALE,
 }: {
   cues: NarrationCaptionCue[];
   time: number;
   styleId: NarrationCaptionStyleId;
+  fontScale?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // The latest props are read inside the rAF loop via a ref so changing the
   // playhead doesn't restart the effect on every frame. The ref is written in
   // an effect, never during render (react-hooks/refs).
-  const latestRef = useRef({ cues, time, styleId });
+  const latestRef = useRef({ cues, time, styleId, fontScale });
   useEffect(() => {
-    latestRef.current = { cues, time, styleId };
-  }, [cues, time, styleId]);
+    latestRef.current = { cues, time, styleId, fontScale };
+  }, [cues, time, styleId, fontScale]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -43,12 +47,16 @@ export function CaptionsPreviewLayer({
     let lastKey = "";
     const tick = () => {
       raf = requestAnimationFrame(tick);
-      const { cues: currentCues, time: currentTime, styleId: currentStyle } =
-        latestRef.current;
+      const {
+        cues: currentCues,
+        time: currentTime,
+        styleId: currentStyle,
+        fontScale: currentFontScale,
+      } = latestRef.current;
       const width = parent.clientWidth;
       const height = parent.clientHeight;
       if (!width || !height) return;
-      const key = `${width}|${height}|${currentTime.toFixed(3)}|${currentStyle}`;
+      const key = `${width}|${height}|${currentTime.toFixed(3)}|${currentStyle}|${currentFontScale}`;
       if (key === lastKey) return;
       lastKey = key;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -63,7 +71,7 @@ export function CaptionsPreviewLayer({
       drawNarrationCaptions(ctx, currentCues, currentTime * 1000, {
         width,
         height,
-        fontSize: Math.round(width * 0.035),
+        fontSize: captionFontSize(width, currentFontScale),
         styleId: currentStyle,
       });
     };
