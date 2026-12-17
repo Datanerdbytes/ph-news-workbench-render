@@ -457,11 +457,15 @@ function ComposeWorkspace() {
   }, []);
   // Phase 4 project recovery: persist the video, timeline, and avatar layout.
   const composerHasMediaRef = useRef(false);
+  // Set when a draft was applied this mount; the initial story-selection
+  // reset must not wipe a just-restored project (see story effect below).
+  const draftRestoredRef = useRef(false);
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
   const restoreVideoProject = useCallback((draft: VideoDraftData) => {
     if (draft.videoFile) {
+      draftRestoredRef.current = true;
       setVideoFile(draft.videoFile);
       setVideoPreviewUrl(URL.createObjectURL(draft.videoFile));
     }
@@ -470,6 +474,7 @@ function ComposeWorkspace() {
     if (restoredTimeline?.avatarPlacement ?? draft.avatarPlacement) {
       setAvatarPlacement((restoredTimeline?.avatarPlacement ?? draft.avatarPlacement)!);
     }
+    applyDraftAvatarSession(draft);
     toast.info('Restored your video edits', {
       description: 'Recovered the last saved draft of your video project.',
     });
@@ -482,6 +487,15 @@ function ComposeWorkspace() {
     videoFile,
     timeline,
     avatarPlacement,
+    avatarSession:
+      narrationMode === 'avatar'
+        ? {
+            avatarId,
+            voiceId: avatarVoiceId,
+            speed: speechSpeed,
+            transparent: avatarTransparent,
+          }
+        : undefined,
     hasEdits,
     onRestore: restoreVideoProject,
     // Only auto-restore when the composer is empty — never clobber a loaded
@@ -913,6 +927,22 @@ function ComposeWorkspace() {
     }
   }
 
+  // Re-apply the talking-avatar session saved with a draft: narration mode
+  // and the avatar/voice/speed selections reset to defaults on refresh,
+  // which flips avatarReady off and drops the avatar from the editor even
+  // though the server-side job still exists. Restoring the selections and
+  // re-fetching the job list puts the exact ready state back.
+  function applyDraftAvatarSession(draft: VideoDraftData) {
+    const session = draft.avatarSession;
+    if (!session) return;
+    setNarrationMode('avatar');
+    setAvatarId(session.avatarId as AvatarId);
+    setAvatarVoiceId(session.voiceId as TtsVoiceId);
+    setSpeechSpeed(session.speed);
+    setAvatarTransparent(session.transparent);
+    void refreshAvatarJobs();
+  }
+
   function changeAvatar(nextAvatarId: AvatarId) {
     setAvatarId(nextAvatarId);
     if (!supportsAvatarTransparency(getAvatar(nextAvatarId))) {
@@ -1256,6 +1286,7 @@ function ComposeWorkspace() {
           (restoredTimeline.avatarPlacement ?? matchingDraft.avatarPlacement)!,
         );
       }
+      applyDraftAvatarSession(matchingDraft);
     } else {
       setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
     }
@@ -1883,22 +1914,31 @@ function ComposeWorkspace() {
 
   useEffect(() => {
     if (selectedId === lastLoadedIdRef.current) return;
+    const isInitialSelection =
+      lastLoadedIdRef.current === null && selectedId != null;
     lastLoadedIdRef.current = selectedId ?? null;
     selectionRef.current = selectedId ?? null;
-    abandonAvatarDownload();
-    setAvatarDownloadError('');
-    setDraft('');
-    setStats(null);
-    setImages([]);
-    setComposerRevision((revision) => revision + 1);
-    applyVideoFile(null);
-    clearVoiceOver();
-    clearAvatar(true);
-    setScheduleOpen(false);
-    schedulingRef.current = false;
-    editorLockedRef.current = false;
-    setEditorLocked(false);
-    setDraftLoadFailed(false);
+    // On the very first selection, a draft auto-restored this mount has
+    // already populated the composer (video, timeline, avatar session):
+    // running the reset here would wipe it — and clearAvatar(true) could
+    // even delete the just-refetched ready job remotely. Later story
+    // switches keep the full reset. The saved story text still loads.
+    if (!(isInitialSelection && draftRestoredRef.current)) {
+      abandonAvatarDownload();
+      setAvatarDownloadError('');
+      setDraft('');
+      setStats(null);
+      setImages([]);
+      setComposerRevision((revision) => revision + 1);
+      applyVideoFile(null);
+      clearVoiceOver();
+      clearAvatar(true);
+      setScheduleOpen(false);
+      schedulingRef.current = false;
+      editorLockedRef.current = false;
+      setEditorLocked(false);
+      setDraftLoadFailed(false);
+    }
     if (selected?.draft_id) void loadSavedDraft(selected);
     // applyVideoFile is part of this reset; the story and avatar callbacks are
     // stable, and this effect intentionally runs only for a new selection.

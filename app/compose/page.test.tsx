@@ -821,6 +821,53 @@ describe("ComposePage mute audio", () => {
     );
   });
 
+  it("restores the avatar session from a saved draft (mode, voice, speed)", async () => {
+    await openComposer();
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [
+            {
+              id: "t-restored",
+              text: "Restored caption",
+              startSec: 0,
+              endSec: 2,
+              x: 0.5,
+              y: 0.5,
+              fontScale: 0.05,
+              color: "#ffffff",
+            },
+          ],
+        },
+        avatarSession: {
+          avatarId: "meg-formal",
+          voiceId: "en-PH-JamesNeural",
+          speed: 1.5,
+          transparent: true,
+        },
+        savedAt: Date.now(),
+      });
+    });
+    // Avatar mode is back on (the mocked panel only renders in that mode),
+    // carrying the saved speed/voice instead of the defaults.
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5");
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+  });
+
   it("offers to resume a saved video edit that was not auto-restored", async () => {
     const savedFile = new File(["saved"], "saved.mp4", { type: "video/mp4" });
     savedDraftMock.mockReturnValue({

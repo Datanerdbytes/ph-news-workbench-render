@@ -20,11 +20,26 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
  * The video File and timeline B-roll Files are stored directly: IndexedDB
  * structured-clones Blobs without reading their bytes.
  */
+/**
+ * The talking-avatar session selections that were live when the draft was
+ * saved. The avatar *job* itself lives server-side; restoring these lets
+ * the composer re-fetch it and get the same ready state back after a
+ * refresh instead of dropping to narration-off with default selections
+ * (which made the editor lose its avatar layer entirely).
+ */
+export type AvatarSessionDraft = {
+  avatarId: string;
+  voiceId: string;
+  speed: number;
+  transparent: boolean;
+};
+
 export type VideoDraftData = {
   version: number;
   videoFile: File | null;
   timeline: TimelineSnapshotPayload;
   avatarPlacement?: AvatarPlacement;
+  avatarSession?: AvatarSessionDraft;
   savedAt: number;
 };
 
@@ -32,6 +47,7 @@ export type VideoDraftOptions = {
   videoFile: File | null;
   timeline: EditorTimeline;
   avatarPlacement?: AvatarPlacement;
+  avatarSession?: AvatarSessionDraft;
   hasEdits: boolean;
   onRestore: (draft: VideoDraftData) => void;
   canRestore: () => boolean;
@@ -79,7 +95,7 @@ function isDraftEmpty(videoFile: File | null, hasEdits: boolean): boolean {
  * editor keeps working without persistence.
  */
 export function useVideoProjectDraft(options: VideoDraftOptions) {
-  const { videoFile, timeline, avatarPlacement, hasEdits, onRestore, canRestore } = options;
+  const { videoFile, timeline, avatarPlacement, avatarSession, hasEdits, onRestore, canRestore } = options;
 
   const restoredRef = useRef(false);
   const [restoreSettled, setRestoreSettled] = useState(false);
@@ -93,11 +109,11 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
   const loadedDraftRef = useRef<VideoDraftData | null>(null);
   const clearedRef = useRef(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stateRef = useRef({ videoFile, timeline, avatarPlacement, hasEdits });
+  const stateRef = useRef({ videoFile, timeline, avatarPlacement, avatarSession, hasEdits });
 
   useEffect(() => {
-    stateRef.current = { videoFile, timeline, avatarPlacement, hasEdits };
-  }, [videoFile, timeline, avatarPlacement, hasEdits]);
+    stateRef.current = { videoFile, timeline, avatarPlacement, avatarSession, hasEdits };
+  }, [videoFile, timeline, avatarPlacement, avatarSession, hasEdits]);
 
   const saveNow = useCallback(() => {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return;
@@ -124,6 +140,7 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
       videoFile: state.videoFile,
       timeline: serializeTimeline(state.timeline),
       avatarPlacement: state.avatarPlacement,
+      avatarSession: state.avatarSession,
       savedAt: Date.now(),
     };
     loadedDraftRef.current = null;
@@ -141,11 +158,15 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
     void withStore('readwrite', (store) => store.delete(VIDEO_DRAFT_KEY)).catch(() => {});
   }, []);
 
-  /** Apply the loaded-but-unapplied draft (manual resume from the UI). */
+  /**
+   * Apply the loaded-but-unapplied draft (manual resume from the UI). The
+   * draft stays "loaded" until a non-empty save confirms the restored
+   * state actually stuck, so a racing reset (e.g. story selection right
+   * after mount) cannot delete the only copy before it lands.
+   */
   const applySavedDraft = useCallback(() => {
     const draft = loadedDraftRef.current;
     if (!draft) return;
-    loadedDraftRef.current = null;
     onRestore(draft);
   }, [onRestore]);
 
