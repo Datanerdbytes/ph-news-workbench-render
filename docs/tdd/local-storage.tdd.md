@@ -57,6 +57,7 @@ touched files.
 | 21 | Image clips render as overlays or full-frame backgrounds in editor preview and bake, stacked by the shared track order with B-roll/text/avatar | `video-editor.test.tsx: renders image overlays and backgrounds…`, `bake.test.ts: drawPlacedImage…` | unit | PASS |
 | 22 | Standalone transparent-avatar flatten honors the chosen frame (letterbox fit / cover fill) | `lib/reels/browser-normalize.test.ts: cover-crops/letterboxes to an explicit output size` | unit | PASS |
 | 19 | Subtitle size (`captionFontScale`) scales preview and baked caption font size uniformly via `captionFontSize` | `lib/narration-captions.test.ts: captionFontSize…`, `lib/videos/bake.test.ts`, `lib/videos/slideshow.test.ts`, `slideshow-post-preview.test.tsx`, `video-animation-overlay.test.tsx`, `video-editor.test.tsx` | unit/component | PASS |
+| 23 | Server-side captioned MOV honors the subtitle-size slider: scale is validated at the route, stored on `avatar_caption_jobs.caption_font_scale`, scoped into the idempotent lookup (a render at another size never satisfies the request), and passed by the worker into `drawCaptionedAvatarFrame`; the panel re-renders instead of instant-downloading a mismatched-size render | `narration-captions.test.ts: normalizeCaptionFontScale…`, `caption-queue.test.ts: stores/scopes…`, `captions/route.test.ts: passes/rejects…`, `caption-worker.test.ts: passes the job's caption font scale…`, `talking-avatar-panel.test.tsx: passes the chosen… / re-renders instead…` | unit/integration | PASS |
 
 ## Coverage / known gaps
 
