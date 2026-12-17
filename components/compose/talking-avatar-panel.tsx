@@ -42,7 +42,10 @@ import {
 } from "@/lib/avatar/caption-client";
 import type { PublicAvatarCaptionJob } from "@/lib/avatar/caption-jobs";
 import { downloadVideoFile } from "@/lib/videos/download";
-import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import {
+  normalizeCaptionFontScale,
+  type NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
 import {
   formatAllowanceReset,
   useAvatarUsage,
@@ -71,6 +74,11 @@ type TalkingAvatarPanelProps = {
   onCancel: () => void;
   onRemove: () => void;
   captionStyleId?: NarrationCaptionStyleId;
+  /**
+   * Subtitle-size scale for the server-side captioned MOV, matching the
+   * preview slider. Omitted renders at the 100% default.
+   */
+  captionFontScale?: number;
   /**
    * Whether animated subtitles are toggled on. The captioned render runs
    * server-side (the worker fetches word timings itself), so this only
@@ -106,6 +114,7 @@ export function TalkingAvatarPanel({
   onCancel,
   onRemove,
   captionStyleId,
+  captionFontScale,
   subtitlesEnabled = false,
 }: TalkingAvatarPanelProps) {
   const preview = useAvatarPreview(
@@ -297,10 +306,15 @@ export function TalkingAvatarPanel({
   }
   async function downloadCaptionedAvatar() {
     if (!job?.videoUrl || captionedDownloadingRef.current) return;
-    // A finished server render downloads immediately, no re-render.
+    // A finished server render at the requested subtitle size downloads
+    // immediately, no re-render. A different size enqueues a fresh render.
     if (
       captionForCurrentJob?.status === "completed" &&
-      captionForCurrentJob.downloadUrl
+      captionForCurrentJob.downloadUrl &&
+      Math.abs(
+        normalizeCaptionFontScale(captionForCurrentJob.captionFontScale) -
+          normalizeCaptionFontScale(captionFontScale),
+      ) < 1e-9
     ) {
       triggerAvatarCaptionDownload(captionForCurrentJob.downloadUrl);
       return;
@@ -322,6 +336,7 @@ export function TalkingAvatarPanel({
       const enqueued = await enqueueAvatarCaptionJob(
         job.id,
         captionStyleId ?? "bounce",
+        captionFontScale,
       );
       if (!isCurrent()) return;
       pendingCaptionDownloadRef.current = enqueued.id;

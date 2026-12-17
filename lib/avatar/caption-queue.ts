@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "@/lib/db";
-import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import {
+  normalizeCaptionFontScale,
+  type NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
 import {
   ACTIVE_CAPTION_STATUSES,
   type AvatarCaptionJobRow,
@@ -34,16 +37,20 @@ type EnqueueInput = {
   userId: string;
   avatarJobId: string;
   captionStyleId: NarrationCaptionStyleId;
+  /** Subtitle-size scale; defaults/clamps via normalizeCaptionFontScale. */
+  captionFontScale?: number;
 };
 
 async function selectExistingCaptionJob(
   avatarJobId: string,
   captionStyleId: string,
+  captionFontScale: number,
 ): Promise<AvatarCaptionJobRow | null> {
   const rows = (await sql`
     SELECT * FROM avatar_caption_jobs
     WHERE avatar_job_id = ${avatarJobId}
       AND caption_style_id = ${captionStyleId}
+      AND COALESCE(caption_font_scale, 1) = ${captionFontScale}
       AND status IN ('queued', 'running', 'completed')
     ORDER BY created_at DESC
     LIMIT 1`) as unknown as AvatarCaptionJobRow[];
@@ -52,15 +59,18 @@ async function selectExistingCaptionJob(
 
 /**
  * Idempotent enqueue: an active or completed job for the same avatar +
- * style is returned as-is (the partial unique index enforces at most one
- * active row; the completed row is the reusable download).
+ * style + font scale is returned as-is (the partial unique index enforces
+ * at most one active row; the completed row is the reusable download).
+ * A different scale is a different render, so it enqueues a fresh job.
  */
 export async function enqueueAvatarCaptionJob(
   input: EnqueueInput,
 ): Promise<AvatarCaptionJobRow> {
+  const captionFontScale = normalizeCaptionFontScale(input.captionFontScale);
   const existing = await selectExistingCaptionJob(
     input.avatarJobId,
     input.captionStyleId,
+    captionFontScale,
   );
   if (existing) return existing;
 
@@ -82,9 +92,9 @@ export async function enqueueAvatarCaptionJob(
   try {
     const rows = (await sql`
       INSERT INTO avatar_caption_jobs
-        (id, workspace_id, user_id, avatar_job_id, caption_style_id)
+        (id, workspace_id, user_id, avatar_job_id, caption_style_id, caption_font_scale)
       VALUES
-        (${id}, ${input.workspaceId}, ${input.userId}, ${input.avatarJobId}, ${input.captionStyleId})
+        (${id}, ${input.workspaceId}, ${input.userId}, ${input.avatarJobId}, ${input.captionStyleId}, ${captionFontScale})
       RETURNING *`) as unknown as AvatarCaptionJobRow[];
     if (rows[0]) return rows[0];
   } catch (error) {
@@ -99,6 +109,7 @@ export async function enqueueAvatarCaptionJob(
   const raced = await selectExistingCaptionJob(
     input.avatarJobId,
     input.captionStyleId,
+    captionFontScale,
   );
   if (raced) return raced;
   throw new AvatarCaptionQueueError(

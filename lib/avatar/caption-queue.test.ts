@@ -23,6 +23,7 @@ function row(overrides: Partial<AvatarCaptionJobRow> = {}): AvatarCaptionJobRow 
     user_id: "user-1",
     avatar_job_id: "avatar-1",
     caption_style_id: "bounce",
+    caption_font_scale: 1,
     status: "queued",
     progress: 0,
     status_message: "",
@@ -80,6 +81,41 @@ describe("enqueueAvatarCaptionJob", () => {
     });
     expect(result).toBe(inserted);
     expect(queryOf(sqlMock.mock.calls[2])).toContain("INSERT INTO avatar_caption_jobs");
+  });
+
+  it("stores the requested caption font scale on insert", async () => {
+    const inserted = row({ caption_font_scale: 1.5 });
+    sqlMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ count: 0 }])
+      .mockResolvedValueOnce([inserted]);
+    const result = await enqueueAvatarCaptionJob({
+      workspaceId: "ws-1",
+      userId: "user-1",
+      avatarJobId: "avatar-1",
+      captionStyleId: "bounce",
+      captionFontScale: 1.5,
+    });
+    expect(result).toBe(inserted);
+    expect(queryOf(sqlMock.mock.calls[2])).toContain("caption_font_scale");
+    expect(sqlMock.mock.calls[2].slice(1)).toContain(1.5);
+  });
+
+  it("scopes the existing-job lookup to the requested font scale", async () => {
+    const existing = row({ caption_font_scale: 1.5 });
+    sqlMock.mockResolvedValueOnce([existing]);
+    const result = await enqueueAvatarCaptionJob({
+      workspaceId: "ws-1",
+      userId: "user-1",
+      avatarJobId: "avatar-1",
+      captionStyleId: "bounce",
+      captionFontScale: 1.5,
+    });
+    expect(result).toBe(existing);
+    // A finished 1x render must not satisfy a 1.5x request, so the lookup
+    // filters on the stored scale (legacy NULLs read as the 1x default).
+    expect(queryOf(sqlMock.mock.calls[0])).toContain("caption_font_scale");
+    expect(sqlMock.mock.calls[0].slice(1)).toContain(1.5);
   });
 
   it("rejects with queue_full at the active cap", async () => {

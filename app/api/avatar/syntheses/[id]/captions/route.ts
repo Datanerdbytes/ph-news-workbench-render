@@ -10,6 +10,7 @@ import { getAvatarJob } from "@/lib/avatar/queue";
 import { requireWorkspace, unauthorized } from "@/lib/session";
 import {
   NARRATION_CAPTION_STYLES,
+  normalizeCaptionFontScale,
   type NarrationCaptionStyleId,
 } from "@/lib/narration-captions";
 
@@ -63,6 +64,18 @@ export async function POST(request: Request, context: Context) {
       correlationId,
     );
   }
+  const scaleValue = payload.captionFontScale;
+  if (
+    scaleValue !== undefined &&
+    (typeof scaleValue !== "number" || !Number.isFinite(scaleValue))
+  ) {
+    return failure(
+      400,
+      "invalid_caption_font_scale",
+      "Choose a subtitle size between 60% and 200%.",
+      correlationId,
+    );
+  }
 
   const avatarJob = await getAvatarJob(id, access.workspace.id);
   if (!avatarJob) {
@@ -88,6 +101,7 @@ export async function POST(request: Request, context: Context) {
       userId: access.user.id,
       avatarJobId: id,
       captionStyleId: styleValue as NarrationCaptionStyleId,
+      captionFontScale: normalizeCaptionFontScale(scaleValue),
     });
     return NextResponse.json(publicAvatarCaptionJob(job), {
       status: 202,

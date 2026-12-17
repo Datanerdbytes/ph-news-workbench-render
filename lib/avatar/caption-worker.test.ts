@@ -108,12 +108,15 @@ class FakeChild extends EventEmitter {
   }
 }
 
-const captionRow = (): AvatarCaptionJobRow => ({
+const captionRow = (
+  overrides: Partial<AvatarCaptionJobRow> = {},
+): AvatarCaptionJobRow => ({
   id: "cap-1",
   workspace_id: "ws-1",
   user_id: "user-1",
   avatar_job_id: "avatar-1",
   caption_style_id: "bounce",
+  caption_font_scale: 1,
   status: "running",
   progress: 0.02,
   status_message: "Preparing caption render…",
@@ -126,6 +129,7 @@ const captionRow = (): AvatarCaptionJobRow => ({
   cancel_requested: false,
   created_at: "2026-12-15T10:00:00.000Z",
   updated_at: "2026-12-15T10:00:00.000Z",
+  ...overrides,
 });
 
 const avatarRow = (overrides: Partial<AvatarJobRow> = {}): AvatarJobRow => ({
@@ -269,6 +273,15 @@ describe("processAvatarCaptionJob", () => {
     );
     expect(failMock).not.toHaveBeenCalled();
     expect(browserClose).toHaveBeenCalled();
+  });
+
+  it("passes the job's caption font scale to the frame renderer", async () => {
+    await processAvatarCaptionJob(captionRow({ caption_font_scale: 1.5 }));
+    const arg = (fakePage.evaluate.mock.calls[0] as unknown[])[1] as {
+      fontScale?: number;
+    };
+    expect(arg.fontScale).toBe(1.5);
+    expect(failMock).not.toHaveBeenCalled();
   });
 
   it("fails non-retryably with the storage message when saving is suspended", async () => {

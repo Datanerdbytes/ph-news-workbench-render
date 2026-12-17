@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { buildNarrationCaptionCues } from "@/lib/narration-captions";
+import {
+  buildNarrationCaptionCues,
+  normalizeCaptionFontScale,
+} from "@/lib/narration-captions";
 import { parseFfmpegOutTimeSeconds, probeVideoDurationSeconds } from "@/lib/reels/media";
 import {
   deleteStagedBlobs,
@@ -123,6 +126,7 @@ type RenderBatchArgs = {
   times: number[];
   cues: NarrationCaptionCue[];
   styleId: string;
+  fontScale: number;
   width: number;
   height: number;
 };
@@ -545,6 +549,9 @@ export async function processAvatarCaptionJob(
           times,
           cues,
           styleId: job.caption_style_id,
+          fontScale: normalizeCaptionFontScale(
+            job.caption_font_scale ?? undefined,
+          ),
           width,
           height,
         },

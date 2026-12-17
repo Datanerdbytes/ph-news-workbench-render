@@ -1167,6 +1167,7 @@ export default function VideosPage() {
                     onGenerate={() => void generateAvatar()}
                     onCancel={() => void cancelAvatar()}
                     onRemove={() => void removeAvatar()}
+                    captionFontScale={captionFontScale}
                   />
                   {avatarReady && avatarJob?.videoUrl ? (
                     <AvatarOverlayEditor

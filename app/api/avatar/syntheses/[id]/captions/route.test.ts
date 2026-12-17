@@ -63,6 +63,7 @@ function captionRow(overrides: Record<string, unknown> = {}) {
     user_id: "u1",
     avatar_job_id: "avatar-1",
     caption_style_id: "bounce",
+    caption_font_scale: 1,
     status: "queued",
     progress: 0,
     status_message: "",
@@ -122,7 +123,25 @@ describe("POST /api/avatar/syntheses/[id]/captions", () => {
       userId: "u1",
       avatarJobId: "avatar-1",
       captionStyleId: "wave",
+      captionFontScale: 1,
     });
+  });
+
+  it("passes the requested caption font scale to the queue", async () => {
+    enqueueMock.mockResolvedValue(captionRow({ caption_font_scale: 1.5 }));
+    const res = await post({ captionStyleId: "bounce", captionFontScale: 1.5 });
+    expect(res.status).toBe(202);
+    expect((await res.json()).captionFontScale).toBe(1.5);
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ captionFontScale: 1.5 }),
+    );
+  });
+
+  it("rejects a non-numeric caption font scale", async () => {
+    const res = await post({ captionStyleId: "bounce", captionFontScale: "big" });
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_caption_font_scale");
+    expect(enqueueMock).not.toHaveBeenCalled();
   });
 
   it("defaults the style to bounce when omitted", async () => {

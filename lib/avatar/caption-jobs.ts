@@ -1,4 +1,7 @@
-import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
+import {
+  normalizeCaptionFontScale,
+  type NarrationCaptionStyleId,
+} from "@/lib/narration-captions";
 
 /**
  * Server-side captioned-render jobs: an avatar caption job takes a
@@ -27,6 +30,8 @@ export type AvatarCaptionJobRow = {
   user_id: string;
   avatar_job_id: string;
   caption_style_id: string;
+  /** Subtitle-size scale chosen at enqueue; NULL on pre-scale rows reads as 1. */
+  caption_font_scale: number | null;
   status: AvatarCaptionJobStatus;
   progress: number | null;
   status_message: string;
@@ -45,6 +50,8 @@ export type PublicAvatarCaptionJob = {
   id: string;
   avatarJobId: string;
   captionStyleId: NarrationCaptionStyleId;
+  /** Subtitle-size scale this render was (or will be) drawn at. */
+  captionFontScale: number;
   status: AvatarCaptionJobStatus;
   statusMessage: string;
   progress: number | null;
@@ -68,6 +75,11 @@ export function publicAvatarCaptionJob(
     id: row.id,
     avatarJobId: row.avatar_job_id,
     captionStyleId: row.caption_style_id as NarrationCaptionStyleId,
+    captionFontScale: normalizeCaptionFontScale(
+      row.caption_font_scale === null || row.caption_font_scale === undefined
+        ? undefined
+        : Number(row.caption_font_scale),
+    ),
     status: row.status,
     statusMessage: row.status_message,
     progress: row.progress === null ? null : Number(row.progress),

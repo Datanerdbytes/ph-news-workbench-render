@@ -117,6 +117,7 @@ function captionJobState(
     id: "cap-1",
     avatarJobId: "avatar-1",
     captionStyleId: "bounce",
+    captionFontScale: 1,
     status: "queued",
     statusMessage: "",
     progress: 0,
@@ -464,12 +465,62 @@ describe("TalkingAvatarPanel", () => {
         "/api/avatar/captions/cap-1/video",
       ),
     );
-    expect(enqueueCaptionMock).toHaveBeenCalledWith("avatar-1", "wave");
+    expect(enqueueCaptionMock).toHaveBeenCalledWith("avatar-1", "wave", undefined);
     expect(fetchCaptionMock).toHaveBeenCalledWith("cap-1");
     // The raw source download stays available alongside the baked one.
     expect(
       screen.getByRole("button", { name: "Download avatar (.webm)" }),
     ).toBeTruthy();
+  });
+
+  it("passes the chosen caption font scale to the server render", async () => {
+    render(
+      <TalkingAvatarPanel
+        {...props({
+          job: alphaJob,
+          captionStyleId: "wave",
+          captionFontScale: 1.5,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() =>
+      expect(enqueueCaptionMock).toHaveBeenCalledWith("avatar-1", "wave", 1.5),
+    );
+  });
+
+  it("re-renders instead of downloading a completed render at another size", async () => {
+    latestCaptionMock.mockResolvedValue(
+      captionJobState({
+        status: "completed",
+        progress: 1,
+        downloadUrl: "/api/avatar/captions/cap-1/video",
+        captionFontScale: 1,
+      }),
+    );
+    render(
+      <TalkingAvatarPanel
+        {...props({ job: alphaJob, captionFontScale: 1.5 })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Download avatar with subtitles (.mov)",
+      }),
+    );
+    await waitFor(() =>
+      expect(enqueueCaptionMock).toHaveBeenCalledWith(
+        "avatar-1",
+        "bounce",
+        1.5,
+      ),
+    );
   });
 
   it("downloads an already-completed render without re-enqueuing", async () => {

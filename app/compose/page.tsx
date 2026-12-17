@@ -2801,6 +2801,7 @@ function ComposeWorkspace() {
                           onCancel={() => void cancelAvatar()}
                           onRemove={() => void removeAvatar()}
                           captionStyleId={captionStyleId}
+                          captionFontScale={captionFontScale}
                           subtitlesEnabled={subtitlesEnabled}
                         />
                       ) : null}
