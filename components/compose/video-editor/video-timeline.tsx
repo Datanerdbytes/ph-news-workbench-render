@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -143,6 +144,7 @@ export function VideoTimeline({
   const [laneDragOrder, setLaneDragOrder] = useState<TimelineLayerKind[] | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   // Latest time/total for the imperative handle without stale closures.
   const latestRef = useRef({ time: 0, totalDuration: 0 });
@@ -233,9 +235,28 @@ export function VideoTimeline({
     return timelineToSource(segments, t);
   }
 
+  /**
+   * Keep the playhead inside the scroll viewport. Long clips are far wider
+   * than the visible lane (at 80px/s a 2-minute clip is ~9,600px), so
+   * without this the playhead simply travels off-screen and looks frozen
+   * at the last visible second.
+   */
+  const scrollToPlayhead = useCallback((x: number, edgeInset = 0) => {
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.clientWidth <= 0) return;
+    const left = scroller.scrollLeft;
+    const right = left + scroller.clientWidth;
+    if (x < left) {
+      scroller.scrollLeft = Math.max(0, x - 40);
+    } else if (x > right - edgeInset) {
+      scroller.scrollLeft = Math.max(0, x - scroller.clientWidth * 0.25);
+    }
+  }, []);
+
   function seekTo(t: number) {
     const clamped = clamp(t, 0, totalDuration);
     setTime(clamped);
+    scrollToPlayhead(clamped * pixelsPerSecond);
     const video = videoRef.current;
     if (video) video.currentTime = timelineToSourceTime(clamped);
   }
@@ -252,12 +273,13 @@ export function VideoTimeline({
       const { totalDuration: total } = latestRef.current;
       const clamped = clamp(t, 0, total);
       setTime(clamped);
+      scrollToPlayhead(clamped * pixelsPerSecond);
       const video = videoRef.current;
       if (video) {
         video.currentTime = timelineToSource(segmentsRef.current, clamped);
       }
     },
-  }), []);
+  }), [scrollToPlayhead]);
 
   /**
    * Pointer x → timeline time (the lane is in compacted timeline coords).
@@ -520,6 +542,12 @@ export function VideoTimeline({
     return () => video.removeEventListener("timeupdate", onTime);
   }, [totalDuration]);
 
+  // During playback the lane scrolls to keep the advancing playhead in
+  // view (with a small right-edge inset so it doesn't hug the border).
+  useEffect(() => {
+    if (playing) scrollToPlayhead(time * pixelsPerSecond, 48);
+  }, [time, playing, pixelsPerSecond, scrollToPlayhead]);
+
   // Sync the element if the timeline/segments change underneath it.
   useEffect(() => {
     const video = videoRef.current;
@@ -597,7 +625,10 @@ export function VideoTimeline({
         </span>
       </div>
 
-      <div className="overflow-x-auto rounded-md border border-border bg-muted/30">
+      <div
+        ref={scrollRef}
+        className="overflow-x-auto rounded-md border border-border bg-muted/30"
+      >
         <div
           className="relative"
           style={{ width: contentWidth, minWidth: "100%" }}

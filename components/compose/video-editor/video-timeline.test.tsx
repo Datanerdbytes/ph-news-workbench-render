@@ -330,6 +330,34 @@ describe("VideoTimeline", () => {
     expect(currentTimeSpy.mock.calls.at(-1)![0]).toBeCloseTo(5, 1);
   });
 
+  it("scrolls the lane to follow the playhead during playback", () => {
+    const p = props(); // 30s at 100px/s = 3000px lane, wider than the viewport
+    const { container } = render(<VideoTimeline {...p} />);
+    const scroller = screen
+      .getByTestId("playhead")
+      .closest(".overflow-x-auto")! as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", {
+      value: 500,
+      configurable: true,
+    });
+    scroller.scrollLeft = 0;
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    fireEvent.click(screen.getByRole("button", { name: "Play preview" }));
+    Object.defineProperty(video, "currentTime", {
+      value: 20,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.timeUpdate(video);
+
+    // Playhead at 20s (2000px) is past the 500px viewport: the lane must
+    // have scrolled so the playhead is visible again, not stuck off-screen.
+    expect(scroller.scrollLeft).toBeGreaterThan(0);
+    expect(2000).toBeGreaterThanOrEqual(scroller.scrollLeft);
+    expect(2000).toBeLessThanOrEqual(scroller.scrollLeft + 500);
+  });
+
   it("lays segments out compacted in playback order (#8)", () => {
     const timeline = timelineWith({
       aRoll: { trim: { startSec: 5, endSec: 10 } },
