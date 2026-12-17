@@ -32,6 +32,7 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
 export const SETTINGS_TAB_ANCHORS: Record<string, SettingsTabId> = {
   workspace: "general",
   account: "general",
+  "local-storage": "general",
   appearance: "appearance",
   "ai-model": "ai",
   "text-to-speech": "ai",

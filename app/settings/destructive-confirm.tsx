@@ -8,7 +8,8 @@ export type DestructiveActionId =
   | "assemblyai-key"
   | "elevenlabs-key"
   | "transcript-key"
-  | "facebook-page";
+  | "facebook-page"
+  | "storage-cleanup";
 
 export type DestructiveAction = {
   id: DestructiveActionId;

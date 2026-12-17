@@ -22,6 +22,7 @@ import {
   isLocalStagedUrl,
   listLocalStagedFiles,
   localKeyFromUrl,
+  localStorageUsage,
   openLocalStagedBlob,
   resolveLocalPath,
   stagedFileExtension,
@@ -748,41 +749,57 @@ export async function trackStagedUpload(url: string, userId: string): Promise<vo
  * Runs in the schedule worker on every cron tick so orphaned files from
  * abandoned sessions are reclaimed automatically.
  */
+/**
+ * URLs of tracked staged uploads older than the TTL that no live row
+ * references. The reference set is the safety core of the sweep — keep it
+ * in sync across scheduled posts (single + JSON array media), avatar jobs,
+ * avatar caption jobs, download jobs, and voiceovers.
+ *
+ * NOT EXISTS, not NOT IN: jsonb_array_elements_text yields SQL NULL for a
+ * JSON null entry, and a single NULL in a NOT IN subquery makes every
+ * comparison UNKNOWN — the sweep would silently delete nothing forever.
+ */
+export async function listOrphanedStagedUploads(
+  ttlMs = 2 * 60 * 60 * 1000,
+): Promise<string[]> {
+  const { sql } = await import('@/lib/db');
+  const cutoff = new Date(Date.now() - ttlMs).toISOString();
+  const rows = (await sql`
+    SELECT url FROM staged_uploads
+    WHERE created_at < ${cutoff}
+      AND NOT EXISTS (
+        SELECT 1 FROM scheduled_posts
+        WHERE image_url = staged_uploads.url
+          OR (
+            image_urls IS NOT NULL
+            AND staged_uploads.url IN (
+              SELECT value
+              FROM jsonb_array_elements_text(image_urls) AS value
+              WHERE value IS NOT NULL
+            )
+          )
+      )
+      AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM avatar_caption_jobs WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
+  `) as unknown as { url: string }[];
+  return rows.map((r) => r.url);
+}
+
 export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<number> {
   try {
-    const { sql } = await import('@/lib/db');
-    const cutoff = new Date(Date.now() - ttlMs).toISOString();
+    const urls = await listOrphanedStagedUploads(ttlMs);
+    if (urls.length === 0) return 0;
 
-    // Find uploads older than the TTL that are not referenced by any live row.
-    // NOT EXISTS, not NOT IN: jsonb_array_elements_text yields SQL NULL for a
-    // JSON null entry, and a single NULL in a NOT IN subquery makes every
-    // comparison UNKNOWN — the sweep would silently delete nothing forever.
-    const rows = (await sql`
-      DELETE FROM staged_uploads
-      WHERE created_at < ${cutoff}
-        AND NOT EXISTS (
-          SELECT 1 FROM scheduled_posts
-          WHERE image_url = staged_uploads.url
-            OR (
-              image_urls IS NOT NULL
-              AND staged_uploads.url IN (
-                SELECT value
-                FROM jsonb_array_elements_text(image_urls) AS value
-                WHERE value IS NOT NULL
-              )
-            )
-        )
-        AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
-        AND NOT EXISTS (SELECT 1 FROM avatar_caption_jobs WHERE blob_url = staged_uploads.url)
-        AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
-        AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
-      RETURNING url
-    `) as unknown as { url: string }[];
-
-    if (rows.length === 0) return 0;
-
-    const urls = rows.map((r) => r.url);
+    // Files first, then tracking rows: if deletion fails, the rows survive
+    // and a later sweep retries instead of orphaning the files forever.
     await deleteStagedBlobs(urls);
+    const { sql } = await import('@/lib/db');
+    await sql`
+      DELETE FROM staged_uploads
+      WHERE url = ANY(${urls}::text[])
+    `;
     return urls.length;
   } catch (error) {
     // Never swallow this silently: a missing staged_uploads table made the
@@ -797,6 +814,53 @@ export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<
     );
     return 0;
   }
+}
+
+export type StagedStorageReport = {
+  driver: StorageDriver;
+  totalBytes: number | null;
+  areas: Array<{ name: string; bytes: number }>;
+  trackedUploads: number;
+  reclaimable: { count: number; bytes: number | null };
+};
+
+/**
+ * Storage usage + cleanup preview for Settings: tracked upload count and
+ * how many unreferenced uploads (TTL 0) a manual cleanup would reclaim.
+ * Byte totals are only known for the local driver (one `stat` per file);
+ * cloud drivers report counts with null byte totals.
+ */
+export async function getStagedStorageReport(): Promise<StagedStorageReport> {
+  const driver = getStorageDriver();
+  const { sql } = await import('@/lib/db');
+  const trackedRows = (await sql`
+    SELECT count(*)::int AS count FROM staged_uploads
+  `) as unknown as Array<{ count: number }>;
+  const trackedUploads = trackedRows[0]?.count ?? 0;
+  const orphanUrls = await listOrphanedStagedUploads(0);
+
+  if (driver !== 'local') {
+    return {
+      driver,
+      totalBytes: null,
+      areas: [],
+      trackedUploads,
+      reclaimable: { count: orphanUrls.length, bytes: null },
+    };
+  }
+
+  const usage = await localStorageUsage();
+  const reclaimableBytes = orphanUrls.reduce(
+    (sum, url) => sum + (usage.fileBytes.get(url) ?? 0),
+    0,
+  );
+  return {
+    driver,
+    totalBytes: usage.totalBytes,
+    areas: usage.areas,
+    trackedUploads,
+    reclaimable: { count: orphanUrls.length, bytes: reclaimableBytes },
+  };
 }
 
 /**

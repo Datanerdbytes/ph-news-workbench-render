@@ -105,6 +105,18 @@ const baseWorkspace: Workspace = {
 const fetchMock = vi.fn();
 let workspace: Workspace;
 let patchResponse: Response | null;
+let storageReport: unknown;
+
+const baseStorageReport = {
+  driver: "local",
+  totalBytes: 388_000_000,
+  areas: [
+    { name: "compose", bytes: 385_000_000 },
+    { name: "avatars", bytes: 3_000_000 },
+  ],
+  trackedUploads: 12,
+  reclaimable: { count: 3, bytes: 246_000_000 },
+};
 
 function jsonResponse(payload: unknown, ok = true) {
   return { ok, json: async () => payload } as Response;
@@ -150,6 +162,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   workspace = { ...baseWorkspace };
   patchResponse = null;
+  storageReport = baseStorageReport;
   connectionMock.loading = false;
   connectionMock.connected = false;
   connectionMock.refreshing = false;
@@ -213,6 +226,10 @@ beforeEach(() => {
         return jsonResponse(workspace);
       }
       return jsonResponse(workspace);
+    }
+    if (url === "/api/settings/storage") {
+      if (init?.method === "POST") return jsonResponse({ deleted: 3 });
+      return jsonResponse(storageReport);
     }
     if (url === "/api/preferences") {
       return jsonResponse({ theme: "ink-white" });
@@ -779,5 +796,46 @@ describe("SettingsPage YouTube transcripts", () => {
     expect(section.getByLabelText("TranscriptAPI key")).toBeEnabled();
     expect(section.getByRole("button", { name: "Save key" })).toBeDisabled();
     expect(section.getByText(/currently disabled on this server/)).toBeInTheDocument();
+  });
+});
+
+describe("SettingsPage local storage", () => {
+  function storageSection() {
+    return screen.getByRole("heading", { name: "Local storage" }).closest("section")!;
+  }
+
+  it("shows usage and cleans up unused uploads after confirmation", async () => {
+    await renderSettings();
+    const section = within(storageSection());
+
+    expect(await section.findByText(/388 MB/)).toBeInTheDocument();
+    expect(section.getByText(/246 MB/)).toBeInTheDocument();
+
+    const dialog = openConfirmDialog("Clean up unused uploads");
+    expect(
+      within(dialog).getByRole("heading", { name: "Clean up unused uploads" }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/settings/storage",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        expect.stringContaining("3"),
+      ),
+    );
+  });
+
+  it("hides storage management from editors", async () => {
+    workspace = { ...baseWorkspace, role: "editor" };
+    await renderSettings();
+
+    expect(
+      screen.queryByRole("heading", { name: "Local storage" }),
+    ).toBeNull();
   });
 });

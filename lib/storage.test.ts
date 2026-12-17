@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +41,7 @@ import {
   stageServerFile,
   stagedFileExtension,
   stagedFileToTempFile,
+  getStagedStorageReport,
   sweepOrphanedUploads,
 } from "./storage";
 import { StorageStageError } from "./storage-stage-error";
@@ -853,7 +854,7 @@ describe("sweepOrphanedUploads", () => {
     expect(deleted).toBe(0);
 
     const sweepQuery = sqlMock.mock.calls.find((call) =>
-      (call[0] as TemplateStringsArray).join(" ").includes("DELETE FROM staged_uploads")
+      (call[0] as TemplateStringsArray).join(" ").includes("SELECT url FROM staged_uploads")
     );
     expect(sweepQuery).toBeDefined();
     const text = (sweepQuery![0] as TemplateStringsArray).join(" ");
@@ -882,10 +883,69 @@ describe("sweepOrphanedUploads", () => {
     await sweepOrphanedUploads();
 
     const sweepQuery = sqlMock.mock.calls.find((call) =>
-      (call[0] as TemplateStringsArray).join(" ").includes("DELETE FROM staged_uploads")
+      (call[0] as TemplateStringsArray).join(" ").includes("SELECT url FROM staged_uploads")
     );
     expect(sweepQuery).toBeDefined();
     const text = (sweepQuery![0] as TemplateStringsArray).join(" ");
     expect(text).toContain("avatar_caption_jobs");
+  });
+});
+
+describe("getStagedStorageReport", () => {
+  async function seedLocalFiles() {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ph-local-usage-"));
+    tempDirs.push(root);
+    vi.stubEnv("LOCAL_STORAGE_DIR", root);
+    await mkdir(path.join(root, "compose"), { recursive: true });
+    await mkdir(path.join(root, "avatars", "job-1"), { recursive: true });
+    await writeFile(path.join(root, "compose", "a.mp4"), Buffer.alloc(100));
+    await writeFile(path.join(root, "compose", "b.mp4"), Buffer.alloc(50));
+    await writeFile(path.join(root, "avatars", "job-1", "c.webm"), Buffer.alloc(25));
+    return root;
+  }
+
+  function mockReportQueries(tracked: number, orphans: string[]) {
+    sqlMock.mockImplementation(
+      async (strings: TemplateStringsArray) => {
+        const text = strings.join(" ");
+        if (text.includes("count(*)")) return [{ count: tracked }];
+        if (text.includes("SELECT url FROM staged_uploads")) {
+          return orphans.map((url) => ({ url }));
+        }
+        return [];
+      },
+    );
+  }
+
+  it("reports local usage by area and reclaimable bytes for orphans", async () => {
+    vi.stubEnv("STORAGE_DRIVER", "local");
+    vi.stubEnv("NEXT_PUBLIC_STORAGE_DRIVER", "local");
+    await seedLocalFiles();
+    mockReportQueries(3, ["local-staged://compose/a.mp4"]);
+
+    const report = await getStagedStorageReport();
+
+    expect(report.driver).toBe("local");
+    expect(report.totalBytes).toBe(175);
+    expect(report.areas).toEqual(
+      expect.arrayContaining([
+        { name: "compose", bytes: 150 },
+        { name: "avatars", bytes: 25 },
+      ]),
+    );
+    expect(report.trackedUploads).toBe(3);
+    expect(report.reclaimable).toEqual({ count: 1, bytes: 100 });
+  });
+
+  it("reports counts without byte totals for non-local drivers", async () => {
+    mockReportQueries(2, ["https://store.example/x.mp4"]);
+
+    const report = await getStagedStorageReport();
+
+    expect(report.driver).toBe("blob");
+    expect(report.totalBytes).toBeNull();
+    expect(report.areas).toEqual([]);
+    expect(report.trackedUploads).toBe(2);
+    expect(report.reclaimable).toEqual({ count: 1, bytes: null });
   });
 });

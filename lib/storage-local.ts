@@ -334,3 +334,64 @@ export async function listLocalStagedFiles(
   await walk(dir);
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
 }
+
+/**
+ * Disk usage of the whole local storage root: total bytes, per-top-level-
+ * area bytes (compose/, avatars/, logs/, …), and a per-file size map keyed
+ * by `local-staged://` URL. Powers the Settings storage report; staged
+ * uploads accumulate a fresh copy per attach, so this is the number that
+ * silently grows when the orphan sweep has not run.
+ */
+export async function localStorageUsage(): Promise<{
+  totalBytes: number;
+  areas: Array<{ name: string; bytes: number }>;
+  fileBytes: Map<string, number>;
+}> {
+  const root = localStorageRoot();
+  const areaBytes = new Map<string, number>();
+  const fileBytes = new Map<string, number>();
+  let totalBytes = 0;
+  async function walk(current: string, area: string): Promise<void> {
+    const entries = await readdir(current, { withFileTypes: true }).catch(
+      () => [],
+    );
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, area);
+      } else if (entry.isFile()) {
+        const size = await stat(full)
+          .then((info) => info.size)
+          .catch(() => 0);
+        const pathname = path
+          .relative(root, full)
+          .split(path.sep)
+          .join('/');
+        fileBytes.set(`${LOCAL_SCHEME}${pathname}`, size);
+        areaBytes.set(area, (areaBytes.get(area) ?? 0) + size);
+        totalBytes += size;
+      }
+    }
+  }
+  const top = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of top) {
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      await walk(full, entry.name);
+    } else if (entry.isFile()) {
+      const size = await stat(full)
+        .then((info) => info.size)
+        .catch(() => 0);
+      fileBytes.set(`${LOCAL_SCHEME}${entry.name}`, size);
+      areaBytes.set(entry.name, (areaBytes.get(entry.name) ?? 0) + size);
+      totalBytes += size;
+    }
+  }
+  return {
+    totalBytes,
+    areas: Array.from(areaBytes, ([name, bytes]) => ({ name, bytes })).sort(
+      (a, b) => b.bytes - a.bytes,
+    ),
+    fileBytes,
+  };
+}
