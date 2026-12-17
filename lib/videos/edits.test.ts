@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   activeBRollAt,
+  activeImagesAt,
   activeTextsAt,
   adjustFirstSegmentStart,
   adjustLastSegmentEnd,
   adjustSegmentEnd,
   adjustSegmentStart,
   bRollSourceTime,
+  resolveTrackOrder,
   clampTrim,
   emptyTimeline,
   isTrimOnly,
@@ -59,7 +61,12 @@ function makeTimeline(overrides: Partial<EditorTimeline> = {}): EditorTimeline {
 
 describe("emptyTimeline", () => {
   it("has no trim and no overlay tracks", () => {
-    expect(emptyTimeline).toEqual({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    expect(emptyTimeline).toEqual({
+      aRoll: { trim: null },
+      bRoll: [],
+      texts: [],
+      images: [],
+    });
     expect(isTrimOnly(emptyTimeline)).toBe(false);
   });
 });
@@ -369,5 +376,33 @@ describe("outer segment trims", () => {
   it("returns the same clip for unknown ids or unmoved edges", () => {
     expect(adjustSegmentStart(segmented, "nope", 5, 40)).toBe(segmented);
     expect(adjustSegmentEnd(segmented, "a", 10, 40)).toBe(segmented);
+  });
+});
+
+describe("track order and image windows", () => {
+  it("resolveTrackOrder defaults bottom-to-top and normalizes stored orders", () => {
+    expect(resolveTrackOrder({})).toEqual(["broll", "image", "text", "avatar"]);
+    expect(resolveTrackOrder({ trackOrder: ["text", "broll"] })).toEqual([
+      "text",
+      "broll",
+      "image",
+      "avatar",
+    ]);
+    expect(
+      resolveTrackOrder({
+        trackOrder: ["avatar", "avatar", "bogus" as never, "broll"],
+      }),
+    ).toEqual(["avatar", "broll", "image", "text"]);
+  });
+
+  it("activeImagesAt returns clips whose half-open window contains t, in array order", () => {
+    const images = [
+      { id: "bg", startSec: 0, durationSec: 10 },
+      { id: "ov", startSec: 5, durationSec: 3 },
+      { id: "late", startSec: 20, durationSec: 2 },
+    ] as never[];
+    expect(activeImagesAt(images, 6).map((i) => i.id)).toEqual(["bg", "ov"]);
+    expect(activeImagesAt(images, 8).map((i) => i.id)).toEqual(["bg"]);
+    expect(activeImagesAt(images, 20).map((i) => i.id)).toEqual(["late"]);
   });
 });

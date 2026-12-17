@@ -36,15 +36,19 @@ import {
   aRollPlacement,
   activeBRollAt,
   activeBRollsAt,
+  activeImagesAt,
   activeTextsAt,
   bRollPlacement,
   bRollSourceTime,
+  imagePlacement,
   resolveSegments,
+  resolveTrackOrder,
   sourceToTimeline,
   timelineToSource,
   type ARollSegment,
   type BRollClip,
   type EditorTimeline,
+  type ImageClip,
   type TextOverlay,
 } from './edits';
 
@@ -171,6 +175,42 @@ export function drawPlacedBRoll(
   ctx.rect(dx, dy, dw, dh);
   ctx.clip();
   ctx.drawImage(video, dx + (dw - sw) / 2, dy + (dh - sh) / 2, sw, sh);
+  ctx.restore();
+}
+
+/**
+ * Draw an image clip into its placement rect, cover-cropped like the B-roll
+ * PiP layers. A clip without geometry covers the whole frame — that is also
+ * how background images render (full-bleed behind the A-roll).
+ */
+export function drawPlacedImage(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  clip: ImageClip,
+  box: AnimationBox,
+): void {
+  const placement = imagePlacement(clip);
+  const iw = image.naturalWidth || 16;
+  const ih = image.naturalHeight || 9;
+  if (placement.width >= 1 && placement.height >= 1) {
+    const scale = Math.max(box.w / iw, box.h / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    ctx.drawImage(image, (box.w - dw) / 2, (box.h - dh) / 2, dw, dh);
+    return;
+  }
+  const dw = placement.width * box.w;
+  const dh = placement.height * box.h;
+  const dx = (placement.x - placement.width / 2) * box.w;
+  const dy = (placement.y - placement.height / 2) * box.h;
+  const scale = Math.max(dw / iw, dh / ih);
+  const sw = iw * scale;
+  const sh = ih * scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dx, dy, dw, dh);
+  ctx.clip();
+  ctx.drawImage(image, dx + (dw - sw) / 2, dy + (dh - sh) / 2, sw, sh);
   ctx.restore();
 }
 
@@ -303,6 +343,39 @@ async function loadBRollVideo(
 }
 
 /**
+ * Loads a hidden <img> for one image clip, mirroring loadBRollVideo's
+ * ownership rules: the bake creates its own object URL from `clip.file`
+ * (never the editor-owned previewUrl) and hands it back for revocation.
+ */
+async function loadImageClip(
+  clip: ImageClip,
+): Promise<{ element: HTMLImageElement; ownedUrl: string }> {
+  if (!(clip.file instanceof Blob)) {
+    throw new Error('Could not read an image clip.');
+  }
+  const ownedUrl = URL.createObjectURL(clip.file);
+  const el = document.createElement('img');
+  el.src = ownedUrl;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (el.complete && el.naturalWidth > 0) {
+        resolve();
+        return;
+      }
+      el.onload = () => resolve();
+      el.onerror = () => reject(new Error('Could not read an image clip.'));
+    });
+  } catch (error) {
+    el.onload = null;
+    el.onerror = null;
+    el.removeAttribute('src');
+    URL.revokeObjectURL(ownedUrl);
+    throw error;
+  }
+  return { element: el, ownedUrl };
+}
+
+/**
  * The clock captions are drawn against during a bake. With an avatar (and
  * no narration), the avatar element's playhead is the clock its recorded
  * audio runs on, so captions must follow it — the timeline/wall clock
@@ -388,7 +461,11 @@ export async function bakeVideoAnimation(
   } = options;
   const hasAvatar = Boolean(avatarUrl);
   const hasNarration = Boolean(narration);
-  const mutesOriginalAudio = originalAudioVolume === 0;
+  // A muted A-roll silences the footage even when the caller allows it.
+  const effectiveOriginalVolume = timeline?.aRoll.muted
+    ? 0
+    : originalAudioVolume;
+  const mutesOriginalAudio = effectiveOriginalVolume === 0;
   if (hasAvatar && hasNarration) {
     throw new Error('Choose either a voice-over or an avatar video for the bake.');
   }
@@ -475,6 +552,40 @@ export async function bakeVideoAnimation(
       throw error;
     }
   }
+  // Preload one hidden <img> per image clip, with bake-owned object URLs
+  // (same ownership rule as B-roll: never revoke the editor's previewUrl).
+  const imageElements = new Map<ImageClip, HTMLImageElement>();
+  const imageOwnedUrls = new Map<ImageClip, string>();
+  if (timeline?.images?.length) {
+    try {
+      for (const clip of timeline.images) {
+        const { element, ownedUrl } = await loadImageClip(clip);
+        imageElements.set(clip, element);
+        imageOwnedUrls.set(clip, ownedUrl);
+      }
+    } catch (error) {
+      for (const [clip, el] of imageElements) {
+        el.removeAttribute('src');
+        const owned = imageOwnedUrls.get(clip);
+        if (owned) URL.revokeObjectURL(owned);
+      }
+      imageElements.clear();
+      imageOwnedUrls.clear();
+      for (const [clip, el] of bRollVideos) {
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        const owned = bRollOwnedUrls.get(clip);
+        if (owned) URL.revokeObjectURL(owned);
+      }
+      bRollVideos.clear();
+      bRollOwnedUrls.clear();
+      video.src = '';
+      throw error;
+    }
+  }
   const box = frame
     ? bakeOutputSize(frame, video.videoWidth, video.videoHeight, maxSide)
     : aspectRatio === '16:9'
@@ -509,7 +620,7 @@ export async function bakeVideoAnimation(
         .filter(([clip]) => !clip.muted)
         .map(([, element]) => element),
       narration,
-      originalVolume: originalAudioVolume,
+      originalVolume: effectiveOriginalVolume,
     });
   } catch (error) {
     loadedAvatar?.release();
@@ -804,45 +915,87 @@ export async function bakeVideoAnimation(
               el.currentTime = clip.sourceStartSec;
             }
           }
+          // Background images always sit under the A-roll.
+          const activeImages = timeline?.images?.length
+            ? activeImagesAt(timeline.images, timelineTime)
+            : [];
+          for (const clip of activeImages) {
+            if (clip.role !== "background") continue;
+            const img = imageElements.get(clip);
+            if (img) drawPlacedImage(ctx, img, clip, box);
+          }
+          // A-roll only here (effects/zoom); overlay groups and captions are
+          // composited below in the timeline's track order.
           composeVideoFrame(
             ctx,
             effects,
             timelineTime,
             (zoom) => {
-              if (hasPlacedBRoll) {
-                // Composite A-roll, then each active B-roll bottom-to-top into
-                // its placement rect, so overlapping PiP clips stack correctly.
-                drawARoll(zoom);
-                for (const clip of activeClips) {
-                  const el = bRollVideos.get(clip);
-                  if (el) drawPlacedBRoll(ctx, el, clip, box);
-                }
-              } else if (activeBRoll) {
-                const el = bRollVideos.get(activeBRoll);
-                if (el) drawFootage(ctx, el, box, zoom, contain);
-                else drawARoll(zoom);
-              } else {
-                drawARoll(zoom);
-              }
+              drawARoll(zoom);
             },
             box,
-            captionCues,
-            bakeCaptionTimeSeconds({
-              hasNarration,
-              avatarPlayhead: avatar ? avatarPlayhead : null,
-              timelineTime,
-            }),
-            captionStyleId,
+            undefined,
+            0,
+            undefined,
             captionFontScale,
           );
-          // Timed texts, after footage but before the avatar.
-          if (timeline?.texts.length) {
-            for (const overlay of activeTextsAt(timeline.texts, timelineTime)) {
-              drawText(ctx, overlay, box);
+          let frameZoom = 1;
+          for (const planned of plannedVideoFrames(effects, timelineTime)) {
+            if (planned.effect.preset.scale) {
+              frameZoom *= planned.effect.preset.scale(planned.local);
             }
           }
-          if (avatar && !avatarEnded) {
-            drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
+          const drawBrollGroup = () => {
+            if (hasPlacedBRoll) {
+              for (const clip of activeClips) {
+                const el = bRollVideos.get(clip);
+                if (el) drawPlacedBRoll(ctx, el, clip, box);
+              }
+            } else if (activeBRoll) {
+              const el = bRollVideos.get(activeBRoll);
+              if (el) drawFootage(ctx, el, box, frameZoom, contain);
+            }
+          };
+          const drawCaptionGroup = () => {
+            if (!captionCues?.length) return;
+            drawNarrationCaptions(
+              ctx,
+              captionCues,
+              bakeCaptionTimeSeconds({
+                hasNarration,
+                avatarPlayhead: avatar ? avatarPlayhead : null,
+                timelineTime,
+              }) * 1000,
+              {
+                width: box.w,
+                height: box.h,
+                fontSize: captionFontSize(box.w, captionFontScale),
+                styleId: captionStyleId,
+              },
+            );
+          };
+          for (const kind of resolveTrackOrder(timeline ?? {})) {
+            if (kind === "broll") {
+              drawBrollGroup();
+              drawCaptionGroup();
+            } else if (kind === "image") {
+              for (const clip of activeImages) {
+                if (clip.role === "background") continue;
+                const img = imageElements.get(clip);
+                if (img) drawPlacedImage(ctx, img, clip, box);
+              }
+            } else if (kind === "text") {
+              if (timeline?.texts.length) {
+                for (const overlay of activeTextsAt(
+                  timeline.texts,
+                  timelineTime,
+                )) {
+                  drawText(ctx, overlay, box);
+                }
+              }
+            } else if (avatar && !avatarEnded) {
+              drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
+            }
           }
           if (renderDuration) {
             onProgress?.(Math.min(1, timelineTime / renderDuration));
@@ -998,6 +1151,13 @@ export async function bakeVideoAnimation(
     }
     bRollVideos.clear();
     bRollOwnedUrls.clear();
+    for (const [clip, el] of imageElements) {
+      el.removeAttribute('src');
+      const owned = imageOwnedUrls.get(clip);
+      if (owned) URL.revokeObjectURL(owned);
+    }
+    imageElements.clear();
+    imageOwnedUrls.clear();
     await audioCtx.close().catch(() => {});
     video.src = '';
   }
@@ -1021,7 +1181,9 @@ export async function bakeAndFinalizeVideo(
       (aspectRatio === 'source' &&
         (Boolean(options.narration) ||
           Boolean(options.captionCues?.length) ||
-          options.originalAudioVolume === 0 ||
+          (options.timeline?.aRoll.muted
+            ? 0
+            : options.originalAudioVolume) === 0 ||
           Boolean(options.avatarUrl))),
     aspectRatio: !options.frame && aspectRatio === '16:9' ? '16:9' : undefined,
     name: options.avatarUrl

@@ -478,6 +478,61 @@ describe("VideoTimeline", () => {
     expect(next.bRoll[0].timelineStartSec + next.bRoll[0].durationSec).toBeLessThanOrEqual(30);
   });
 
+  it("moves an image clip with pointer drag in compacted coords", () => {
+    const image = {
+      id: "img1",
+      file: makeFile("still.jpg"),
+      previewUrl: "blob:still",
+      startSec: 2,
+      durationSec: 3,
+      role: "overlay" as const,
+    };
+    const timeline = timelineWith({ images: [image] } as never);
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const block = screen.getByRole("button", { name: /Image clip still.jpg/ });
+    expect(block.style.left).toBe("200px");
+    fireEvent.pointerDown(block, { button: 0, pointerId: 31, clientX: 200 });
+    fireEvent.pointerMove(lane, { pointerId: 31, clientX: 400 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.images![0].startSec).toBeCloseTo(4, 5);
+    expect(next.images![0].durationSec).toBeCloseTo(3, 5);
+  });
+
+  it("reorders layers with the lane move buttons", () => {
+    const timeline = timelineWith({
+      bRoll: [makeClip()],
+      texts: [makeText()],
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Move Text layer up" }));
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.trackOrder).toEqual(["broll", "image", "avatar", "text"]);
+  });
+
+  it("reorders layers by dragging a lane grip", () => {
+    const timeline = timelineWith({
+      bRoll: [makeClip()],
+      texts: [makeText()],
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+
+    const grip = screen.getByRole("button", { name: "Reorder B-roll layer" });
+    fireEvent.pointerDown(grip, { button: 0, pointerId: 41, clientY: 200 });
+    fireEvent.pointerMove(grip, { pointerId: 41, clientY: 104 });
+    fireEvent.pointerUp(grip, { pointerId: 41 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    // B-roll dragged up two lanes in display order
+    // [avatar, text, image, broll] → [avatar, broll, text, image]
+    // → trackOrder (bottom-to-top) [image, text, broll, avatar].
+    expect(next.trackOrder).toEqual(["image", "text", "broll", "avatar"]);
+  });
+
   it("blocks all editing while disabled", () => {
     const timeline = timelineWith({
       bRoll: [makeClip()],

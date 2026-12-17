@@ -224,6 +224,39 @@ describe("timelinesEqual", () => {
     expect(timelinesEqual(timeline, timeline)).toBe(true);
   });
 
+  it("detects A-roll mute, image, and track-order differences", () => {
+    const muted = makeTimeline({ aRoll: { trim: null, muted: true } });
+    expect(timelinesEqual(muted, makeTimeline())).toBe(false);
+    expect(
+      timelinesEqual(muted, makeTimeline({ aRoll: { trim: null, muted: true } })),
+    ).toBe(true);
+
+    const image = {
+      id: "img1",
+      file: new File(["x"], "still.jpg", { type: "image/jpeg" }),
+      previewUrl: "blob:still",
+      startSec: 1,
+      durationSec: 4,
+      role: "overlay" as const,
+    };
+    const withImage = makeTimeline({ images: [image] } as never);
+    expect(timelinesEqual(withImage, makeTimeline())).toBe(false);
+    expect(
+      timelinesEqual(
+        withImage,
+        makeTimeline({
+          images: [{ ...image, role: "background" as const }],
+        } as never),
+      ),
+    ).toBe(false);
+    expect(
+      timelinesEqual(
+        withImage,
+        makeTimeline({ trackOrder: ["text", "broll", "image", "avatar"] } as never),
+      ),
+    ).toBe(false);
+  });
+
   it("detects trim differences", () => {
     const a = makeTimeline({ aRoll: { trim: { startSec: 1, endSec: 5 } } });
     const b = makeTimeline({ aRoll: { trim: { startSec: 1, endSec: 6 } } });

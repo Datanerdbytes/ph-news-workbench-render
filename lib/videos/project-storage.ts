@@ -8,7 +8,14 @@
 // as-is. Unknown/future schema versions and corrupt payloads are rejected
 // rather than guessed at, so an incompatible draft never breaks the editor.
 
-import type { BRollClip, EditorTimeline, TextOverlay } from "./edits";
+import {
+  resolveTrackOrder,
+  type BRollClip,
+  type EditorTimeline,
+  type ImageClip,
+  type TextOverlay,
+  type TimelineLayerKind,
+} from "./edits";
 
 /** Bumped when the snapshot shape changes incompatibly. */
 export const TIMELINE_SNAPSHOT_VERSION = 1;
@@ -18,10 +25,17 @@ export type BRollSnapshot = Omit<BRollClip, "previewUrl"> & {
   file?: File | undefined;
 };
 
+/** Image clip without the session-scoped preview URL. */
+export type ImageSnapshot = Omit<ImageClip, "previewUrl"> & {
+  file?: File | undefined;
+};
+
 export type TimelineSnapshotPayload = {
   aRoll: EditorTimeline["aRoll"];
   bRoll: BRollSnapshot[];
   texts: TextOverlay[];
+  images: ImageSnapshot[];
+  trackOrder?: TimelineLayerKind[];
   avatarPlacement?: EditorTimeline["avatarPlacement"];
 };
 
@@ -35,6 +49,7 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
     aRoll: {
       trim: timeline.aRoll.trim,
       segments: timeline.aRoll.segments,
+      muted: timeline.aRoll.muted,
       x: timeline.aRoll.x,
       y: timeline.aRoll.y,
       width: timeline.aRoll.width,
@@ -45,6 +60,13 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
       const { previewUrl: _previewUrl, ...rest } = clip;
       return rest;
     }),
+    images: (timeline.images ?? []).map((clip) => {
+      const { previewUrl: _previewUrl, ...rest } = clip;
+      return rest;
+    }),
+    trackOrder: timeline.trackOrder
+      ? resolveTrackOrder(timeline)
+      : undefined,
     texts: timeline.texts.map((overlay) => ({ ...overlay })),
     avatarPlacement: timeline.avatarPlacement,
   };
@@ -88,6 +110,31 @@ function parseBRoll(raw: unknown): BRollClip | null {
       : {}),
   };
   return clip;
+}
+
+function parseImage(raw: unknown): ImageClip | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  // Same rule as B-roll: no surviving File, no clip.
+  if (!(record.file instanceof File)) return null;
+  const placement =
+    record.x !== undefined || record.y !== undefined || record.width !== undefined || record.height !== undefined;
+  return {
+    id: typeof record.id === "string" ? record.id : `restored-${Math.random().toString(36).slice(2, 8)}`,
+    file: record.file,
+    previewUrl: URL.createObjectURL(record.file),
+    startSec: Math.max(0, finiteOr(record.startSec, 0)),
+    durationSec: Math.max(0.1, finiteOr(record.durationSec, 1)),
+    role: record.role === "background" ? "background" : "overlay",
+    ...(placement
+      ? {
+          x: clamp01(record.x, 0.5),
+          y: clamp01(record.y, 0.5),
+          width: dimension(record.width, 1),
+          height: dimension(record.height, 1),
+        }
+      : {}),
+  };
 }
 
 function parseText(raw: unknown): TextOverlay | null {
@@ -135,6 +182,7 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
     segments: Array.isArray(aRollRaw?.segments)
       ? (aRollRaw!.segments as EditorTimeline["aRoll"]["segments"])
       : undefined,
+    ...(aRollRaw?.muted === true ? { muted: true } : {}),
     ...(aRollRaw?.x !== undefined || aRollRaw?.y !== undefined || aRollRaw?.width !== undefined || aRollRaw?.height !== undefined
       ? {
           x: clamp01(aRollRaw?.x, 0.5),
@@ -157,11 +205,23 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
     if (overlay) texts.push(overlay);
   }
 
+  const images: ImageClip[] = [];
+  for (const raw of Array.isArray(record.images) ? record.images : []) {
+    const clip = parseImage(raw);
+    if (clip) images.push(clip);
+  }
+
+  const trackOrder = Array.isArray(record.trackOrder)
+    ? resolveTrackOrder({
+        trackOrder: record.trackOrder as TimelineLayerKind[],
+      })
+    : undefined;
+
   const avatarRaw = record.avatarPlacement as Record<string, unknown> | undefined;
   const avatarPlacement = avatarRaw ? {
     x: clamp01(avatarRaw.x, 0.63),
     y: clamp01(avatarRaw.y, 0.63),
     width: clamp01(avatarRaw.width, 0.34),
   } : undefined;
-  return { aRoll, bRoll, texts, avatarPlacement };
+  return { aRoll, bRoll, texts, images, trackOrder, avatarPlacement };
 }

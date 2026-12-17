@@ -1,6 +1,16 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Pause, Play, Scissors, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  Pause,
+  Play,
+  Scissors,
+  Trash2,
+} from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -17,6 +27,7 @@ import {
   moveSegment,
   removeSegment,
   resolveSegments,
+  resolveTrackOrder,
   sourceToTimeline,
   splitSegmentAt,
   timelineDuration,
@@ -24,13 +35,16 @@ import {
   type ARollSegment,
   type BRollClip,
   type EditorTimeline,
+  type ImageClip,
   type TextOverlay,
+  type TimelineLayerKind,
 } from "@/lib/videos/edits";
 import { cn } from "@/lib/utils";
 
 export type TrackSelection =
   | { kind: "aRoll"; which: "start" | "end" }
   | { kind: "bRoll"; id: string }
+  | { kind: "image"; id: string }
   | { kind: "text"; id: string };
 
 export type TimelineHandle = {
@@ -59,6 +73,19 @@ type DragState =
       pointerId: number;
       overlay: TextOverlay;
       grabOffsetSec: number;
+    }
+  | {
+      kind: "image-move" | "image-start" | "image-end";
+      pointerId: number;
+      clip: ImageClip;
+      grabOffsetSec: number;
+    }
+  | {
+      kind: "lane-reorder";
+      pointerId: number;
+      layer: TimelineLayerKind;
+      startY: number;
+      startIndex: number;
     };
 
 const MIN_CLIP_SECONDS = 0.1;
@@ -99,6 +126,7 @@ export function VideoTimeline({
   disabled,
   handleRef,
   pixelsPerSecond = 80,
+  avatarUrl,
 }: {
   aRollUrl: string;
   aRollDuration: number;
@@ -107,9 +135,12 @@ export function VideoTimeline({
   disabled: boolean;
   handleRef: React.RefObject<TimelineHandle | null>;
   pixelsPerSecond?: number;
+  /** When present, an Avatar lane joins the reorderable overlay tracks. */
+  avatarUrl?: string;
 }) {
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [laneDragOrder, setLaneDragOrder] = useState<TimelineLayerKind[] | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -127,6 +158,76 @@ export function VideoTimeline({
   // The lane is sized to the compacted timeline: segments lay end-to-end in
   // playback order, so the lane shows the sequence the bake will produce.
   const contentWidth = Math.max(totalDuration * pixelsPerSecond, 1);
+  // Overlay lanes top→bottom = front→back (reverse of the bottom→top track
+  // order the bake composites in). During a lane drag the local preview
+  // order drives the lane positions; the drop commits once.
+  const laneOrder = [...resolveTrackOrder(timeline)].reverse();
+  const displayLanes = laneDragOrder ?? laneOrder;
+  const laneIndex = (kind: TimelineLayerKind) => displayLanes.indexOf(kind);
+
+  function commitLaneOrder(displayOrder: TimelineLayerKind[]) {
+    onChange({ ...timeline, trackOrder: [...displayOrder].reverse() });
+  }
+
+  function renderLaneHeader(kind: TimelineLayerKind, label: string) {
+    const index = laneIndex(kind);
+    const swap = (direction: -1 | 1) => {
+      const target = index + direction;
+      if (target < 0 || target >= displayLanes.length) return;
+      const next = [...displayLanes];
+      [next[index], next[target]] = [next[target], next[index]];
+      commitLaneOrder(next);
+    };
+    return (
+      <div className="absolute left-1 top-1 z-10 flex items-center gap-0.5">
+        <button
+          type="button"
+          aria-label={`Reorder ${label} layer`}
+          title="Drag to reorder layer"
+          disabled={disabled}
+          className="grid size-5 cursor-grab touch-none place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          onPointerDown={(e) =>
+            beginDrag(e, {
+              kind: "lane-reorder",
+              pointerId: e.pointerId,
+              layer: kind,
+              startY: e.clientY,
+              startIndex: index,
+            })
+          }
+        >
+          <GripVertical className="h-3 w-3" aria-hidden="true" />
+        </button>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          className="h-5 w-5"
+          aria-label={`Move ${label} layer up`}
+          title="Bring layer forward"
+          disabled={disabled || index <= 0}
+          onClick={() => swap(-1)}
+        >
+          <ChevronUp className="h-3 w-3" aria-hidden="true" />
+        </Button>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          className="h-5 w-5"
+          aria-label={`Move ${label} layer down`}
+          title="Send layer backward"
+          disabled={disabled || index >= displayLanes.length - 1}
+          onClick={() => swap(1)}
+        >
+          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+        </Button>
+        <span className="ml-0.5 text-[10px] font-medium text-muted-foreground">
+          {label}
+        </span>
+      </div>
+    );
+  }
 
   function timelineToSourceTime(t: number): number {
     return timelineToSource(segments, t);
@@ -249,6 +350,59 @@ export function VideoTimeline({
       );
       return;
     }
+    if (drag.kind === "lane-reorder") {
+      const target = clamp(
+        drag.startIndex + Math.round((event.clientY - drag.startY) / 48),
+        0,
+        displayLanes.length - 1,
+      );
+      setLaneDragOrder((prev) => {
+        const next = (prev ?? laneOrder).filter((kind) => kind !== drag.layer);
+        next.splice(target, 0, drag.layer);
+        return next;
+      });
+      return;
+    }
+    if (
+      drag.kind === "image-move" ||
+      drag.kind === "image-start" ||
+      drag.kind === "image-end"
+    ) {
+      const clip = drag.clip;
+      let next: ImageClip;
+      if (drag.kind === "image-move") {
+        const start = clamp(
+          t - drag.grabOffsetSec,
+          0,
+          Math.max(0, totalDuration - clip.durationSec),
+        );
+        next = { ...clip, startSec: start };
+      } else if (drag.kind === "image-start") {
+        const start = clamp(
+          t,
+          0,
+          clip.startSec + clip.durationSec - MIN_CLIP_SECONDS,
+        );
+        next = {
+          ...clip,
+          startSec: start,
+          durationSec: clip.durationSec - (start - clip.startSec),
+        };
+      } else {
+        const end = clamp(t, clip.startSec + MIN_CLIP_SECONDS, totalDuration);
+        next = { ...clip, durationSec: end - clip.startSec };
+      }
+      onChange(
+        {
+          ...timeline,
+          images: (timeline.images ?? []).map((c) =>
+            c.id === clip.id ? next : c,
+          ),
+        },
+        { kind: "image", id: clip.id },
+      );
+      return;
+    }
     if (drag.kind !== "text-move" && drag.kind !== "text-start" && drag.kind !== "text-end") {
       return;
     }
@@ -279,6 +433,15 @@ export function VideoTimeline({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    if (drag.kind === "lane-reorder") {
+      if (
+        laneDragOrder &&
+        laneDragOrder.some((kind, index) => kind !== laneOrder[index])
+      ) {
+        onChange({ ...timeline, trackOrder: [...laneDragOrder].reverse() });
+      }
+      setLaneDragOrder(null);
+    }
   }
 
   function togglePlayback() {
@@ -378,6 +541,15 @@ export function VideoTimeline({
     }
   }, [disabled]);
 
+  // The hidden element is the preview's only audible A-roll source; keep its
+  // mute property in sync with the clip (the JSX attribute alone does not
+  // update the property after mount).
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.muted = Boolean(timeline.aRoll.muted);
+    }
+  }, [timeline.aRoll.muted]);
+
   return (
     <div className="flex flex-col gap-2">
       <video
@@ -385,6 +557,7 @@ export function VideoTimeline({
         src={aRollUrl}
         playsInline
         preload="metadata"
+        muted={Boolean(timeline.aRoll.muted)}
         onEnded={() => setPlaying(false)}
         onPause={() => setPlaying(false)}
         className="hidden"
@@ -472,12 +645,15 @@ export function VideoTimeline({
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
-            className="relative"
+            className="relative flex flex-col"
           >
             {/* A-roll segments laid end-to-end in playback (compacted
                 timeline) order. Removed source simply does not appear; each
                 segment's edges drag its own source bounds. */}
-            <div className="relative h-12 border-b border-border/60 bg-card/40">
+            <div
+              className="relative h-12 border-b border-border/60 bg-card/40"
+              style={{ order: 0 }}
+            >
               <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
                 A-roll
               </span>
@@ -620,10 +796,11 @@ export function VideoTimeline({
             </div>
 
             {/* B-roll track */}
-            <div className="relative h-12 border-b border-border/60 bg-card/20">
-              <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
-                B-roll
-              </span>
+            <div
+              className="relative h-12 border-b border-border/60 bg-card/20"
+              style={{ order: 1 + laneIndex("broll") }}
+            >
+              {renderLaneHeader("broll", "B-roll")}
               {timeline.bRoll.map((clip) => {
                 const left = clip.timelineStartSec * pixelsPerSecond;
                 const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
@@ -746,10 +923,11 @@ export function VideoTimeline({
             </div>
 
             {/* Text track */}
-            <div className="relative h-12 bg-card/20">
-              <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
-                Text
-              </span>
+            <div
+              className="relative h-12 border-b border-border/60 bg-card/20"
+              style={{ order: 1 + laneIndex("text") }}
+            >
+              {renderLaneHeader("text", "Text")}
               {timeline.texts.map((overlay) => {
                 const left = overlay.startSec * pixelsPerSecond;
                 const width = Math.max(
@@ -864,6 +1042,149 @@ export function VideoTimeline({
                 );
               })}
             </div>
+
+            {/* Images track */}
+            <div
+              className="relative h-12 border-b border-border/60 bg-card/20"
+              style={{ order: 1 + laneIndex("image") }}
+            >
+              {renderLaneHeader("image", "Images")}
+              {(timeline.images ?? []).map((clip) => {
+                const left = clip.startSec * pixelsPerSecond;
+                const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
+                return (
+                  <div
+                    key={clip.id}
+                    role="button"
+                    tabIndex={disabled ? -1 : 0}
+                    aria-label={`Image clip ${clip.file.name}. Arrow keys move.`}
+                    aria-roledescription="movable image clip"
+                    aria-disabled={disabled}
+                    onPointerDown={(e) =>
+                      beginDrag(e, {
+                        kind: "image-move",
+                        pointerId: e.pointerId,
+                        clip,
+                        grabOffsetSec: timeAtClientX(e.clientX) - clip.startSec,
+                      })
+                    }
+                    onKeyDown={(e) =>
+                      nudge(e, (delta) => {
+                        const start = clamp(
+                          clip.startSec + delta,
+                          0,
+                          Math.max(0, totalDuration - clip.durationSec),
+                        );
+                        onChange(
+                          {
+                            ...timeline,
+                            images: (timeline.images ?? []).map((c) =>
+                              c.id === clip.id ? { ...c, startSec: start } : c,
+                            ),
+                          },
+                          { kind: "image", id: clip.id },
+                        );
+                      })
+                    }
+                    className={cn(
+                      "absolute top-5 flex h-6 cursor-move touch-none select-none items-center overflow-hidden rounded bg-sky-400/80 px-3 text-[10px] font-medium text-sky-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      disabled && "cursor-not-allowed opacity-50",
+                    )}
+                    style={{ left, width }}
+                  >
+                    <span className="pointer-events-none truncate">
+                      {clip.file.name}
+                    </span>
+                    {(["start", "end"] as const).map((edge) => (
+                      <span
+                        key={edge}
+                        role="slider"
+                        tabIndex={disabled ? -1 : 0}
+                        aria-label={`Resize image ${edge}`}
+                        aria-valuemin={0}
+                        aria-valuemax={Number(totalDuration.toFixed(1))}
+                        aria-valuenow={Number(
+                          (edge === "start"
+                            ? clip.startSec
+                            : clip.startSec + clip.durationSec
+                          ).toFixed(1),
+                        )}
+                        aria-disabled={disabled}
+                        onPointerDown={(e) =>
+                          beginDrag(e, {
+                            kind: edge === "start" ? "image-start" : "image-end",
+                            pointerId: e.pointerId,
+                            clip,
+                            grabOffsetSec: 0,
+                          })
+                        }
+                        onKeyDown={(e) =>
+                          nudge(e, (delta) => {
+                            const next: ImageClip =
+                              edge === "start"
+                                ? {
+                                    ...clip,
+                                    startSec: clamp(
+                                      clip.startSec + delta,
+                                      0,
+                                      clip.startSec +
+                                        clip.durationSec -
+                                        MIN_CLIP_SECONDS,
+                                    ),
+                                    durationSec: Math.max(
+                                      MIN_CLIP_SECONDS,
+                                      clip.durationSec - delta,
+                                    ),
+                                  }
+                                : {
+                                    ...clip,
+                                    durationSec: clamp(
+                                      clip.durationSec + delta,
+                                      MIN_CLIP_SECONDS,
+                                      Math.max(
+                                        MIN_CLIP_SECONDS,
+                                        totalDuration - clip.startSec,
+                                      ),
+                                    ),
+                                  };
+                            onChange(
+                              {
+                                ...timeline,
+                                images: (timeline.images ?? []).map((c) =>
+                                  c.id === clip.id ? next : c,
+                                ),
+                              },
+                              { kind: "image", id: clip.id },
+                            );
+                          })
+                        }
+                        className={cn(
+                          "absolute top-0 h-full w-2 cursor-ew-resize touch-none bg-sky-900/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          edge === "start" ? "left-0" : "right-0",
+                        )}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Avatar track (presence only; timing is fixed to the job) */}
+            {avatarUrl ? (
+              <div
+                className="relative h-12 bg-card/20"
+                style={{ order: 1 + laneIndex("avatar") }}
+              >
+                {renderLaneHeader("avatar", "Avatar")}
+                <div className="absolute top-5 flex h-6 items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[10px] font-medium text-violet-950"
+                  style={{ left: 0, width: Math.max(totalDuration * pixelsPerSecond, 12) }}
+                >
+                  <span className="pointer-events-none truncate">
+                    Talking avatar
+                  </span>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

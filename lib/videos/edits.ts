@@ -26,6 +26,11 @@ export type ARollClip = {
   /** Trim of the main attached clip, in source seconds. null = full clip. */
   trim: TrimRange | null;
   /**
+   * Silence the attached footage in preview and bake (avatar/narration
+   * audio, if any, still plays). Unset = audible at the caller's volume.
+   */
+  muted?: boolean;
+  /**
    * Ordered A-roll segments (Phase 1b). Optional and additive: when absent the
    * clip resolves from the legacy single `trim` (or the full source), so older
    * drafts and callers that only know about `trim` keep working unchanged.
@@ -108,6 +113,13 @@ export function aRollPlacement(
   return clampVideoPlacement(clip);
 }
 
+/** Image overlay placement; absent geometry means full-frame (backgrounds always cover). */
+export function imagePlacement(
+  clip: Pick<ImageClip, 'x' | 'y' | 'width' | 'height'>,
+): VideoPlacement {
+  return clampVideoPlacement(clip);
+}
+
 /**
  * The B-roll clips whose half-open window contains t, bottom-to-top in array
  * order. Unlike activeBRollAt this returns EVERY overlapping clip so stacked
@@ -119,10 +131,82 @@ export function activeBRollsAt(bRoll: BRollClip[], t: number): BRollClip[] {
   );
 }
 
+/**
+ * A still image placed on the timeline. `background` images fill the frame
+ * behind the A-roll during their window; `overlay` images composite above
+ * the footage inside their placement rect, stacked by track order.
+ */
+export type ImageClip = {
+  id: string;
+  /** Original file the user attached (used for the bake). */
+  file: File;
+  /** Object URL for preview/playback (URL.createObjectURL(file)). */
+  previewUrl: string;
+  /** Where this clip begins on the A-roll timeline, seconds. */
+  startSec: number;
+  /** How long this clip is visible on the timeline, seconds. */
+  durationSec: number;
+  role: "overlay" | "background";
+  /**
+   * Overlay placement (normalized 0..1 of the frame, center-anchored).
+   * Absent means full-frame. Ignored for background images, which always
+   * cover the whole frame.
+   */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+};
+
+/** Overlay groups that stack above the A-roll, bottom-to-top. */
+export type TimelineLayerKind = "broll" | "image" | "text" | "avatar";
+
+/** Default stacking (bottom → top) when a timeline carries no explicit order. */
+export const DEFAULT_TRACK_ORDER: readonly TimelineLayerKind[] = [
+  "broll",
+  "image",
+  "text",
+  "avatar",
+];
+
+/**
+ * Resolve a timeline's layer stacking order: keep the stored order's valid,
+ * de-duplicated kinds, then append any missing kinds in default order.
+ * Background images are not part of the order — they always sit under the
+ * A-roll regardless of where the `image` group stacks.
+ */
+export function resolveTrackOrder(timeline: {
+  trackOrder?: readonly TimelineLayerKind[] | undefined;
+}): TimelineLayerKind[] {
+  const valid = new Set<TimelineLayerKind>(DEFAULT_TRACK_ORDER);
+  const ordered: TimelineLayerKind[] = [];
+  for (const kind of timeline.trackOrder ?? []) {
+    if (valid.has(kind) && !ordered.includes(kind)) ordered.push(kind);
+  }
+  for (const kind of DEFAULT_TRACK_ORDER) {
+    if (!ordered.includes(kind)) ordered.push(kind);
+  }
+  return ordered;
+}
+
+/** Image clips whose half-open window [startSec, startSec+duration) contains t. */
+export function activeImagesAt(images: readonly ImageClip[], t: number): ImageClip[] {
+  return images.filter(
+    (clip) => t >= clip.startSec && t < clip.startSec + clip.durationSec,
+  );
+}
+
 export type EditorTimeline = {
   aRoll: ARollClip;
   bRoll: BRollClip[];
   texts: TextOverlay[];
+  /** Still-image clips (overlay + background), in stacking order within the image group. */
+  images?: ImageClip[];
+  /**
+   * Overlay stacking order (bottom → top) shared by the editor preview and
+   * the bake. Absent resolves to DEFAULT_TRACK_ORDER.
+   */
+  trackOrder?: TimelineLayerKind[];
   /** Avatar placement participates in layout history and project recovery. */
   avatarPlacement?: AvatarPlacement;
 };
@@ -131,6 +215,7 @@ export const emptyTimeline: EditorTimeline = {
   aRoll: { trim: null },
   bRoll: [],
   texts: [],
+  images: [],
 };
 
 /** Clamp a trim range into [0, sourceDuration], startSec < endSec. */

@@ -5,11 +5,13 @@ import {
   bakeVideoAnimation,
   bakeCaptionTimeSeconds,
   composeVideoFrame,
+  drawPlacedImage,
   outputSize,
   widescreenSize,
   bakeOutputSize,
 } from "./bake";
 import { getVideoPreset, type PlannedVideoEffect } from "./presets";
+import type { ImageClip } from "./edits";
 
 const { finalizeBakedVideoMock, drawNarrationCaptionsMock } = vi.hoisted(() => ({
   finalizeBakedVideoMock: vi.fn(),
@@ -201,6 +203,51 @@ describe("composeVideoFrame", () => {
       fontSize: Math.round(1920 * 0.035 * 1.5),
       styleId: "wave",
     });
+  });
+});
+
+describe("drawPlacedImage", () => {
+  function stubImageCtx() {
+    const drawImage = vi.fn();
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      drawImage,
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, drawImage };
+  }
+
+  const imageClip = (patch: Partial<ImageClip> = {}): ImageClip => ({
+    id: "img1",
+    file: new File(["x"], "still.jpg", { type: "image/jpeg" }),
+    previewUrl: "blob:still",
+    startSec: 0,
+    durationSec: 5,
+    role: "overlay",
+    ...patch,
+  });
+
+  it("cover-crops an overlay image into its placement rect", () => {
+    const { ctx, drawImage } = stubImageCtx();
+    const img = { naturalWidth: 100, naturalHeight: 100 } as HTMLImageElement;
+    drawPlacedImage(
+      ctx,
+      img,
+      imageClip({ x: 0.5, y: 0.5, width: 0.5, height: 0.5 }),
+      { w: 200, h: 100 },
+    );
+    expect(ctx.rect).toHaveBeenCalledWith(50, 25, 100, 50);
+    expect(drawImage).toHaveBeenCalledWith(img, 50, 0, 100, 100);
+  });
+
+  it("covers the full frame when no placement is set (background images)", () => {
+    const { ctx, drawImage } = stubImageCtx();
+    const img = { naturalWidth: 100, naturalHeight: 100 } as HTMLImageElement;
+    drawPlacedImage(ctx, img, imageClip({ role: "background" }), { w: 200, h: 100 });
+    expect(drawImage).toHaveBeenCalledWith(img, 0, -50, 200, 200);
   });
 });
 
@@ -1020,6 +1067,25 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     expect(gains[0].gain.value).toBe(0);
     expect(narrationSources).toHaveLength(1);
     expect(narrationSources[0].start).toHaveBeenCalledTimes(1);
+    recorders[0].onerror?.();
+    await expect(bake).rejects.toThrow("Recording failed.");
+  });
+
+  it("silences original audio when the A-roll clip itself is muted", async () => {
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      originalAudioVolume: 0.25,
+      timeline: {
+        aRoll: { trim: null, muted: true },
+        bRoll: [],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(gains[0].gain.value).toBe(0);
     recorders[0].onerror?.();
     await expect(bake).rejects.toThrow("Recording failed.");
   });

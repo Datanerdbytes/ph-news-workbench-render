@@ -415,6 +415,62 @@ describe("VideoEditor", () => {
     ).toBe(true);
   });
 
+  it("renders image overlays and backgrounds in the editor preview", () => {
+    const overlay = {
+      id: "img-ov",
+      file: makeFile("still.jpg"),
+      previewUrl: "blob:still",
+      startSec: 0,
+      durationSec: 5,
+      role: "overlay" as const,
+      x: 0.5,
+      y: 0.5,
+      width: 0.5,
+      height: 0.5,
+    };
+    const background = {
+      ...overlay,
+      id: "img-bg",
+      previewUrl: "blob:bg",
+      role: "background" as const,
+      x: undefined,
+      y: undefined,
+      width: undefined,
+      height: undefined,
+    };
+    render(
+      <VideoEditor
+        {...props({ timeline: timelineWith({ images: [background, overlay] }) })}
+      />,
+    );
+    expect(screen.getByLabelText("Background image still.jpg")).toBeTruthy();
+    expect(screen.getByLabelText("Image overlay still.jpg")).toBeTruthy();
+  });
+
+  it("adds an image clip from the picker at the playhead", async () => {
+    const editorProps = props();
+    render(<VideoEditor {...editorProps} />);
+    const input = screen.getByLabelText("Choose image");
+    const file = new File(["img"], "photo.jpg", { type: "image/jpeg" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => {
+      const calls = (editorProps.onChange as ReturnType<typeof vi.fn>).mock.calls;
+      expect(calls.length).toBeGreaterThan(0);
+    });
+    const next = (editorProps.onChange as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.images).toHaveLength(1);
+    expect(next.images![0].role).toBe("overlay");
+    expect(next.images![0].startSec).toBe(0);
+  });
+
+  it("toggles A-roll audio mute from the editor", () => {
+    const editorProps = props();
+    render(<VideoEditor {...editorProps} />);
+    fireEvent.click(screen.getByLabelText("Mute A-roll audio"));
+    const next = (editorProps.onChange as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.muted).toBe(true);
+  });
+
   it("shows no B-roll layer when the playhead is outside every clip", () => {
     const clip = {
       id: "b1",
