@@ -441,6 +441,7 @@ let workspace: {
 };
 let workspaceRequest: Promise<Response> | null;
 let queuedWorkspaceRequests: Promise<Response>[] = [];
+let synthesesList: unknown[] = [];
 
 function jsonResponse(payload: unknown, ok = true) {
   return { ok, json: async () => payload } as Response;
@@ -622,6 +623,7 @@ beforeEach(() => {
   };
   workspaceRequest = null;
   queuedWorkspaceRequests = [];
+  synthesesList = [];
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/items") {
@@ -650,7 +652,7 @@ beforeEach(() => {
     if (url === "/api/avatar/syntheses" && init?.method === "POST") {
       return readyAvatarResponse();
     }
-    if (url === "/api/avatar/syntheses") return jsonResponse([]);
+    if (url === "/api/avatar/syntheses") return jsonResponse(synthesesList);
     if (url === "/api/publish") {
       return jsonResponse({ page: { name: "Test Page" } });
     }
@@ -866,6 +868,57 @@ describe("ComposePage mute audio", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
     );
+  });
+
+  it("resurrects the avatar from a legacy draft without a saved session", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Restore my avatar please.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Restore my avatar please." },
+    });
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+
+    // No avatarSession in this draft: the ready server job whose script
+    // matches the composer text is re-applied (mode + selections).
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5");
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
   });
 
   it("offers to resume a saved video edit that was not auto-restored", async () => {

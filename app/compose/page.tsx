@@ -460,6 +460,10 @@ function ComposeWorkspace() {
   // Set when a draft was applied this mount; the initial story-selection
   // reset must not wipe a just-restored project (see story effect below).
   const draftRestoredRef = useRef(false);
+  // Drafts saved before avatar sessions were persisted carry no session to
+  // re-apply; when one is restored this flags a one-shot attempt to adopt
+  // the matching ready job once it (and the story text) have loaded.
+  const legacyAvatarCandidateRef = useRef(false);
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
@@ -475,6 +479,7 @@ function ComposeWorkspace() {
       setAvatarPlacement((restoredTimeline?.avatarPlacement ?? draft.avatarPlacement)!);
     }
     applyDraftAvatarSession(draft);
+    beginLegacyAvatarRestore(draft);
     toast.info('Restored your video edits', {
       description: 'Recovered the last saved draft of your video project.',
     });
@@ -896,8 +901,8 @@ function ComposeWorkspace() {
     }).catch(() => undefined);
   }, [updateAvatarJob]);
 
-  async function refreshAvatarJobs() {
-    if (avatarAction || avatarAbortRef.current) return;
+  async function refreshAvatarJobs(): Promise<PublicAvatarJob | null> {
+    if (avatarAction || avatarAbortRef.current) return null;
     const requestId = ++avatarSequence.current;
     const controller = new AbortController();
     avatarAbortRef.current = controller;
@@ -910,18 +915,20 @@ function ComposeWorkspace() {
       if (!response.ok || !Array.isArray(data)) {
         throw new Error(data?.error ?? 'Avatar jobs could not be loaded.');
       }
-      if (requestId !== avatarSequence.current) return;
+      if (requestId !== avatarSequence.current) return null;
       const preferred = preferredAvatarJob(data as PublicAvatarJob[]);
       updateAvatarJob(preferred);
       if (preferred) setAvatarTransparent(preferred.hasAlpha);
       setAvatarError('');
+      return preferred;
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') return;
+      if (error instanceof Error && error.name === 'AbortError') return null;
       if (requestId === avatarSequence.current && !avatarJobRef.current) {
         setAvatarError(
           error instanceof Error ? error.message : 'Avatar jobs could not be loaded.',
         );
       }
+      return null;
     } finally {
       if (requestId === avatarSequence.current) avatarAbortRef.current = null;
     }
@@ -940,6 +947,16 @@ function ComposeWorkspace() {
     setAvatarVoiceId(session.voiceId as TtsVoiceId);
     setSpeechSpeed(session.speed);
     setAvatarTransparent(session.transparent);
+    void refreshAvatarJobs();
+  }
+
+  // Legacy drafts (saved before avatar sessions were persisted) have no
+  // session to re-apply. Re-fetch the job list and let the effect below
+  // adopt a ready job whose script matches the composer text; without
+  // this, the avatar layer stays missing after every refresh.
+  function beginLegacyAvatarRestore(draft: VideoDraftData) {
+    if (draft.avatarSession) return;
+    legacyAvatarCandidateRef.current = true;
     void refreshAvatarJobs();
   }
 
@@ -1287,6 +1304,7 @@ function ComposeWorkspace() {
         );
       }
       applyDraftAvatarSession(matchingDraft);
+      beginLegacyAvatarRestore(matchingDraft);
     } else {
       setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
     }
@@ -1920,7 +1938,7 @@ function ComposeWorkspace() {
     selectionRef.current = selectedId ?? null;
     // On the very first selection, a draft auto-restored this mount has
     // already populated the composer (video, timeline, avatar session):
-    // running the reset here would wipe it — and clearAvatar(true) could
+    // running the reset here would wipe it — and the avatar clear could
     // even delete the just-refetched ready job remotely. Later story
     // switches keep the full reset. The saved story text still loads.
     if (!(isInitialSelection && draftRestoredRef.current)) {
@@ -1932,7 +1950,11 @@ function ComposeWorkspace() {
       setComposerRevision((revision) => revision + 1);
       applyVideoFile(null);
       clearVoiceOver();
-      clearAvatar(true);
+      // Session-only clear: the avatar job is workspace-scoped server state.
+      // Remote-deleting it here would destroy the job on every story switch,
+      // and switching back could never re-fetch it. (Story deletion still
+      // remote-deletes via clearAvatar(true) in deleteDraftFor.)
+      clearAvatar();
       setScheduleOpen(false);
       schedulingRef.current = false;
       editorLockedRef.current = false;
@@ -2435,6 +2457,32 @@ function ComposeWorkspace() {
       !avatarStale &&
       !avatarAction,
   );
+  // Legacy-draft avatar resurrection (see beginLegacyAvatarRestore): adopt
+  // the fetched ready job once its script matches the composer text. The
+  // text arrives asynchronously (story draft load), hence an effect rather
+  // than checking inside the fetch. Any manual mode switch opts out.
+  useEffect(() => {
+    if (!legacyAvatarCandidateRef.current) return;
+    if (narrationMode !== 'off') {
+      legacyAvatarCandidateRef.current = false;
+      return;
+    }
+    if (
+      !avatarJob ||
+      avatarJob.status !== 'completed' ||
+      avatarJob.publishState !== 'ready' ||
+      avatarJob.text !== speechText
+    ) {
+      return;
+    }
+    legacyAvatarCandidateRef.current = false;
+    setNarrationMode('avatar');
+    setAvatarId(avatarJob.avatarId);
+    setAvatarVoiceId(avatarJob.voiceId);
+    setSpeechSpeed(avatarJob.speed);
+    setAvatarTransparent(avatarJob.hasAlpha);
+  }, [avatarJob, speechText, narrationMode]);
+
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no
   // attached video).
