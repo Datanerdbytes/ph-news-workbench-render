@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,6 +10,7 @@ import {
   readPidFile,
   serviceDefinitions,
   stopService,
+  storageDataUsage,
   writePidFile,
 } from "./local.mjs";
 
@@ -123,5 +124,26 @@ describe("pid files and stopService", () => {
     expect(isPidAlive(child.pid!)).toBe(true);
     expect(readPidFile(root, "web")).toBeNull();
     process.kill(child.pid!, "SIGKILL");
+  });
+});
+
+describe("storageDataUsage", () => {
+  it("sums file sizes by area under storage-data", () => {
+    const root = scratch();
+    mkdirSync(join(root, "storage-data", "compose"), { recursive: true });
+    mkdirSync(join(root, "storage-data", "avatars", "job-1"), { recursive: true });
+    mkdirSync(join(root, "storage-data", "logs"), { recursive: true });
+    writeFileSync(join(root, "storage-data", "compose", "a.mp4"), Buffer.alloc(100));
+    writeFileSync(join(root, "storage-data", "avatars", "job-1", "b.webm"), Buffer.alloc(50));
+    writeFileSync(join(root, "storage-data", "logs", "web.log"), Buffer.alloc(10));
+
+    expect(storageDataUsage(root)).toEqual({
+      totalBytes: 160,
+      areas: { avatars: 50, compose: 100, logs: 10 },
+    });
+  });
+
+  it("reports zeros when storage-data does not exist yet", () => {
+    expect(storageDataUsage(scratch())).toEqual({ totalBytes: 0, areas: {} });
   });
 });

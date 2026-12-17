@@ -14,12 +14,74 @@
 // server's in-process scheduler fires due posts while it runs — scheduled
 // publishing needs no separate cron locally.
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnvText, runCheck } from "./check-local.mjs";
 
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * On-disk usage of the local storage root, summed per top-level area
+ * (avatars/, compose/, logs/, …). Staged uploads accumulate a fresh copy
+ * per attach, so this is the number that silently grows — surfacing it in
+ * `status` keeps it from being forgotten (and unbacked-up).
+ */
+export function storageDataUsage(rootDir) {
+  const base = path.join(rootDir, "storage-data");
+  const areas = {};
+  let totalBytes = 0;
+  let entries;
+  try {
+    entries = readdirSync(base, { withFileTypes: true });
+  } catch {
+    return { totalBytes: 0, areas };
+  }
+  for (const entry of entries) {
+    const full = path.join(base, entry.name);
+    let bytes = 0;
+    if (entry.isDirectory()) {
+      const stack = [full];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        let children = [];
+        try {
+          children = readdirSync(current, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const child of children) {
+          const childPath = path.join(current, child.name);
+          if (child.isDirectory()) {
+            stack.push(childPath);
+          } else if (child.isFile()) {
+            try {
+              bytes += statSync(childPath).size;
+            } catch {
+              // Vanished mid-walk (sweep deleting) — counts as gone.
+            }
+          }
+        }
+      }
+    } else if (entry.isFile()) {
+      try {
+        bytes += statSync(full).size;
+      } catch {
+        // Vanished mid-walk — counts as gone.
+      }
+    }
+    areas[entry.name] = bytes;
+    totalBytes += bytes;
+  }
+  return { totalBytes, areas };
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
 
 /**
  * @param {{ rootDir: string, port?: number, processEnv?: Record<string, string | undefined>, fileEnv?: Record<string, string | undefined> }} input
@@ -297,6 +359,17 @@ async function main() {
       console.log(`[web] http://localhost:${port}/login -> ${response.status}`);
     } catch {
       console.log(`[web] http://localhost:${port} unreachable`);
+    }
+    const usage = storageDataUsage(rootDir);
+    if (usage.totalBytes > 0) {
+      const areas = Object.entries(usage.areas)
+        .filter(([, bytes]) => bytes > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, bytes]) => `${name} ${formatBytes(bytes)}`)
+        .join(", ");
+      console.log(
+        `[storage] ${formatBytes(usage.totalBytes)} total (${areas}) — storage-data/ is not in git; back it up with the database`,
+      );
     }
     return;
   }

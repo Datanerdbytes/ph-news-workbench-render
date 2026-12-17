@@ -773,6 +773,7 @@ export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<
             )
         )
         AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
+        AND NOT EXISTS (SELECT 1 FROM avatar_caption_jobs WHERE blob_url = staged_uploads.url)
         AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
         AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
       RETURNING url
@@ -783,7 +784,17 @@ export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<
     const urls = rows.map((r) => r.url);
     await deleteStagedBlobs(urls);
     return urls.length;
-  } catch {
+  } catch (error) {
+    // Never swallow this silently: a missing staged_uploads table made the
+    // sweep fail invisibly on every tick while orphans grew without bound.
+    console.error(
+      JSON.stringify({
+        route: "storage-sweep",
+        event: "failed",
+        reason: "orphan sweep failed; staged uploads will not be reclaimed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
     return 0;
   }
 }

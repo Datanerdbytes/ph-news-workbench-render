@@ -862,10 +862,30 @@ describe("sweepOrphanedUploads", () => {
     expect(text).toContain("NOT EXISTS");
   });
 
-  it("returns zero when the sweep query fails", async () => {
+  it("returns zero and logs when the sweep query fails", async () => {
     sqlMock.mockRejectedValue(new Error("db down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(sweepOrphanedUploads()).resolves.toBe(0);
     expect(delMock).not.toHaveBeenCalled();
+    // A silently failing sweep (e.g. missing staged_uploads table) let
+    // orphans accumulate forever with no signal anywhere.
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"failed"'),
+    );
+    errorSpy.mockRestore();
+  });
+
+  it("never deletes uploads referenced by avatar caption jobs", async () => {
+    sqlMock.mockImplementation(async () => []);
+
+    await sweepOrphanedUploads();
+
+    const sweepQuery = sqlMock.mock.calls.find((call) =>
+      (call[0] as TemplateStringsArray).join(" ").includes("DELETE FROM staged_uploads")
+    );
+    expect(sweepQuery).toBeDefined();
+    const text = (sweepQuery![0] as TemplateStringsArray).join(" ");
+    expect(text).toContain("avatar_caption_jobs");
   });
 });
