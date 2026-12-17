@@ -100,6 +100,7 @@ function parseBRoll(raw: unknown): BRollClip | null {
     sourceStartSec: finiteOr(record.sourceStartSec, 0),
     timelineStartSec: finiteOr(record.timelineStartSec, 0),
     durationSec: finiteOr(record.durationSec, 1),
+    ...(record.muted === true ? { muted: true } : {}),
     ...(placement
       ? {
           x: clamp01(record.x, 0.5),

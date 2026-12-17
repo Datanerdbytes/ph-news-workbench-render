@@ -127,6 +127,29 @@ describe("serializeTimeline", () => {
     expect(parsed!.trackOrder).toEqual(["text", "broll", "image", "avatar"]);
   });
 
+  it("round-trips B-roll clip mute", () => {
+    const base = makeTimeline();
+    const timeline: EditorTimeline = {
+      ...base,
+      bRoll: [
+        { ...base.bRoll[0], muted: true },
+        { ...base.bRoll[0], id: "b2", file: makeFile("waves.mp4") },
+      ],
+    };
+    const snap = serializeTimeline(timeline);
+    expect(snap.bRoll[0].muted).toBe(true);
+    expect(snap.bRoll[1].muted).toBeUndefined();
+
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...snap,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.bRoll).toHaveLength(2);
+    expect(parsed!.bRoll[0].muted).toBe(true);
+    expect(parsed!.bRoll[1].muted).toBeUndefined();
+  });
+
   it("serializes the empty timeline to an empty snapshot", () => {
     const snap = serializeTimeline(emptyTimeline);
     expect(snap.aRoll.trim).toBeNull();
