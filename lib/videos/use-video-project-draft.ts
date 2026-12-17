@@ -83,6 +83,14 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
 
   const restoredRef = useRef(false);
   const [restoreSettled, setRestoreSettled] = useState(false);
+  // The draft as last loaded from / written to IndexedDB this session.
+  // Exposed so the composer can offer a manual resume when auto-restore
+  // was blocked (media already present) instead of leaving the saved
+  // edits unreachable behind a re-attach that would overwrite them.
+  const [savedDraft, setSavedDraft] = useState<VideoDraftData | null>(null);
+  // A draft loaded at mount but not yet applied. While one is pending,
+  // empty-state saves must not delete it from storage.
+  const loadedDraftRef = useRef<VideoDraftData | null>(null);
   const clearedRef = useRef(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef({ videoFile, timeline, avatarPlacement, hasEdits });
@@ -97,6 +105,11 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
 
     if (isDraftEmpty(state.videoFile, state.hasEdits)) {
       clearedRef.current = false;
+      // Preserve a loaded-but-unapplied draft: the composer may be empty
+      // only because auto-restore was blocked, and deleting here would
+      // destroy the edits before the user can resume them.
+      if (loadedDraftRef.current) return;
+      setSavedDraft(null);
       void withStore('readwrite', (store) => store.delete(VIDEO_DRAFT_KEY)).catch(() => {
         // Tolerate storage failures.
       });
@@ -113,6 +126,8 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
       avatarPlacement: state.avatarPlacement,
       savedAt: Date.now(),
     };
+    loadedDraftRef.current = null;
+    setSavedDraft(draft);
     void withStore('readwrite', (store) => store.put(draft, VIDEO_DRAFT_KEY)).catch(() => {
       // Tolerate storage failures.
     });
@@ -121,8 +136,18 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
   const clearDraft = useCallback(() => {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return;
     clearedRef.current = true;
+    loadedDraftRef.current = null;
+    setSavedDraft(null);
     void withStore('readwrite', (store) => store.delete(VIDEO_DRAFT_KEY)).catch(() => {});
   }, []);
+
+  /** Apply the loaded-but-unapplied draft (manual resume from the UI). */
+  const applySavedDraft = useCallback(() => {
+    const draft = loadedDraftRef.current;
+    if (!draft) return;
+    loadedDraftRef.current = null;
+    onRestore(draft);
+  }, [onRestore]);
 
   const restoreDraft = useCallback(async (): Promise<VideoDraftData | null> => {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return null;
@@ -142,20 +167,24 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
     }
   }, [clearDraft]);
 
-  // Attempt restoration once on mount.
+  // Attempt restoration once on mount. The draft is always loaded and
+  // exposed; it is only auto-applied when the composer is empty, so a
+  // blocked restore stays resumable by hand instead of being lost.
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
 
-    void (canRestore()
-      ? restoreDraft().then((draft) => {
-          if (draft) onRestore(draft);
-        })
-      : Promise.resolve()
-    ).finally(() => {
-      setRestoreSettled(true);
-    });
-  }, [canRestore, restoreDraft, onRestore, avatarPlacement]);
+    void restoreDraft()
+      .then((draft) => {
+        if (!draft) return;
+        loadedDraftRef.current = draft;
+        setSavedDraft(draft);
+        if (canRestore()) applySavedDraft();
+      })
+      .finally(() => {
+        setRestoreSettled(true);
+      });
+  }, [canRestore, restoreDraft, applySavedDraft]);
 
   // Debounced auto-save on state changes.
   useEffect(() => {
@@ -174,5 +203,5 @@ export function useVideoProjectDraft(options: VideoDraftOptions) {
     };
   }, [saveNow]);
 
-  return { saveNow, clearDraft, restoreSettled };
+  return { saveNow, clearDraft, restoreSettled, savedDraft, applySavedDraft };
 }

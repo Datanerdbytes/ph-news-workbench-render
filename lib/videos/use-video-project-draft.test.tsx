@@ -207,6 +207,69 @@ describe("useVideoProjectDraft", () => {
     await waitFor(() => expect(onRestore).toHaveBeenCalledWith(expect.objectContaining({ avatarPlacement })));
   });
 
+  it("exposes a blocked draft for manual resume and preserves it on empty saves", async () => {
+    backing.set(VIDEO_DRAFT_KEY, {
+      version: TIMELINE_SNAPSHOT_VERSION,
+      videoFile: makeFile("saved.mp4"),
+      timeline: serializeForTest({
+        ...emptyTimeline,
+        texts: [
+          {
+            id: "t1",
+            text: "Kept",
+            startSec: 0,
+            endSec: 1,
+            x: 0.5,
+            y: 0.5,
+            fontScale: 0.05,
+            color: "#ffffff",
+          },
+        ],
+      }),
+      savedAt: Date.now(),
+    });
+    const onRestore = vi.fn();
+    const { result } = renderHook(() =>
+      useVideoProjectDraft(hookProps({ onRestore, canRestore: () => false })),
+    );
+
+    // Blocked auto-restore still surfaces the draft for a manual resume...
+    await waitFor(() =>
+      expect(result.current.savedDraft?.videoFile?.name).toBe("saved.mp4"),
+    );
+    expect(onRestore).not.toHaveBeenCalled();
+
+    // ...and the empty-state auto-save must not delete the unapplied draft.
+    act(() => result.current.saveNow());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true);
+
+    // Manual resume applies it exactly once; afterwards an empty save is
+    // free to clear the draft again.
+    act(() => result.current.applySavedDraft());
+    expect(onRestore).toHaveBeenCalledWith(
+      expect.objectContaining({ videoFile: expect.any(File) }),
+    );
+    act(() => result.current.saveNow());
+    await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(false));
+  });
+
+  it("exposes the draft after saving edits", async () => {
+    const { result } = renderHook(() =>
+      useVideoProjectDraft(
+        hookProps({ videoFile: makeFile("story.mp4"), hasEdits: true }),
+      ),
+    );
+    await waitFor(() => expect(result.current.restoreSettled).toBe(true));
+    expect(result.current.savedDraft).toBeNull();
+    act(() => result.current.saveNow());
+    await waitFor(() =>
+      expect(result.current.savedDraft?.videoFile?.name).toBe("story.mp4"),
+    );
+  });
+
   it("offers no restore when the draft is older than the max age", async () => {
     backing.set(VIDEO_DRAFT_KEY, {
       version: TIMELINE_SNAPSHOT_VERSION,

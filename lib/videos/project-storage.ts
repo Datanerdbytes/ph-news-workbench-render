@@ -20,6 +20,18 @@ import {
 /** Bumped when the snapshot shape changes incompatibly. */
 export const TIMELINE_SNAPSHOT_VERSION = 1;
 
+/**
+ * Whether two File objects are the same picked file re-attached (e.g. after
+ * a refresh left the composer empty but a draft survives). Name + size +
+ * type must match, and modified time must match when both sides recorded
+ * one — this is what lets re-attaching a clip resume its saved edits
+ * instead of resetting them.
+ */
+export function sameVideoFile(a: File, b: File): boolean {
+  if (a.name !== b.name || a.size !== b.size || a.type !== b.type) return false;
+  return a.lastModified === b.lastModified || a.lastModified === 0 || b.lastModified === 0;
+}
+
 /** B-roll clip without the session-scoped preview URL. */
 export type BRollSnapshot = Omit<BRollClip, "previewUrl"> & {
   file?: File | undefined;

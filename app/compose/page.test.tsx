@@ -272,7 +272,11 @@ vi.mock("@/lib/videos/avatar-video", () => ({
 }));
 const { downloadMock } = vi.hoisted(() => ({ downloadMock: vi.fn() }));
 vi.mock("@/lib/videos/download", () => ({ downloadVideoFile: downloadMock }));
-const { videoDraftRestoreMock } = vi.hoisted(() => ({ videoDraftRestoreMock: vi.fn() }));
+const { videoDraftRestoreMock, savedDraftMock, applySavedDraftMock } = vi.hoisted(() => ({
+  videoDraftRestoreMock: vi.fn(),
+  savedDraftMock: vi.fn(() => null as unknown),
+  applySavedDraftMock: vi.fn(),
+}));
 vi.mock("@/lib/videos/use-video-project-draft", () => ({
   useVideoProjectDraft: (options: {
     onRestore: (draft: unknown) => void;
@@ -280,7 +284,13 @@ vi.mock("@/lib/videos/use-video-project-draft", () => ({
   }) => {
     // Capture the wiring so tests can drive a restore offer.
     videoDraftRestoreMock(options);
-    return { saveNow: vi.fn(), clearDraft: vi.fn(), restoreSettled: true };
+    return {
+      saveNow: vi.fn(),
+      clearDraft: vi.fn(),
+      restoreSettled: true,
+      savedDraft: savedDraftMock(),
+      applySavedDraft: applySavedDraftMock,
+    };
   },
 }));
 vi.mock("@/lib/stage-client", () => ({
@@ -809,6 +819,78 @@ describe("ComposePage mute audio", () => {
       "Restored your video edits",
       expect.objectContaining({ description: expect.stringContaining("Recovered") }),
     );
+  });
+
+  it("offers to resume a saved video edit that was not auto-restored", async () => {
+    const savedFile = new File(["saved"], "saved.mp4", { type: "video/mp4" });
+    savedDraftMock.mockReturnValue({
+      version: 1,
+      videoFile: savedFile,
+      timeline: { aRoll: { trim: null }, bRoll: [], texts: [] },
+      savedAt: Date.now(),
+    });
+    applySavedDraftMock.mockClear();
+    try {
+      await openComposer();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Resume saved edit" }),
+      );
+      expect(applySavedDraftMock).toHaveBeenCalledTimes(1);
+    } finally {
+      savedDraftMock.mockReturnValue(null);
+      applySavedDraftMock.mockClear();
+    }
+  });
+
+  it("resumes saved edits when the same video is attached again", async () => {
+    const withModified = (file: File) => {
+      Object.defineProperty(file, "lastModified", {
+        value: 1700000000000,
+        configurable: true,
+      });
+      return file;
+    };
+    savedDraftMock.mockReturnValue({
+      version: 1,
+      videoFile: withModified(new File(["video"], "story.mp4", { type: "video/mp4" })),
+      timeline: {
+        aRoll: { trim: null, segments: undefined },
+        bRoll: [],
+        texts: [
+          {
+            id: "t-saved",
+            text: "Saved caption",
+            startSec: 0,
+            endSec: 2,
+            x: 0.5,
+            y: 0.5,
+            fontScale: 0.05,
+            color: "#ffffff",
+          },
+        ],
+      },
+      savedAt: Date.now(),
+    });
+    try {
+      await openComposer();
+      const input = document.querySelector<HTMLInputElement>("#compose-video");
+      expect(input).not.toBeNull();
+      fireEvent.change(input!, {
+        target: {
+          files: [withModified(new File(["video"], "story.mp4", { type: "video/mp4" }))],
+        },
+      });
+      await screen.findByRole("switch", { name: "Mute audio" });
+      const previewVideo = document.querySelector("video")!;
+      Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+      fireEvent.loadedMetadata(previewVideo);
+      // The saved timeline comes back instead of a reset: the clip reads edited.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+      );
+    } finally {
+      savedDraftMock.mockReturnValue(null);
+    }
   });
 
   it("asks for confirmation before removing a video that has edits", async () => {

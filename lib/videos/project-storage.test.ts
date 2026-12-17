@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   serializeTimeline,
   parseTimelineSnapshot,
+  sameVideoFile,
   TIMELINE_SNAPSHOT_VERSION,
   type TimelineSnapshot,
 } from "./project-storage";
@@ -57,6 +58,36 @@ function makeTimeline(): EditorTimeline {
     avatarPlacement: { x: 0, y: 0.1, width: 1 },
   };
 }
+
+describe("sameVideoFile", () => {
+  const file = (
+    name: string,
+    content: string,
+    overrides: { type?: string; lastModified?: number } = {},
+  ) =>
+    new File([content], name, {
+      type: overrides.type ?? "video/mp4",
+      lastModified: overrides.lastModified ?? 1700000000000,
+    });
+
+  it("matches the same file picked again (name, size, type, modified)", () => {
+    expect(sameVideoFile(file("a.mp4", "x"), file("a.mp4", "x"))).toBe(true);
+  });
+
+  it("rejects different size, name, type, or modified time", () => {
+    const base = file("a.mp4", "x");
+    expect(sameVideoFile(base, file("a.mp4", "xx"))).toBe(false);
+    expect(sameVideoFile(base, file("b.mp4", "x"))).toBe(false);
+    expect(sameVideoFile(base, file("a.mp4", "x", { type: "video/quicktime" }))).toBe(false);
+    expect(sameVideoFile(base, file("a.mp4", "x", { lastModified: 1700000000001 }))).toBe(false);
+  });
+
+  it("matches when one side has no recorded modified time", () => {
+    const unknown = file("a.mp4", "x");
+    Object.defineProperty(unknown, "lastModified", { value: 0, configurable: true });
+    expect(sameVideoFile(file("a.mp4", "x"), unknown)).toBe(true);
+  });
+});
 
 describe("serializeTimeline", () => {
   it("captures segments, B-roll files, and texts with style fields", () => {

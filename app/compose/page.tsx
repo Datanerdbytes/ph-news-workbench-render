@@ -35,7 +35,7 @@ import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
 import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { useVideoProjectDraft, type VideoDraftData } from '@/lib/videos/use-video-project-draft';
-import { parseTimelineSnapshot } from '@/lib/videos/project-storage';
+import { parseTimelineSnapshot, sameVideoFile } from '@/lib/videos/project-storage';
 import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
@@ -474,15 +474,28 @@ function ComposeWorkspace() {
       description: 'Recovered the last saved draft of your video project.',
     });
   }, []);
-  useVideoProjectDraft({
+  const {
+    savedDraft,
+    restoreSettled: draftRestoreSettled,
+    applySavedDraft,
+  } = useVideoProjectDraft({
     videoFile,
     timeline,
     avatarPlacement,
     hasEdits,
     onRestore: restoreVideoProject,
-    // Only restore when the composer is empty — never clobber a loaded story.
+    // Only auto-restore when the composer is empty — never clobber a loaded
+    // story. A blocked draft stays available via the resume banner below.
     canRestore: () => !composerHasMediaRef.current,
   });
+  // A saved draft for a different (or no) attached clip can be resumed by
+  // hand; once the matching clip is attached its edits are already live.
+  const resumableDraft =
+    draftRestoreSettled &&
+    savedDraft?.videoFile &&
+    !(videoFile && sameVideoFile(videoFile, savedDraft.videoFile))
+      ? savedDraft
+      : null;
   const [avatarJob, setAvatarJob] = useState<PublicAvatarJob | null>(null);
   const [avatarAction, setAvatarAction] = useState<
     'creating' | 'canceling' | 'removing' | null
@@ -1220,10 +1233,32 @@ function ComposeWorkspace() {
     setVideoStagingFailed(false);
     setVideoPreviewFailed(false);
     setMuteOriginalAudio(false);
-    // Multi-track edits belong to the attached clip — never carry them over.
+    // Multi-track edits belong to the attached clip — never carry them over
+    // to a different clip. Re-attaching the SAME file as the saved draft
+    // (the refresh flow: draft survived, composer came up empty) resumes
+    // its edits instead of overwriting them with a blank timeline.
     // B-roll object URLs are owned by the editor's controls, which revoke
     // them; dropping the timeline here releases the reference.
-    setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    const matchingDraft =
+      next && savedDraft?.videoFile && sameVideoFile(next, savedDraft.videoFile)
+        ? savedDraft
+        : null;
+    const restoredTimeline = matchingDraft
+      ? parseTimelineSnapshot({
+          ...matchingDraft.timeline,
+          version: matchingDraft.version,
+        })
+      : null;
+    if (matchingDraft && restoredTimeline) {
+      setTimeline(restoredTimeline);
+      if (restoredTimeline.avatarPlacement ?? matchingDraft.avatarPlacement) {
+        setAvatarPlacement(
+          (restoredTimeline.avatarPlacement ?? matchingDraft.avatarPlacement)!,
+        );
+      }
+    } else {
+      setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    }
     setARollDuration(0);
     setEditorOpen(false);
     // Animations belong to the attached clip — never carry them to the next.
@@ -3010,6 +3045,32 @@ function ComposeWorkspace() {
                             Muting this video without an overlay requires a clip up to 256 MB. Add an animation, voice-over, or avatar to render larger footage muted.
                           </p>
                         ) : null}
+                      </div>
+                    ) : null}
+                    {resumableDraft ? (
+                      <div
+                        role="status"
+                        className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 px-3 py-3"
+                      >
+                        <p className="text-xs leading-5 text-foreground">
+                          You have saved video edits for{' '}
+                          <span className="font-semibold">
+                            {resumableDraft.videoFile!.name}
+                          </span>{' '}
+                          from your last session. Resume them without
+                          re-attaching the video.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={editorLocked}
+                          onClick={() => {
+                            if (videoFile && !confirmDiscardEdits()) return;
+                            applySavedDraft();
+                          }}
+                        >
+                          Resume saved edit
+                        </Button>
                       </div>
                     ) : null}
                     {!videoFile && !images.length && (
