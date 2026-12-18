@@ -15,6 +15,10 @@ export type EditorPublishDeps = {
   hasVideo: boolean;
   firstImageUrl: string | null;
   narrationUnavailableReason: string | null;
+  /** Output frame dimensions + edited duration, for YouTube format derivation. */
+  frameWidth?: number;
+  frameHeight?: number;
+  durationSeconds?: number;
   /** Resolves the final edited video's staged URL (the page's postMediaUrl). */
   resolveVideoUrl: () => Promise<string | null>;
   /** Page-owned editor lock (shared with Facebook publish); false = busy. */
@@ -60,13 +64,16 @@ export function useEditorPublish(deps: EditorPublishDeps) {
         draft: deps.draft,
         storyTitle: deps.storyTitle,
         videoUrl,
+        frameWidth: deps.frameWidth,
+        frameHeight: deps.frameHeight,
+        durationSeconds: deps.durationSeconds,
       });
       if (!built.eligible) {
         toast.error("Can't publish to YouTube yet", { description: built.reason });
         return;
       }
       const confirmed = window.confirm(
-        `Publish to YouTube as private?\n\nTitle: ${built.payload.title}\nVisibility: Private\n\nThis uploads the final edited video to your YouTube channel.`,
+        `Publish to YouTube as private?\n\nTitle: ${built.payload.title}\nVisibility: Private\nFormat: ${built.payload.format === "short" ? "Short" : "Long-form"}\n\nThis uploads the final edited video to your YouTube channel.`,
       );
       if (!confirmed) return;
 

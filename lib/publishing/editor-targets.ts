@@ -1,4 +1,5 @@
 import { stripMarkdown } from "@/lib/format";
+import { YOUTUBE_SHORT_MAX_SECONDS } from "@/lib/youtube-shorts";
 
 /**
  * Payload + eligibility mapping for publishing directly from the Compose
@@ -18,6 +19,8 @@ export type YouTubeEditorPayload = {
   description: string;
   privacyStatus: "private";
   madeForKids: false;
+  /** Derived from frame dimensions + duration (see builder). */
+  format: "longform" | "short";
   videoUrl: string;
 };
 
@@ -48,6 +51,10 @@ export function buildYouTubeEditorPayload(input: {
   draft: string;
   storyTitle: string | null;
   videoUrl: string | null;
+  /** Output frame dimensions; with durationSeconds they derive Shorts format. */
+  frameWidth?: number;
+  frameHeight?: number;
+  durationSeconds?: number;
 }): EditorTargetEligibility<YouTubeEditorPayload> {
   if (!input.videoUrl) {
     return {
@@ -82,6 +89,19 @@ export function buildYouTubeEditorPayload(input: {
     };
   }
 
+  // Shorts classification mirrors lib/youtube-shorts: vertical/square
+  // frames within the duration limit go to Shorts, everything else stays
+  // long-form (unknown dimensions/duration also stay long-form).
+  const format: YouTubeEditorPayload["format"] =
+    input.frameWidth !== undefined &&
+    input.frameHeight !== undefined &&
+    input.frameWidth <= input.frameHeight &&
+    input.durationSeconds !== undefined &&
+    input.durationSeconds > 0 &&
+    input.durationSeconds <= YOUTUBE_SHORT_MAX_SECONDS
+      ? "short"
+      : "longform";
+
   return {
     eligible: true,
     payload: {
@@ -89,6 +109,7 @@ export function buildYouTubeEditorPayload(input: {
       description,
       privacyStatus: "private",
       madeForKids: false,
+      format,
       videoUrl: input.videoUrl,
     },
   };

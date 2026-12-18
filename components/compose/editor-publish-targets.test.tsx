@@ -131,6 +131,40 @@ describe("EditorPublishTargets", () => {
     expect(onPublishYouTube).toHaveBeenCalledTimes(1);
   });
 
+  it("renders a Facebook header icon that publishes when connected", () => {
+    const onPublishFacebook = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          facebook: connection({ accountName: "The Daily Buzz" }),
+          onPublishFacebook,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Publish to Facebook" }),
+    );
+    expect(onPublishFacebook).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the Facebook header icon as Connect when not connected", () => {
+    const onConnect = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          facebook: connection({ connected: false, onConnect }),
+          onPublishFacebook: vi.fn(),
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Facebook" }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
+  });
+
   it("disables the platform button while that platform is publishing", () => {
     render(<EditorPublishTargets {...props({ busyPlatform: "youtube" })} />);
 

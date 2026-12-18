@@ -32,7 +32,7 @@ import {
 import { toast } from 'sonner';
 import { cn } from 'cn';
 import { AppFrame } from '@/components/app-frame';
-import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
+import { aspectPreset, DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
 import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { useVideoProjectDraft, type VideoDraftData } from '@/lib/videos/use-video-project-draft';
@@ -138,7 +138,7 @@ import {
   trimVideoInBrowser,
 } from '@/lib/reels/browser-normalize';
 import { MAX_BROWSER_AUDIO_STRIP_BYTES } from '@/lib/reels/limits';
-import { isTrimOnly, type EditorTimeline } from '@/lib/videos/edits';
+import { isTrimOnly, timelineDuration, type EditorTimeline } from '@/lib/videos/edits';
 import VideoEditor from '@/components/compose/video-editor/video-editor';
 import { flattenTransparentAvatar } from '@/lib/videos/avatar-video';
 import { bakeAndFinalizeNarratedSlideshow } from '@/lib/videos/slideshow';
@@ -2840,6 +2840,9 @@ function ComposeWorkspace() {
     hasVideo: Boolean(videoFile),
     firstImageUrl: images[0] ?? null,
     narrationUnavailableReason: narrationUnavailableReason ?? null,
+    frameWidth: aspectPreset(videoFrame.presetId).width,
+    frameHeight: aspectPreset(videoFrame.presetId).height,
+    durationSeconds: timelineDuration(timeline, aRollDuration),
     resolveVideoUrl: () => postMediaUrl(),
     tryLock: tryLockEditorPublish,
     unlock: unlockEditorPublish,
@@ -2862,6 +2865,15 @@ function ComposeWorkspace() {
       ? `@${instagramConnection.ig.username}`
       : null,
     onConnect: instagramConnection.connect,
+  };
+
+  const facebookPublishConnection = {
+    connected: facebook.connected,
+    loading: facebook.loading,
+    connecting: facebook.connecting,
+    configured: facebook.configured,
+    accountName: facebook.page?.name ?? null,
+    onConnect: facebook.connect,
   };
 
   const canPublish = facebook.scopes.includes('pages_manage_posts');
@@ -3936,6 +3948,8 @@ function ComposeWorkspace() {
         instagramConnection={instagramPublishConnection}
         onPublishYouTube={() => void editorPublish.publishYouTube()}
         onPublishInstagram={() => void editorPublish.publishInstagram()}
+        facebookConnection={facebookPublishConnection}
+        onPublishFacebook={() => void publish()}
       />
       <AssistantChat
         draft={draft}

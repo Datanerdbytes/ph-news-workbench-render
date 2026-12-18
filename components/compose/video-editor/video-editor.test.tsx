@@ -657,6 +657,37 @@ describe("VideoEditor", () => {
     expect(screen.queryByText("Also publish to")).toBeNull();
   });
 
+  it("shows the Facebook publish icon in the header when provided", async () => {
+    const onPublishFacebook = vi.fn();
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "The Daily Buzz",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          facebookConnection: connection,
+          onPublishYouTube: vi.fn(),
+          onPublishInstagram: vi.fn(),
+          onPublishFacebook,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Publish to Facebook" }),
+    );
+    expect(onPublishFacebook).toHaveBeenCalledTimes(1);
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();

@@ -129,8 +129,10 @@ export type VideoEditorProps = {
   publishDisabled?: boolean;
   youtubeConnection?: EditorPublishConnectionState;
   instagramConnection?: EditorPublishConnectionState;
+  facebookConnection?: EditorPublishConnectionState;
   onPublishYouTube?: () => void;
   onPublishInstagram?: () => void;
+  onPublishFacebook?: () => void;
 };
 
 function formatClock(seconds: number): string {
@@ -180,8 +182,10 @@ export default function VideoEditor({
   publishDisabled = false,
   youtubeConnection,
   instagramConnection,
+  facebookConnection,
   onPublishYouTube,
   onPublishInstagram,
+  onPublishFacebook,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -593,6 +597,8 @@ export default function VideoEditor({
                 hasVideo
                 youtube={youtubeConnection}
                 instagram={instagramConnection}
+                facebook={facebookConnection}
+                onPublishFacebook={onPublishFacebook}
                 busyPlatform={publishBusyPlatform}
                 disabled={editingDisabled || publishDisabled}
                 onPublishYouTube={onPublishYouTube}

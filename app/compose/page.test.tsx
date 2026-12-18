@@ -193,6 +193,7 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     onFrameChange,
     onExport,
     onPublishYouTube,
+    onPublishFacebook,
   }: {
     open: boolean;
     onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
@@ -201,9 +202,15 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
     onExport?: () => void;
     onPublishYouTube?: () => void;
+    onPublishFacebook?: () => void;
   }) =>
     open ? (
       <>
+        {onPublishFacebook ? (
+          <button type="button" onClick={onPublishFacebook}>
+            Publish to Facebook
+          </button>
+        ) : null}
         {onPublishYouTube ? (
           <button type="button" onClick={onPublishYouTube}>
             Publish to YouTube
@@ -960,6 +967,39 @@ describe("ComposePage mute audio", () => {
         expect.objectContaining({ method: "POST" }),
       ),
     );
+  });
+
+  it("publishes the composed video to Facebook from the editor", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for Facebook." },
+    });
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to Facebook" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/publish",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/publish",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body.message).toBe("A script line for Facebook.");
+    expect(typeof body.videoUrl).toBe("string");
   });
 
   async function publishDraft() {

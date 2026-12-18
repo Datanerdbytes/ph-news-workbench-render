@@ -22,6 +22,9 @@ function deps(overrides: Record<string, unknown> = {}) {
     hasVideo: true,
     firstImageUrl: null,
     narrationUnavailableReason: null,
+    frameWidth: 1920,
+    frameHeight: 1080,
+    durationSeconds: 60,
     resolveVideoUrl: vi.fn(async () => "local-staged://compose/clip.mp4-x"),
     tryLock: vi.fn(() => true),
     unlock: vi.fn(),
@@ -61,6 +64,7 @@ describe("useEditorPublish", () => {
       description: "Script line for publishing.",
       privacyStatus: "private",
       madeForKids: false,
+      format: "longform",
       videoUrl: "local-staged://compose/clip.mp4-x",
     });
     expect(toast.success).toHaveBeenCalledWith(
@@ -69,6 +73,21 @@ describe("useEditorPublish", () => {
     );
     expect(d.unlock).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(result.current.busyPlatform).toBeNull());
+  });
+
+  it("derives Shorts format for vertical timelines within the limit", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ id: "yt1", permalink: "https://youtu.be/yt1" }, true, 201),
+    );
+    const d = deps({ frameWidth: 1080, frameHeight: 1920, durationSeconds: 45 });
+    const { result } = renderHook(() => useEditorPublish(d));
+
+    await act(async () => {
+      await result.current.publishYouTube();
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).format).toBe("short");
   });
 
   it("does not post when the confirmation is declined", async () => {

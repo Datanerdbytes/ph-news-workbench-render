@@ -40,6 +40,8 @@ export function EditorPublishTargets({
   instagram,
   busyPlatform,
   disabled,
+  facebook,
+  onPublishFacebook,
   onPublishYouTube,
   onPublishInstagram,
 }: {
@@ -54,6 +56,9 @@ export function EditorPublishTargets({
   instagram: EditorPublishConnectionState;
   busyPlatform: EditorPublishPlatform | null;
   disabled: boolean;
+  /** Facebook publishing is composed by the parent (page publish flow). */
+  facebook?: EditorPublishConnectionState;
+  onPublishFacebook?: () => void;
   onPublishYouTube: () => void;
   onPublishInstagram: () => void;
 }) {
@@ -82,6 +87,18 @@ export function EditorPublishTargets({
         aria-label="Publish elsewhere"
         className="flex items-center gap-1"
       >
+        {facebook && onPublishFacebook ? (
+          <HeaderIconButton
+            platform="facebook"
+            name="Facebook"
+            connection={facebook}
+            busy={false}
+            disabled={disabled}
+            eligibility={FACEBOOK_ELIGIBLE}
+            eligibleNote={facebook.accountName}
+            onPublish={onPublishFacebook}
+          />
+        ) : null}
         <HeaderIconButton
           platform="youtube"
           name="YouTube"
@@ -140,6 +157,11 @@ export function EditorPublishTargets({
   );
 }
 
+const FACEBOOK_ELIGIBLE: EditorTargetEligibility<unknown> = {
+  eligible: true,
+  payload: {},
+};
+
 /**
  * Header icon variant: one button per platform beside the frame controls.
  * Connected-but-ineligible stays clickable (muted, aria-disabled) so the
@@ -156,7 +178,7 @@ function HeaderIconButton({
   eligibleNote,
   onPublish,
 }: {
-  platform: "youtube" | "instagram";
+  platform: "youtube" | "instagram" | "facebook";
   name: string;
   connection: EditorPublishConnectionState;
   busy: boolean;

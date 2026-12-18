@@ -19,6 +19,7 @@ describe("buildYouTubeEditorPayload", () => {
         description: "First line of the script.\nSecond paragraph.",
         privacyStatus: "private",
         madeForKids: false,
+        format: "longform",
         videoUrl: "local-staged://compose/clip.mp4-abc",
       },
     });
@@ -42,6 +43,45 @@ describe("buildYouTubeEditorPayload", () => {
     });
 
     expect(result.eligible && result.payload.title).toBe("Short opening line.");
+  });
+
+  it("derives Shorts format for vertical videos within the limit", () => {
+    const result = buildYouTubeEditorPayload({
+      draft: "Hook.",
+      storyTitle: "Vertical clip",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 60,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("short");
+  });
+
+  it("keeps long-form for vertical videos over the Shorts limit", () => {
+    const result = buildYouTubeEditorPayload({
+      draft: "Hook.",
+      storyTitle: "Long vertical clip",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 181,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("longform");
+  });
+
+  it("keeps long-form for horizontal videos", () => {
+    const result = buildYouTubeEditorPayload({
+      draft: "Hook.",
+      storyTitle: "Wide clip",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1920,
+      frameHeight: 1080,
+      durationSeconds: 60,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("longform");
   });
 
   it("is ineligible without a video", () => {
