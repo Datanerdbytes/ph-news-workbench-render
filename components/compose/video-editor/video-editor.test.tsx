@@ -626,6 +626,36 @@ describe("VideoEditor", () => {
     expect(video.muted).toBe(false);
   });
 
+  it("shows cross-post targets in the editor when publish props are provided", async () => {
+    const onPublishYouTube = vi.fn();
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "Neural-Verse",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          onPublishYouTube,
+          onPublishInstagram: vi.fn(),
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Publish to YouTube" }),
+    );
+    expect(onPublishYouTube).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Headline/)).toBeInTheDocument();
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();

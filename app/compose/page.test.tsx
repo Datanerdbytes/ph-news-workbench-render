@@ -192,6 +192,7 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     frame,
     onFrameChange,
     onExport,
+    onPublishYouTube,
   }: {
     open: boolean;
     onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
@@ -199,9 +200,15 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     frame?: import("@/lib/videos/frame").VideoFrame;
     onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
     onExport?: () => void;
+    onPublishYouTube?: () => void;
   }) =>
     open ? (
       <>
+        {onPublishYouTube ? (
+          <button type="button" onClick={onPublishYouTube}>
+            Publish to YouTube
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() =>
@@ -809,7 +816,14 @@ describe("ComposePage mute audio", () => {
     });
     vi.spyOn(window, "confirm").mockReturnValue(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish to YouTube" }));
+    // The publish action lives in the Video Editor (where the final edited
+    // video is previewed), so open it first — stubbing the preview
+    // duration the editor's open gate needs, as the other editor tests do.
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to YouTube" }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(

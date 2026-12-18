@@ -71,6 +71,10 @@ import { ImageTrackControls } from "./image-track-controls";
 import { TextOverlayControls } from "./text-overlay-controls";
 import { TextOverlayPreview } from "./text-overlay-preview";
 import {
+  EditorPublishTargets,
+  type EditorPublishConnectionState,
+} from "../editor-publish-targets";
+import {
   VideoTimeline,
   type TimelineHandle,
   type TrackSelection,
@@ -114,6 +118,19 @@ export type VideoEditorProps = {
   exportError?: string;
   /** Seconds since the export started; shown alongside progress. */
   exportElapsedSec?: number;
+  /**
+   * Cross-posting composed by the parent (Compose owns the draft, story,
+   * connections, and the final-video resolver). When omitted, no publish
+   * targets are shown (standalone use).
+   */
+  publishDraft?: string;
+  publishStoryTitle?: string | null;
+  publishBusyPlatform?: "youtube" | "instagram" | null;
+  publishDisabled?: boolean;
+  youtubeConnection?: EditorPublishConnectionState;
+  instagramConnection?: EditorPublishConnectionState;
+  onPublishYouTube?: () => void;
+  onPublishInstagram?: () => void;
 };
 
 function formatClock(seconds: number): string {
@@ -157,6 +174,14 @@ export default function VideoEditor({
   exportFormat,
   exportError,
   exportElapsedSec,
+  publishDraft,
+  publishStoryTitle = null,
+  publishBusyPlatform = null,
+  publishDisabled = false,
+  youtubeConnection,
+  instagramConnection,
+  onPublishYouTube,
+  onPublishInstagram,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -926,6 +951,24 @@ export default function VideoEditor({
               disabled={editingDisabled}
               handleRef={timelineHandleRef}
             />
+            {publishDraft !== undefined &&
+            youtubeConnection &&
+            instagramConnection &&
+            onPublishYouTube ? (
+              <EditorPublishTargets
+                draft={publishDraft}
+                storyTitle={publishStoryTitle}
+                youtubeVideoPresent
+                firstImageUrl={null}
+                hasVideo
+                youtube={youtubeConnection}
+                instagram={instagramConnection}
+                busyPlatform={publishBusyPlatform}
+                disabled={editingDisabled || publishDisabled}
+                onPublishYouTube={onPublishYouTube}
+                onPublishInstagram={onPublishInstagram ?? (() => {})}
+              />
+            ) : null}
           </aside>
         </div>
 

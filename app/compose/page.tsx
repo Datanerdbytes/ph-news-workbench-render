@@ -2809,6 +2809,25 @@ function ComposeWorkspace() {
     unlock: unlockEditorPublish,
   });
 
+  const youtubePublishConnection = {
+    connected: youtubeConnection.connected,
+    loading: youtubeConnection.loading,
+    connecting: youtubeConnection.connecting,
+    configured: youtubeConnection.configured,
+    accountName: youtubeConnection.account?.name ?? null,
+    onConnect: youtubeConnection.connect,
+  };
+  const instagramPublishConnection = {
+    connected: instagramConnection.connected,
+    loading: instagramConnection.loading,
+    connecting: instagramConnection.connecting,
+    configured: instagramConnection.configured,
+    accountName: instagramConnection.ig
+      ? `@${instagramConnection.ig.username}`
+      : null,
+    onConnect: instagramConnection.connect,
+  };
+
   const canPublish = facebook.scopes.includes('pages_manage_posts');
   const publishHint = facebook.loading
     ? 'Checking Facebook connection…'
@@ -3561,45 +3580,6 @@ function ComposeWorkspace() {
                           />
                         ) : null}
                       </div>
-                      <EditorPublishTargets
-                        draft={draft}
-                        storyTitle={selected?.title ?? null}
-                        youtubeVideoPresent={Boolean(
-                          videoUrl || avatarReady || voiceOverReady,
-                        )}
-                        firstImageUrl={images[0] ?? null}
-                        hasVideo={Boolean(videoFile)}
-                        youtube={{
-                          connected: youtubeConnection.connected,
-                          loading: youtubeConnection.loading,
-                          connecting: youtubeConnection.connecting,
-                          configured: youtubeConnection.configured,
-                          accountName: youtubeConnection.account?.name ?? null,
-                          onConnect: youtubeConnection.connect,
-                        }}
-                        instagram={{
-                          connected: instagramConnection.connected,
-                          loading: instagramConnection.loading,
-                          connecting: instagramConnection.connecting,
-                          configured: instagramConnection.configured,
-                          accountName: instagramConnection.ig
-                            ? `@${instagramConnection.ig.username}`
-                            : null,
-                          onConnect: instagramConnection.connect,
-                        }}
-                        busyPlatform={editorPublish.busyPlatform}
-                        disabled={
-                          editorLocked ||
-                          publishing ||
-                          drafting ||
-                          scheduling ||
-                          deleting
-                        }
-                        onPublishYouTube={() => void editorPublish.publishYouTube()}
-                        onPublishInstagram={() =>
-                          void editorPublish.publishInstagram()
-                        }
-                      />
                       {scheduleOpen && (
                         <div
                           id="schedule-panel"
@@ -3846,6 +3826,16 @@ function ComposeWorkspace() {
         captionStyleId={captionStyleId}
         captionFontScale={captionFontScale}
         onCaptionFontScaleChange={setCaptionFontScale}
+        publishDraft={draft}
+        publishStoryTitle={selected?.title ?? null}
+        publishBusyPlatform={editorPublish.busyPlatform}
+        publishDisabled={
+          editorLocked || publishing || drafting || scheduling || deleting
+        }
+        youtubeConnection={youtubePublishConnection}
+        instagramConnection={instagramPublishConnection}
+        onPublishYouTube={() => void editorPublish.publishYouTube()}
+        onPublishInstagram={() => void editorPublish.publishInstagram()}
       />
       <AssistantChat
         draft={draft}
