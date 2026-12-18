@@ -358,6 +358,43 @@ describe("VideoTimeline", () => {
     expect(2000).toBeLessThanOrEqual(scroller.scrollLeft + 500);
   });
 
+  it("zooms the timeline in and out with buttons and slider", () => {
+    const p = props(); // 30s at 100px/s
+    render(<VideoTimeline {...p} />);
+    const content = screen.getByTestId("timeline-lane").parentElement!;
+    expect(content.style.width).toBe("3000px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in timeline" }));
+    expect(content.style.width).toBe("3750px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out timeline" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out timeline" }));
+    expect(content.style.width).toBe("2400px");
+
+    fireEvent.change(screen.getByLabelText("Timeline zoom"), {
+      target: { value: "50" },
+    });
+    expect(content.style.width).toBe("1500px");
+  });
+
+  it("fits the whole timeline to the visible width", () => {
+    const p = props();
+    render(<VideoTimeline {...p} />);
+    const scroller = screen
+      .getByTestId("playhead")
+      .closest(".overflow-x-auto")! as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", {
+      value: 600,
+      configurable: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Fit timeline to width" }));
+
+    expect(screen.getByTestId("timeline-lane").parentElement!.style.width).toBe(
+      "600px",
+    );
+  });
+
   it("lays segments out compacted in playback order (#8)", () => {
     const timeline = timelineWith({
       aRoll: { trim: { startSec: 5, endSec: 10 } },
@@ -578,6 +615,12 @@ describe("VideoTimeline", () => {
 
     const handle = screen.getByRole("slider", { name: "Trim segment 1 start" });
     fireEvent.keyDown(handle, { key: "ArrowRight" });
+
+    expect(screen.getByRole("button", { name: "Zoom in timeline" })).toBeDisabled();
+    expect(screen.getByLabelText("Timeline zoom")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Fit timeline to width" }),
+    ).toBeDisabled();
 
     expect(p.onChange).not.toHaveBeenCalled();
     expect(block.getAttribute("aria-disabled")).toBe("true");

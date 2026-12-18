@@ -10,6 +10,8 @@ import {
   Play,
   Scissors,
   Trash2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   useCallback,
@@ -93,6 +95,9 @@ const MIN_CLIP_SECONDS = 0.1;
 
 /** Lane height in px (the h-9 lanes below); lane-reorder drag math divides by this. */
 const LANE_HEIGHT_PX = 36;
+const MIN_PIXELS_PER_SECOND = 4;
+const MAX_PIXELS_PER_SECOND = 320;
+const ZOOM_STEP = 1.25;
 const NUDGE_SECONDS = 0.1;
 const NUDGE_SHIFT_SECONDS = 1;
 
@@ -129,7 +134,7 @@ export function VideoTimeline({
   onChange,
   disabled,
   handleRef,
-  pixelsPerSecond = 80,
+  pixelsPerSecond: initialPixelsPerSecond = 80,
   avatarUrl,
 }: {
   aRollUrl: string;
@@ -138,6 +143,7 @@ export function VideoTimeline({
   onChange: (next: EditorTimeline, selected?: TrackSelection) => void;
   disabled: boolean;
   handleRef: React.RefObject<TimelineHandle | null>;
+  /** Initial zoom; the toolbar controls own the scale afterwards. */
   pixelsPerSecond?: number;
   /** When present, an Avatar lane joins the reorderable overlay tracks. */
   avatarUrl?: string;
@@ -145,6 +151,22 @@ export function VideoTimeline({
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [laneDragOrder, setLaneDragOrder] = useState<TimelineLayerKind[] | null>(null);
+  const [pixelsPerSecond, setPixelsPerSecond] = useState(() =>
+    clamp(
+      initialPixelsPerSecond,
+      MIN_PIXELS_PER_SECOND,
+      MAX_PIXELS_PER_SECOND,
+    ),
+  );
+  useEffect(() => {
+    setPixelsPerSecond(
+      clamp(
+        initialPixelsPerSecond,
+        MIN_PIXELS_PER_SECOND,
+        MAX_PIXELS_PER_SECOND,
+      ),
+    );
+  }, [initialPixelsPerSecond]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -255,6 +277,28 @@ export function VideoTimeline({
       scroller.scrollLeft = Math.max(0, x - scroller.clientWidth * 0.25);
     }
   }, []);
+
+  function zoomBy(factor: number) {
+    setPixelsPerSecond((prev) =>
+      clamp(
+        Math.round(prev * factor),
+        MIN_PIXELS_PER_SECOND,
+        MAX_PIXELS_PER_SECOND,
+      ),
+    );
+  }
+
+  function zoomToFit() {
+    const scroller = scrollRef.current;
+    if (!scroller || totalDuration <= 0) return;
+    setPixelsPerSecond(
+      clamp(
+        Math.floor(scroller.clientWidth / totalDuration),
+        MIN_PIXELS_PER_SECOND,
+        MAX_PIXELS_PER_SECOND,
+      ),
+    );
+  }
 
   function seekTo(t: number) {
     const clamped = clamp(t, 0, totalDuration);
@@ -508,6 +552,9 @@ export function VideoTimeline({
     left: `${time * pixelsPerSecond}px`,
   };
   const segmentLayouts = computeSegmentLayouts(segments, pixelsPerSecond);
+  // Tick density adapts to zoom so second labels never overlap when zoomed out.
+  const rulerStepSeconds =
+    pixelsPerSecond >= 40 ? 1 : pixelsPerSecond >= 22 ? 2 : pixelsPerSecond >= 12 ? 5 : pixelsPerSecond >= 7 ? 10 : 15;
 
   // Playhead follows the A-roll video. The playhead is the inverse segment
   // mapping of the element's source clock, so split/reordered segments place
@@ -548,7 +595,12 @@ export function VideoTimeline({
   // During playback the lane scrolls to keep the advancing playhead in
   // view (with a small right-edge inset so it doesn't hug the border).
   useEffect(() => {
-    if (playing) scrollToPlayhead(time * pixelsPerSecond, 48);
+    if (playing) {
+      scrollToPlayhead(time * pixelsPerSecond, 48);
+    } else {
+      // Keep the playhead in view across zooms/seeks while paused too.
+      scrollToPlayhead(time * pixelsPerSecond);
+    }
   }, [time, playing, pixelsPerSecond, scrollToPlayhead]);
 
   // Sync the element if the timeline/segments change underneath it.
@@ -626,6 +678,60 @@ export function VideoTimeline({
         <span className="tabular-nums">
           {timeLabel(time)} / {timeLabel(totalDuration)}
         </span>
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+            disabled={disabled || pixelsPerSecond <= MIN_PIXELS_PER_SECOND}
+            aria-label="Zoom out timeline"
+            title="Zoom out"
+          >
+            <ZoomOut aria-hidden="true" />
+          </Button>
+          <input
+            type="range"
+            min={MIN_PIXELS_PER_SECOND}
+            max={MAX_PIXELS_PER_SECOND}
+            step={1}
+            value={pixelsPerSecond}
+            disabled={disabled}
+            aria-label="Timeline zoom"
+            className="h-1.5 w-28 accent-primary"
+            onChange={(event) =>
+              setPixelsPerSecond(
+                clamp(
+                  Number(event.target.value) || 80,
+                  MIN_PIXELS_PER_SECOND,
+                  MAX_PIXELS_PER_SECOND,
+                ),
+              )
+            }
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            onClick={() => zoomBy(ZOOM_STEP)}
+            disabled={disabled || pixelsPerSecond >= MAX_PIXELS_PER_SECOND}
+            aria-label="Zoom in timeline"
+            title="Zoom in"
+          >
+            <ZoomIn aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={zoomToFit}
+            disabled={disabled || totalDuration <= 0}
+            aria-label="Fit timeline to width"
+            title="Fit the whole timeline to the visible width"
+          >
+            Fit
+          </Button>
+        </div>
       </div>
 
       <div
@@ -656,13 +762,16 @@ export function VideoTimeline({
             onKeyDown={(e) => nudge(e, (delta) => seekTo(time + delta))}
             className="relative h-6 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {Array.from({ length: Math.max(1, Math.ceil(totalDuration) + 1) }, (_, i) => (
+            {Array.from(
+              { length: Math.floor(totalDuration / rulerStepSeconds) + 1 },
+              (_, i) => i * rulerStepSeconds,
+            ).map((sec) => (
               <span
-                key={i}
+                key={sec}
                 className="pointer-events-none absolute top-0 h-full border-l border-border/70 pl-1 text-[9px] leading-6 text-muted-foreground"
-                style={{ left: i * pixelsPerSecond }}
+                style={{ left: sec * pixelsPerSecond }}
               >
-                {i % 1 === 0 ? `${i}s` : ""}
+                {`${sec}s`}
               </span>
             ))}
             <div
