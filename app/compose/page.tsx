@@ -3259,7 +3259,7 @@ function ComposeWorkspace() {
                     <h3>
                       <button
                         type="button"
-                        className="flex w-full items-center gap-2 py-2.5 text-left"
+                        className="flex w-full items-center gap-2 px-[clamp(1rem,3vw,1.5rem)] py-2.5 text-left"
                         aria-expanded={openSections.media}
                         aria-controls="compose-section-media-body"
                         onClick={() => setOpenSections((prev) => ({ ...prev, media: !prev.media }))}
