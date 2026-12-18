@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { useFacebookConnection } from "@/components/facebook-connection";
 import { useInstagramConnection } from "@/components/instagram-connection";
+import { useYouTubeConnection } from "@/components/youtube-connection";
 import { cn } from "cn";
 
 type CapabilityFlag = { label: string; on?: boolean };
@@ -28,26 +29,6 @@ type Channel = {
 };
 
 const DESIGNED: Channel[] = [
-  {
-    platform: "youtube",
-    name: "YouTube",
-    family: "Google · YouTube Data API",
-    gate: "Google verification",
-    summary:
-      "Upload video posts with a title, description, and scheduled publish time.",
-    requirements: [
-      "Google OAuth consent screen verification",
-      "youtube.upload scope",
-      "10,000 quota units a day is roughly six uploads",
-    ],
-    capabilities: [
-      { label: "Text posts" },
-      { label: "Single photo" },
-      { label: "Video", on: true },
-      { label: "Carousel" },
-      { label: "Scheduled publishing", on: true },
-    ],
-  },
   {
     platform: "tiktok",
     name: "TikTok",
@@ -136,12 +117,24 @@ const CAPABILITIES = [
 export default function AccountsPage() {
   const connection = useFacebookConnection();
   const instagram = useInstagramConnection();
+  const youtube = useYouTubeConnection();
   const granted = connection.scopes ?? [];
 
+  const liveNames = [
+    ...(connection.connected ? ["Facebook"] : []),
+    ...(instagram.connected ? ["Instagram"] : []),
+    ...(youtube.connected ? ["YouTube"] : []),
+  ];
   const liveChannels =
-    connection.loading || instagram.loading
+    connection.loading || instagram.loading || youtube.loading
       ? null
-      : (connection.connected ? 1 : 0) + (instagram.connected ? 1 : 0);
+      : liveNames.length;
+  const liveHint =
+    liveChannels === null
+      ? "Checking status"
+      : liveNames.length
+        ? liveNames.join(" + ")
+        : "None connected yet";
 
   return (
     <AppFrame>
@@ -159,7 +152,7 @@ export default function AccountsPage() {
           <Summary
             label="Live channels"
             value={liveChannels ?? "—"}
-            hint={liveChannels === null ? "Checking status" : "Facebook + Instagram"}
+            hint={liveHint}
           />
           <Summary label="Designed" value={DESIGNED.length} hint="Queued by review" />
           <Summary
@@ -462,6 +455,164 @@ export default function AccountsPage() {
           </div>
         </section>
 
+        <section className="panel mt-4 overflow-hidden">
+          <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3.5">
+            <PlatformMark platform="youtube" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[13px] font-semibold">YouTube</h2>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider",
+                    youtube.connected
+                      ? "bg-success-soft text-success"
+                      : "bg-warning-soft text-warning"
+                  )}
+                >
+                  {youtube.loading
+                    ? "Checking"
+                    : youtube.connected
+                      ? "Live"
+                      : "Not connected"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Google · YouTube Data API
+              </p>
+            </div>
+
+            <Button
+              variant={youtube.connected ? "outline" : "brand"}
+              size="sm"
+              onClick={youtube.connect}
+              disabled={youtube.loading || youtube.connecting}
+              className={cn(
+                "h-8 rounded-[7px] px-3 text-[11.5px]",
+                youtube.connected && "bg-card"
+              )}
+            >
+              {youtube.connecting
+                ? "Redirecting…"
+                : youtube.loading
+                  ? "Checking…"
+                  : youtube.connected
+                    ? "Reconnect"
+                    : "Connect YouTube"}
+            </Button>
+          </div>
+
+          <div className="grid gap-5 px-4 py-4 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.13em] text-muted-foreground">
+                Connection
+              </p>
+              {youtube.loading ? (
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Checking the YouTube connection…
+                </p>
+              ) : youtube.unreachable ? (
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Status unavailable. The server or database may be down.
+                </p>
+              ) : youtube.connected ? (
+                <div className="mt-2">
+                  <p className="font-heading text-[19px] leading-tight">
+                    {youtube.account?.name ?? "Connected channel"}
+                  </p>
+                  {youtube.account?.id || youtube.connectedAt ? (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {youtube.account?.id ? (
+                        <>
+                          Channel ID{" "}
+                          <span className="font-mono text-[10.5px]">
+                            {youtube.account.id}
+                          </span>
+                        </>
+                      ) : null}
+                      {youtube.connectedAt ? (
+                        <>
+                          {" · "}Connected{" "}
+                          <span className="font-mono text-[10.5px]">
+                            {youtube.connectedAt.slice(0, 10)}
+                          </span>
+                        </>
+                      ) : null}
+                    </p>
+                  ) : null}
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {youtube.scopes.map((scope) => (
+                      <span
+                        key={scope}
+                        className="rounded-full border border-border bg-surface-2 px-2 py-0.5 font-mono text-[9.5px] text-muted-foreground"
+                      >
+                        {scope.split("/").pop() ?? scope}
+                      </span>
+                    ))}
+                  </div>
+                  {youtube.hasRefresh ? (
+                    <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                      Access token refreshes automatically before it expires.
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-[11px] leading-relaxed text-warning">
+                      No refresh token stored — reconnect to restore uploads.
+                    </p>
+                  )}
+                  <Link
+                    href="/youtube"
+                    className="mt-3 inline-flex items-center gap-1 text-[11.5px] font-semibold text-brand hover:text-brand-strong"
+                  >
+                    Open YouTube composer
+                    <ArrowRight className="size-3.5" aria-hidden />
+                  </Link>
+                </div>
+              ) : !youtube.configured ? (
+                <div className="mt-2">
+                  <p className="text-[12px] font-medium">
+                    YouTube app setup is still pending
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to the
+                    server&apos;s{" "}
+                    <span className="font-mono text-[10.5px]">.env.local</span>{" "}
+                    and restart it.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-2">
+                  <p className="text-[12px] font-medium">Not connected yet</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    Connect your Google channel to publish videos from the
+                    workbench.
+                  </p>
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    onClick={youtube.connect}
+                    disabled={youtube.connecting}
+                    className="mt-3 h-8 rounded-[7px] px-3 text-[11.5px]"
+                  >
+                    {youtube.connecting ? "Redirecting…" : "Connect YouTube"}
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.13em] text-muted-foreground">
+                What the adapter supports
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <Capability label="Text posts" />
+                <Capability label="Single photo" />
+                <Capability label="Video" on />
+                <Capability label="Carousel" />
+                <Capability label="Scheduled publishing" on />
+              </div>
+            </div>
+          </div>
+        </section>
+
         {DESIGNED.map((channel) => (
           <section
             key={channel.platform}
@@ -579,7 +730,15 @@ export default function AccountsPage() {
                         : instagram.connected
                           ? "Live"
                           : "App Review"
-                      : row.gate;
+                      : row.channel === "YouTube"
+                        ? youtube.loading
+                          ? "Checking"
+                          : youtube.unreachable
+                            ? "Unavailable"
+                            : youtube.connected
+                              ? "Live"
+                              : "Verification"
+                        : row.gate;
 
                   return (
                     <tr

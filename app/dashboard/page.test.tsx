@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { useInstagramConnection } from "@/components/instagram-connection";
+import type { useYouTubeConnection } from "@/components/youtube-connection";
 
 let instagramConnection: ReturnType<typeof useInstagramConnection> = {
   loading: false,
@@ -15,6 +16,25 @@ let instagramConnection: ReturnType<typeof useInstagramConnection> = {
   pageId: "page1",
   reason: null,
   detail: null,
+  connect: vi.fn(),
+  refresh: vi.fn(),
+};
+
+let youtubeConnection: ReturnType<typeof useYouTubeConnection> = {
+  loading: false,
+  connecting: false,
+  refreshing: false,
+  configured: true,
+  connected: true,
+  unreachable: false,
+  account: { id: "UC1", name: "TECH BUZZ" },
+  scopes: [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+  ],
+  hasRefresh: true,
+  tokenExpiresAt: null,
+  connectedAt: null,
   connect: vi.fn(),
   refresh: vi.fn(),
 };
@@ -61,6 +81,10 @@ vi.mock("@/components/instagram-connection", () => ({
   useInstagramConnection: () => instagramConnection,
 }));
 
+vi.mock("@/components/youtube-connection", () => ({
+  useYouTubeConnection: () => youtubeConnection,
+}));
+
 vi.mock("@/lib/auth-client", () => ({
   authClient: { useSession: () => ({ data: null }) },
 }));
@@ -86,6 +110,24 @@ beforeEach(() => {
     pageId: "page1",
     reason: null,
     detail: null,
+    connect: vi.fn(),
+    refresh: vi.fn(),
+  };
+  youtubeConnection = {
+    loading: false,
+    connecting: false,
+    refreshing: false,
+    configured: true,
+    connected: true,
+    unreachable: false,
+    account: { id: "UC1", name: "TECH BUZZ" },
+    scopes: [
+      "https://www.googleapis.com/auth/youtube.upload",
+      "https://www.googleapis.com/auth/youtube.readonly",
+    ],
+    hasRefresh: true,
+    tokenExpiresAt: null,
+    connectedAt: null,
     connect: vi.fn(),
     refresh: vi.fn(),
   };
@@ -121,6 +163,17 @@ describe("Dashboard Instagram channel", () => {
     const channels = screen.getByRole("heading", { name: "Channels" }).closest("section")!;
     const channel = within(channels).getByText("Instagram").parentElement!.parentElement!;
     expect(within(channel).getByText("Live")).toBeInTheDocument();
+    expect(within(channel).queryByText("Designed")).not.toBeInTheDocument();
+  });
+
+  it("shows Live for YouTube when the channel is connected", async () => {
+    render(<DashboardPage />);
+    await screen.findByText("No activity yet");
+
+    const channels = screen.getByRole("heading", { name: "Channels" }).closest("section")!;
+    const channel = within(channels).getByText("YouTube").parentElement!.parentElement!;
+    expect(within(channel).getByText("Live")).toBeInTheDocument();
+    expect(within(channel).getByText("TECH BUZZ")).toBeInTheDocument();
     expect(within(channel).queryByText("Designed")).not.toBeInTheDocument();
   });
 

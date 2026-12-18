@@ -35,6 +35,10 @@ type YouTubeConnectionValue = {
   connected: boolean;
   unreachable: boolean;
   account: YouTubeAccountInfo | null;
+  scopes: string[];
+  hasRefresh: boolean;
+  tokenExpiresAt: string | null;
+  connectedAt: string | null;
   connect: () => void;
   refresh: () => void;
 };
@@ -179,6 +183,10 @@ export function YouTubeConnectionProvider({
       connected: Boolean(status?.connected),
       unreachable,
       account: status?.account ?? null,
+      scopes: status?.scopes ?? [],
+      hasRefresh: status?.hasRefresh ?? false,
+      tokenExpiresAt: status?.tokenExpiresAt ?? null,
+      connectedAt: status?.connectedAt ?? null,
       connect,
       refresh,
     }),
