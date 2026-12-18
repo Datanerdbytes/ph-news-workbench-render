@@ -606,6 +606,7 @@ async function openComposer() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   overlayProps.length = 0;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -724,6 +725,28 @@ describe("ComposePage mute audio", () => {
   // stretch a render past the 5s default. Nothing here waits on the clock.
   beforeAll(() => vi.setConfig({ testTimeout: 20_000 }));
   afterAll(() => vi.resetConfig());
+
+  it("restores a pasted script after refresh without saving a draft", async () => {
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "My pasted script survives refresh." },
+    });
+    // Debounced autosave lands in localStorage under the story's key.
+    await waitFor(() =>
+      expect(window.localStorage.getItem("ph-draft-text:1")).toContain(
+        "My pasted script survives refresh.",
+      ),
+    );
+
+    cleanup();
+    await openComposer();
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value,
+      ).toBe("My pasted script survives refresh."),
+    );
+  });
 
   async function publishDraft() {
     fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {

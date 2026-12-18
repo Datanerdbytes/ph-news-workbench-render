@@ -36,6 +36,11 @@ import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { useVideoProjectDraft, type VideoDraftData } from '@/lib/videos/use-video-project-draft';
 import { parseTimelineSnapshot, sameVideoFile } from '@/lib/videos/project-storage';
+import {
+  readScriptAutosave,
+  shouldPreferScriptAutosave,
+  writeScriptAutosave,
+} from '@/lib/compose/script-autosave';
 import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
@@ -1236,8 +1241,29 @@ function ComposeWorkspace() {
   // Selecting a story resets the editor and picks up its saved draft.
   const selectedId = selected?.id;
   const lastLoadedIdRef = useRef<number | null>(null);
+  const [draftLoadedForId, setDraftLoadedForId] = useState<number | null>(null);
+
+  // A locally autosaved script newer than the server draft wins over it:
+  // the server draft only changes on Draft-post generation, so anything
+  // typed/pasted afterwards exists only here and in this browser.
+  function applyScriptAutosave(
+    item: QueueItem,
+    serverText: string | null,
+    serverCreatedAtMs: number,
+  ): boolean {
+    if (typeof window === 'undefined') return false;
+    const local = readScriptAutosave(window.localStorage, item.id);
+    if (!local || !shouldPreferScriptAutosave(local, serverCreatedAtMs)) return false;
+    if (local.text === serverText) return false;
+    setDraft(local.text);
+    if (local.text.trim()) setLanguage(detectDraftLanguage(local.text));
+    return true;
+  }
+
   const loadSavedDraft = useCallback(async (item: QueueItem) => {
     setDraftLoadFailed(false);
+    let serverText: string | null = null;
+    let serverCreatedAtMs = Number.NaN;
     try {
       const res = await fetch(`/api/drafts/${item.draft_id}`, {
         cache: 'no-store',
@@ -1248,12 +1274,9 @@ function ComposeWorkspace() {
       }
       const data = await res.json();
       if (selectionRef.current !== item.id) return;
-      if (typeof data.text === 'string') {
-        setDraft(data.text);
-        // The drafts table doesn't store which language a draft was written
-        // in. Infer it from the text so Regenerate keeps the draft's language
-        // instead of falling back to the page default.
-        if (data.text.trim()) setLanguage(detectDraftLanguage(data.text));
+      if (typeof data.text === 'string') serverText = data.text;
+      if (typeof data.created_at === 'string') {
+        serverCreatedAtMs = Date.parse(data.created_at);
       }
       if (typeof data.input_tokens === 'number') {
         setStats({
@@ -1265,8 +1288,38 @@ function ComposeWorkspace() {
     } catch {
       // Selection still works; flag it so the editor isn't mistaken for "no draft yet".
       setDraftLoadFailed(true);
+    } finally {
+      if (selectionRef.current === item.id) {
+        setDraftLoadedForId(item.id);
+        if (applyScriptAutosave(item, serverText, serverCreatedAtMs)) {
+          setDraftLoadFailed(false);
+        } else if (serverText !== null) {
+          setDraft(serverText);
+          // The drafts table doesn't store which language a draft was written
+          // in. Infer it from the text so Regenerate keeps the draft's language
+          // instead of falling back to the page default.
+          if (serverText.trim()) setLanguage(detectDraftLanguage(serverText));
+        }
+      }
     }
+     
   }, []);
+
+  // Autosave the script text per story (debounced) so a refresh does not
+  // lose pasted/typed text that was never saved as a server draft. Gated
+  // on the story's initial load having settled (draftLoadedForId) so the
+  // mount-time empty state cannot overwrite a stored script.
+  useEffect(() => {
+    if (selectedId == null || draftLoadedForId !== selectedId) return;
+    const timer = setTimeout(() => {
+      try {
+        writeScriptAutosave(window.localStorage, selectedId, draft);
+      } catch {
+        // Storage full/blocked: the script simply stays unsaved locally.
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [draft, selectedId, draftLoadedForId]);
 
   /**
    * User-initiated video removal/clear (Phase 4 polish). Guard the explicit
@@ -2000,6 +2053,10 @@ function ComposeWorkspace() {
       setDraftLoadFailed(false);
     }
     if (selected?.draft_id) void loadSavedDraft(selected);
+    else if (selected) {
+      setDraftLoadedForId(selected.id);
+      applyScriptAutosave(selected, null, Number.NaN);
+    }
     // applyVideoFile is part of this reset; the story and avatar callbacks are
     // stable, and this effect intentionally runs only for a new selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
