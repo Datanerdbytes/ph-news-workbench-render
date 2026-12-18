@@ -470,6 +470,7 @@ function ComposeWorkspace() {
   // instantly "stale" against post-refresh defaults. Cleared on sync or
   // when leaving Avatar mode, so later manual selection changes stand.
   const avatarSelectionSyncPendingRef = useRef(false);
+  const prevSpeechTextRef = useRef('');
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
@@ -538,6 +539,13 @@ function ComposeWorkspace() {
   useEffect(() => {
     avatarJobRef.current = avatarJob;
   }, [avatarJob]);
+  // Latest draft text for callbacks captured by stable useCallbacks (the
+  // draft-restore path calls refreshAvatarJobs from a []-deps closure
+  // whose `draft` state would still be the initial empty render).
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   useEffect(() => {
     setTransparencySupported(supportsTransparentAvatarPreview());
   }, []);
@@ -551,7 +559,7 @@ function ComposeWorkspace() {
       subtitlesEnabled &&
       narrationMode === 'avatar' &&
       avatarJob?.status === 'completed' &&
-      avatarJob.publishState === 'ready';
+      (avatarJob.publishState === 'ready' || avatarJob.publishState === 'published');
 
     if (!shouldFetch) {
       // Schedule the reset asynchronously so React Compiler can memoize safely.
@@ -923,7 +931,22 @@ function ComposeWorkspace() {
         throw new Error(data?.error ?? 'Avatar jobs could not be loaded.');
       }
       if (requestId !== avatarSequence.current) return null;
-      const preferred = preferredAvatarJob(data as PublicAvatarJob[]);
+      const jobs = data as PublicAvatarJob[];
+      let preferred = preferredAvatarJob(jobs);
+      if (!preferred) {
+        // preferredAvatarJob only keeps active/ready jobs, which excludes
+        // the job an earlier publish already used — exactly the one a
+        // re-edit of the same story needs back after a refresh. Adopt a
+        // completed+published job whose script is the current draft text.
+        const currentText = normalizeSpeechText(draftRef.current);
+        preferred =
+          jobs.find(
+            (job) =>
+              job.status === 'completed' &&
+              job.publishState === 'published' &&
+              job.text === currentText,
+          ) ?? null;
+      }
       updateAvatarJob(preferred);
       if (preferred) setAvatarTransparent(preferred.hasAlpha);
       setAvatarError('');
@@ -982,7 +1005,14 @@ function ComposeWorkspace() {
       narrationMode !== 'avatar' ||
       !text ||
       isAvatarJobActive(previous) ||
-      (previous !== null && previous.publishState !== 'ready') ||
+      (previous !== null &&
+        !(
+          previous.text === text &&
+          previous.avatarId === avatarId &&
+          previous.voiceId === avatarVoiceId &&
+          previous.speed === speechSpeed &&
+          previous.hasAlpha === avatarTransparent
+        )) ||
       avatarAction ||
       avatarAbortRef.current ||
       editorLockedRef.current ||
@@ -1092,7 +1122,7 @@ function ComposeWorkspace() {
     if (
       !job ||
       isAvatarJobActive(job) ||
-      job.publishState !== 'ready' ||
+      job.publishState === 'scheduled' ||
       avatarAction ||
       avatarAbortRef.current ||
       editorLockedRef.current
@@ -2460,7 +2490,7 @@ function ComposeWorkspace() {
   const avatarReady = Boolean(
     narrationMode === 'avatar' &&
       avatarJob?.status === 'completed' &&
-      avatarJob.publishState === 'ready' &&
+      (avatarJob.publishState === 'ready' || avatarJob.publishState === 'published') &&
       avatarJob.videoUrl &&
       !avatarStale &&
       !avatarAction,
@@ -2478,7 +2508,7 @@ function ComposeWorkspace() {
     if (
       !avatarJob ||
       avatarJob.status !== 'completed' ||
-      avatarJob.publishState !== 'ready' ||
+      (avatarJob.publishState !== 'ready' && avatarJob.publishState !== 'published') ||
       avatarJob.text !== speechText
     ) {
       return;
@@ -2501,7 +2531,7 @@ function ComposeWorkspace() {
     if (
       !avatarJob ||
       avatarJob.status !== 'completed' ||
-      avatarJob.publishState !== 'ready' ||
+      (avatarJob.publishState !== 'ready' && avatarJob.publishState !== 'published') ||
       avatarJob.text !== speechText
     ) {
       return;
@@ -2512,6 +2542,23 @@ function ComposeWorkspace() {
     setSpeechSpeed(avatarJob.speed);
     setAvatarTransparent(avatarJob.hasAlpha);
   }, [avatarJob, speechText]);
+
+  // A legacy restore fetches jobs immediately, but the story text may not
+  // have loaded yet — and the published-job fallback in refreshAvatarJobs
+  // matches on that text. Retry once when the text first lands so a
+  // text-matched published job is not missed due to fetch ordering.
+  useEffect(() => {
+    const previous = prevSpeechTextRef.current;
+    prevSpeechTextRef.current = speechText;
+    if (
+      previous === '' &&
+      speechText !== '' &&
+      legacyAvatarCandidateRef.current &&
+      !avatarJob
+    ) {
+      void refreshAvatarJobs();
+    }
+  }, [speechText, avatarJob]);
 
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no
@@ -2625,7 +2672,10 @@ function ComposeWorkspace() {
         'Regenerate the avatar for the updated draft or settings';
     else if (!avatarJob)
       narrationUnavailableReason = 'Generate the avatar video before publishing';
-    else if (avatarJob.publishState !== 'ready')
+    else if (
+      avatarJob.publishState !== 'ready' &&
+      avatarJob.publishState !== 'published'
+    )
       narrationUnavailableReason =
         avatarJob.publishState === 'scheduled'
           ? 'This avatar is already attached to a scheduled post'

@@ -958,6 +958,87 @@ describe("ComposePage mute audio", () => {
     ).toBe("en-PH-JamesNeural");
   });
 
+  it("resurrects a published avatar job when Avatar mode is chosen", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Reuse my published avatar.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Reuse my published avatar." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+  });
+
+  it("resurrects a published avatar for a legacy draft when the script matches", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Legacy published avatar.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Legacy published avatar." },
+    });
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["restored"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+  });
+
   it("offers to resume a saved video edit that was not auto-restored", async () => {
     const savedFile = new File(["saved"], "saved.mp4", { type: "video/mp4" });
     savedDraftMock.mockReturnValue({
