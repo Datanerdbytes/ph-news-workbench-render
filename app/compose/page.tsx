@@ -464,6 +464,12 @@ function ComposeWorkspace() {
   // re-apply; when one is restored this flags a one-shot attempt to adopt
   // the matching ready job once it (and the story text) have loaded.
   const legacyAvatarCandidateRef = useRef(false);
+  // Set when Avatar mode is entered (manually or via legacy restore): the
+  // next ready job whose script matches the composer text lends its
+  // selections (avatar/voice/speed/transparency) so the job is not
+  // instantly "stale" against post-refresh defaults. Cleared on sync or
+  // when leaving Avatar mode, so later manual selection changes stand.
+  const avatarSelectionSyncPendingRef = useRef(false);
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
@@ -743,6 +749,7 @@ function ComposeWorkspace() {
 
   function changeNarrationMode(mode: NarrationMode) {
     setNarrationMode(mode);
+    avatarSelectionSyncPendingRef.current = mode === 'avatar';
     if (mode !== 'voice') clearVoiceOver();
     if (mode === 'avatar') void refreshAvatarJobs();
   }
@@ -957,6 +964,7 @@ function ComposeWorkspace() {
   function beginLegacyAvatarRestore(draft: VideoDraftData) {
     if (draft.avatarSession) return;
     legacyAvatarCandidateRef.current = true;
+    avatarSelectionSyncPendingRef.current = true;
     void refreshAvatarJobs();
   }
 
@@ -2482,6 +2490,28 @@ function ComposeWorkspace() {
     setSpeechSpeed(avatarJob.speed);
     setAvatarTransparent(avatarJob.hasAlpha);
   }, [avatarJob, speechText, narrationMode]);
+
+  // Selection sync on entering Avatar mode (see the pending ref): a ready
+  // job whose script still matches the composer text lends its selections,
+  // so post-refresh defaults don't instantly mark it stale. Script
+  // mismatches stay stale on purpose — the avatar genuinely no longer
+  // matches the draft and must be regenerated.
+  useEffect(() => {
+    if (!avatarSelectionSyncPendingRef.current) return;
+    if (
+      !avatarJob ||
+      avatarJob.status !== 'completed' ||
+      avatarJob.publishState !== 'ready' ||
+      avatarJob.text !== speechText
+    ) {
+      return;
+    }
+    avatarSelectionSyncPendingRef.current = false;
+    setAvatarId(avatarJob.avatarId);
+    setAvatarVoiceId(avatarJob.voiceId);
+    setSpeechSpeed(avatarJob.speed);
+    setAvatarTransparent(avatarJob.hasAlpha);
+  }, [avatarJob, speechText]);
 
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no

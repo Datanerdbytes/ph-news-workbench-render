@@ -921,6 +921,43 @@ describe("ComposePage mute audio", () => {
     ).toBe("en-PH-JamesNeural");
   });
 
+  it("syncs avatar selections from the ready job when Avatar mode is chosen", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Sync selections on switch.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Sync selections on switch." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
+  });
+
   it("offers to resume a saved video edit that was not auto-restored", async () => {
     const savedFile = new File(["saved"], "saved.mp4", { type: "video/mp4" });
     savedDraftMock.mockReturnValue({

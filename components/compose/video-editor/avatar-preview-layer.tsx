@@ -12,6 +12,9 @@ const DEFAULT_AVATAR_ASPECT = 16 / 9;
  * The avatar composites above the footage, texts,
  * and captions. Playback follows the shared playhead; the layer hides once the
  * avatar runs past its own duration, matching the bake's ended handling.
+ * The preview is deliberately unmuted — the bake mixes the avatar's audio
+ * under the footage, and the editor preview should sound like it (the
+ * A-roll mute toggle silences only the footage).
  */
 export function AvatarPreviewLayer({
   avatarUrl,
@@ -67,7 +70,6 @@ export function AvatarPreviewLayer({
         src={preview.url}
         playsInline
         preload="auto"
-        muted
         onLoadedMetadata={(event) => {
           const video = event.currentTarget;
           const source = video.videoWidth / video.videoHeight;

@@ -611,6 +611,21 @@ describe("VideoEditor", () => {
     expect(layer).toBeDefined();
   });
 
+  it("plays the talking-avatar preview audio (not muted)", async () => {
+    render(
+      <VideoEditor
+        {...props({
+          avatarUrl: "blob:avatar",
+          avatarPlacement: { x: 0.63, y: 0.63, width: 0.34 },
+        })}
+      />,
+    );
+    const video = (await screen.findByLabelText(
+      "Talking avatar preview",
+    )) as HTMLVideoElement;
+    expect(video.muted).toBe(false);
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();
