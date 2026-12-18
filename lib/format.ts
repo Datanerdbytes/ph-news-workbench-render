@@ -43,6 +43,15 @@ export function formatDateTime(input: string | Date): string {
 
 export function imageSrc(url: string): string {
   if (url.startsWith("http") || url.startsWith("data:")) return url;
+  // Local-driver staged files are not dereferenceable by the browser; route
+  // them through the authenticated storage-files endpoint instead.
+  if (url.startsWith("local-staged://")) {
+    const key = url.slice("local-staged://".length);
+    return `/api/storage-files/${key
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/")}`;
+  }
   return `data:image/png;base64,${url}`;
 }
 

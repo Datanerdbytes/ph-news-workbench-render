@@ -5,13 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { buildNarrationCaptionCues } from "@/lib/narration-captions";
+import {
+  buildNarrationCaptionCues,
+  normalizeCaptionFontScale,
+} from "@/lib/narration-captions";
 import { parseFfmpegOutTimeSeconds, probeVideoDurationSeconds } from "@/lib/reels/media";
 import {
   deleteStagedBlobs,
   stageServerFile,
   stagedFileToTempFile,
 } from "@/lib/storage";
+import { StorageStageError } from "@/lib/storage-stage-error";
 import { synthesizeWorkspaceSpeech } from "@/lib/tts/synthesize";
 import { TtsError } from "@/lib/tts/shared";
 import type { TtsWordBoundary } from "@/lib/tts/boundaries";
@@ -57,6 +61,9 @@ function safeCaptionError(error: unknown): {
       message: error.message,
       retryable: error.status === 429 || error.status >= 500,
     };
+  }
+  if (error instanceof StorageStageError) {
+    return { message: error.message, retryable: error.retryable };
   }
   return {
     message: "The captioned video could not be rendered. Please try again.",
@@ -119,6 +126,7 @@ type RenderBatchArgs = {
   times: number[];
   cues: NarrationCaptionCue[];
   styleId: string;
+  fontScale: number;
   width: number;
   height: number;
 };
@@ -541,6 +549,9 @@ export async function processAvatarCaptionJob(
           times,
           cues,
           styleId: job.caption_style_id,
+          fontScale: normalizeCaptionFontScale(
+            job.caption_font_scale ?? undefined,
+          ),
           width,
           height,
         },

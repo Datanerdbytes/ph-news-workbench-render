@@ -25,6 +25,7 @@ import {
   type PublishResult,
 } from '@/components/publishing/publish-page';
 import { resolveScheduledFor } from '@/lib/publishing/schedule';
+import { imageSrc } from '@/lib/format';
 
 const MAX_IMAGES = 10;
 // Facebook rejects album photos above 10 MB — reject them here with a clear
@@ -240,7 +241,7 @@ export default function PhotosPage() {
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={source}
+              src={imageSrc(source)}
               alt={`Selected image ${index + 1}`}
               className="h-full w-full object-cover"
             />

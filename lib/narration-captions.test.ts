@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildNarrationCaptionCues,
+  captionFontSize,
   drawNarrationCaptions,
+  normalizeCaptionFontScale,
   getActiveNarrationCaption,
   getNarrationCaptionStyle,
 } from "./narration-captions";
@@ -246,6 +248,24 @@ describe("caption styles", () => {
     // The single visible word is centered, not parked at the start of the
     // full line's width.
     expect(drawn[0].x).toBe(1080 / 2);
+  });
+
+  it("normalizeCaptionFontScale defaults and clamps to the slider range", () => {
+    expect(normalizeCaptionFontScale()).toBe(1);
+    expect(normalizeCaptionFontScale(null)).toBe(1);
+    expect(normalizeCaptionFontScale(undefined)).toBe(1);
+    expect(normalizeCaptionFontScale(1.5)).toBe(1.5);
+    expect(normalizeCaptionFontScale(Number.NaN)).toBe(1);
+    expect(normalizeCaptionFontScale(99)).toBe(2);
+    expect(normalizeCaptionFontScale(0.01)).toBe(0.6);
+  });
+
+  it("captionFontSize scales with the width proportion and clamps the scale", () => {
+    expect(captionFontSize(1920)).toBe(67);
+    expect(captionFontSize(1920, 1.5)).toBe(Math.round(1920 * 0.035 * 1.5));
+    expect(captionFontSize(1920, 99)).toBe(Math.round(1920 * 0.035 * 2));
+    expect(captionFontSize(1920, 0.01)).toBe(Math.round(1920 * 0.035 * 0.6));
+    expect(captionFontSize(0)).toBe(1);
   });
 
   it("wave lifts the active word above the baseline", () => {

@@ -4,7 +4,12 @@ const COMPOSITE_PATH = "/compose/avatars";
 
 export function isAvatarCompositeUrl(avatarJobId: string, url: string): boolean {
   try {
-    const pathname = decodeURIComponent(new URL(url).pathname);
+    // local-staged:// URLs carry no authority: the URL parser treats the
+    // key's first segment ("compose") as a hostname and drops it from the
+    // pathname, so rebuild the path from the key instead.
+    const pathname = url.startsWith("local-staged://")
+      ? decodeURIComponent(`/${url.slice("local-staged://".length)}`)
+      : decodeURIComponent(new URL(url).pathname);
     return pathname.includes(`${COMPOSITE_PATH}/${avatarJobId}/`);
   } catch {
     return false;

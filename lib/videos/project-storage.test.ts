@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   serializeTimeline,
   parseTimelineSnapshot,
+  sameVideoFile,
   TIMELINE_SNAPSHOT_VERSION,
   type TimelineSnapshot,
 } from "./project-storage";
@@ -58,6 +59,36 @@ function makeTimeline(): EditorTimeline {
   };
 }
 
+describe("sameVideoFile", () => {
+  const file = (
+    name: string,
+    content: string,
+    overrides: { type?: string; lastModified?: number } = {},
+  ) =>
+    new File([content], name, {
+      type: overrides.type ?? "video/mp4",
+      lastModified: overrides.lastModified ?? 1700000000000,
+    });
+
+  it("matches the same file picked again (name, size, type, modified)", () => {
+    expect(sameVideoFile(file("a.mp4", "x"), file("a.mp4", "x"))).toBe(true);
+  });
+
+  it("rejects different size, name, type, or modified time", () => {
+    const base = file("a.mp4", "x");
+    expect(sameVideoFile(base, file("a.mp4", "xx"))).toBe(false);
+    expect(sameVideoFile(base, file("b.mp4", "x"))).toBe(false);
+    expect(sameVideoFile(base, file("a.mp4", "x", { type: "video/quicktime" }))).toBe(false);
+    expect(sameVideoFile(base, file("a.mp4", "x", { lastModified: 1700000000001 }))).toBe(false);
+  });
+
+  it("matches when one side has no recorded modified time", () => {
+    const unknown = file("a.mp4", "x");
+    Object.defineProperty(unknown, "lastModified", { value: 0, configurable: true });
+    expect(sameVideoFile(file("a.mp4", "x"), unknown)).toBe(true);
+  });
+});
+
 describe("serializeTimeline", () => {
   it("captures segments, B-roll files, and texts with style fields", () => {
     const timeline = makeTimeline();
@@ -72,6 +103,82 @@ describe("serializeTimeline", () => {
     expect(snap.texts[0].fontFamily).toBe("Georgia");
     expect(snap.texts[0].backgroundColor).toBe("#000000");
     expect(snap.texts[0].align).toBe("left");
+  });
+
+  it("round-trips A-roll mute, image clips, and track order", () => {
+    const imageFile = new File(["img"], "still.jpg", { type: "image/jpeg" });
+    const timeline: EditorTimeline = {
+      ...makeTimeline(),
+      aRoll: { trim: null, muted: true },
+      images: [
+        {
+          id: "img-bg",
+          file: imageFile,
+          previewUrl: "blob:still",
+          startSec: 2,
+          durationSec: 6,
+          role: "background",
+        },
+        {
+          id: "img-ov",
+          file: imageFile,
+          previewUrl: "blob:still2",
+          startSec: 4,
+          durationSec: 3,
+          role: "overlay",
+          x: 0.7,
+          y: 0.6,
+          width: 0.4,
+          height: 0.3,
+        },
+      ],
+      trackOrder: ["text", "broll", "image", "avatar"],
+    };
+    const snap = serializeTimeline(timeline);
+    expect(snap.aRoll.muted).toBe(true);
+    expect(snap.images).toHaveLength(2);
+    expect("previewUrl" in snap.images[0]).toBe(false);
+    expect(snap.trackOrder).toEqual(["text", "broll", "image", "avatar"]);
+
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...snap,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.aRoll.muted).toBe(true);
+    expect(parsed!.images).toHaveLength(2);
+    expect(parsed!.images![0].role).toBe("background");
+    expect(parsed!.images![0].file).toBeInstanceOf(File);
+    expect(parsed!.images![0].previewUrl).toMatch(/^blob:/);
+    expect(parsed!.images![1]).toMatchObject({
+      role: "overlay",
+      x: 0.7,
+      width: 0.4,
+    });
+    expect(parsed!.trackOrder).toEqual(["text", "broll", "image", "avatar"]);
+  });
+
+  it("round-trips B-roll clip mute", () => {
+    const base = makeTimeline();
+    const timeline: EditorTimeline = {
+      ...base,
+      bRoll: [
+        { ...base.bRoll[0], muted: true },
+        { ...base.bRoll[0], id: "b2", file: makeFile("waves.mp4") },
+      ],
+    };
+    const snap = serializeTimeline(timeline);
+    expect(snap.bRoll[0].muted).toBe(true);
+    expect(snap.bRoll[1].muted).toBeUndefined();
+
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...snap,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.bRoll).toHaveLength(2);
+    expect(parsed!.bRoll[0].muted).toBe(true);
+    expect(parsed!.bRoll[1].muted).toBeUndefined();
   });
 
   it("serializes the empty timeline to an empty snapshot", () => {

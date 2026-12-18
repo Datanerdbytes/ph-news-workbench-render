@@ -53,7 +53,7 @@ export async function resolveInstagramAccount(
     return { ok: false, reason: 'not_connected', detail: null };
   }
 
-  const scopes = (row.scopes ?? '').split(',').filter(Boolean);
+  const scopes = (row.scopes ?? '').split(/[,\s]+/).filter(Boolean);
   const missing = REQUIRED_INSTAGRAM_SCOPES.filter((scope) => !scopes.includes(scope));
   if (missing.length) {
     return { ok: false, reason: 'scope_missing', detail: missing.join(' + ') };

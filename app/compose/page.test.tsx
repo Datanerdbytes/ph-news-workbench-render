@@ -272,7 +272,11 @@ vi.mock("@/lib/videos/avatar-video", () => ({
 }));
 const { downloadMock } = vi.hoisted(() => ({ downloadMock: vi.fn() }));
 vi.mock("@/lib/videos/download", () => ({ downloadVideoFile: downloadMock }));
-const { videoDraftRestoreMock } = vi.hoisted(() => ({ videoDraftRestoreMock: vi.fn() }));
+const { videoDraftRestoreMock, savedDraftMock, applySavedDraftMock } = vi.hoisted(() => ({
+  videoDraftRestoreMock: vi.fn(),
+  savedDraftMock: vi.fn(() => null as unknown),
+  applySavedDraftMock: vi.fn(),
+}));
 vi.mock("@/lib/videos/use-video-project-draft", () => ({
   useVideoProjectDraft: (options: {
     onRestore: (draft: unknown) => void;
@@ -280,7 +284,13 @@ vi.mock("@/lib/videos/use-video-project-draft", () => ({
   }) => {
     // Capture the wiring so tests can drive a restore offer.
     videoDraftRestoreMock(options);
-    return { saveNow: vi.fn(), clearDraft: vi.fn(), restoreSettled: true };
+    return {
+      saveNow: vi.fn(),
+      clearDraft: vi.fn(),
+      restoreSettled: true,
+      savedDraft: savedDraftMock(),
+      applySavedDraft: applySavedDraftMock,
+    };
   },
 }));
 vi.mock("@/lib/stage-client", () => ({
@@ -390,17 +400,20 @@ vi.mock("@/components/compose/voice-over-panel", () => ({
 
 vi.mock("@/components/compose/talking-avatar-panel", () => ({
   TalkingAvatarPanel: ({
+    job,
     voiceId,
     speed,
     onVoiceChange,
     onGenerate,
   }: {
+    job: { id: string } | null;
     voiceId: TtsVoiceId;
     speed: number;
     onVoiceChange: (voiceId: TtsVoiceId) => void;
     onGenerate: () => void;
   }) => (
     <section aria-label="Talking avatar panel">
+      <output data-testid="avatar-job-id">{job?.id ?? ""}</output>
       <output data-testid="avatar-speed">{speed}</output>
       <button type="button" onClick={onGenerate}>
         Generate avatar
@@ -431,6 +444,7 @@ let workspace: {
 };
 let workspaceRequest: Promise<Response> | null;
 let queuedWorkspaceRequests: Promise<Response>[] = [];
+let synthesesList: unknown[] = [];
 
 function jsonResponse(payload: unknown, ok = true) {
   return { ok, json: async () => payload } as Response;
@@ -592,6 +606,7 @@ async function openComposer() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   overlayProps.length = 0;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -612,6 +627,7 @@ beforeEach(() => {
   };
   workspaceRequest = null;
   queuedWorkspaceRequests = [];
+  synthesesList = [];
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/items") {
@@ -640,7 +656,7 @@ beforeEach(() => {
     if (url === "/api/avatar/syntheses" && init?.method === "POST") {
       return readyAvatarResponse();
     }
-    if (url === "/api/avatar/syntheses") return jsonResponse([]);
+    if (url === "/api/avatar/syntheses") return jsonResponse(synthesesList);
     if (url === "/api/publish") {
       return jsonResponse({ page: { name: "Test Page" } });
     }
@@ -709,6 +725,28 @@ describe("ComposePage mute audio", () => {
   // stretch a render past the 5s default. Nothing here waits on the clock.
   beforeAll(() => vi.setConfig({ testTimeout: 20_000 }));
   afterAll(() => vi.resetConfig());
+
+  it("restores a pasted script after refresh without saving a draft", async () => {
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "My pasted script survives refresh." },
+    });
+    // Debounced autosave lands in localStorage under the story's key.
+    await waitFor(() =>
+      expect(window.localStorage.getItem("ph-draft-text:1")).toContain(
+        "My pasted script survives refresh.",
+      ),
+    );
+
+    cleanup();
+    await openComposer();
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value,
+      ).toBe("My pasted script survives refresh."),
+    );
+  });
 
   async function publishDraft() {
     fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
@@ -809,6 +847,428 @@ describe("ComposePage mute audio", () => {
       "Restored your video edits",
       expect.objectContaining({ description: expect.stringContaining("Recovered") }),
     );
+  });
+
+  it("restores the avatar session from a saved draft (mode, voice, speed)", async () => {
+    await openComposer();
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [
+            {
+              id: "t-restored",
+              text: "Restored caption",
+              startSec: 0,
+              endSec: 2,
+              x: 0.5,
+              y: 0.5,
+              fontScale: 0.05,
+              color: "#ffffff",
+            },
+          ],
+        },
+        avatarSession: {
+          avatarId: "meg-formal",
+          voiceId: "en-PH-JamesNeural",
+          speed: 1.5,
+          transparent: true,
+        },
+        savedAt: Date.now(),
+      });
+    });
+    // Avatar mode is back on (the mocked panel only renders in that mode),
+    // carrying the saved speed/voice instead of the defaults.
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5");
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+    );
+  });
+
+  it("resurrects the avatar from a legacy draft without a saved session", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Restore my avatar please.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Restore my avatar please." },
+    });
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    const file = new File(["restored"], "restored.mp4", { type: "video/mp4" });
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: file,
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+
+    // No avatarSession in this draft: the ready server job whose script
+    // matches the composer text is re-applied (mode + selections).
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5");
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
+  });
+
+  it("syncs avatar selections from the ready job when Avatar mode is chosen", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Sync selections on switch.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Sync selections on switch." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+    expect(
+      (panel.querySelector("select") as HTMLSelectElement | null)?.value,
+    ).toBe("en-PH-JamesNeural");
+  });
+
+  it("resurrects a published avatar job when Avatar mode is chosen", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Reuse my published avatar.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Reuse my published avatar." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+  });
+
+  it("resurrects a published avatar for a legacy draft when the script matches", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Legacy published avatar.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Legacy published avatar." },
+    });
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["restored"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+
+    const panel = await screen.findByLabelText("Talking avatar panel");
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+  });
+
+  it("resurrects a published avatar when the script text arrives after the draft", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Text arrives late.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    // Restore FIRST (draft text still the story's default), then set the
+    // composer text to the job's script — the refresh must be retried
+    // once the text lands, or the published job is missed forever.
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["restored"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Text arrives late." },
+    });
+
+    const panel = await screen.findByLabelText(
+      "Talking avatar panel",
+      {},
+      { timeout: 3000 },
+    );
+    await waitFor(() =>
+      expect(panel.querySelector('[data-testid="avatar-speed"]')?.textContent).toBe("1.5"),
+    );
+  });
+
+  it("fetches the avatar job when the script text lands after a session restore", async () => {
+    synthesesList = [
+      {
+        id: "avatar-published",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-JamesNeural",
+        speed: 1.5,
+        text: "Session job arrives late.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "published",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "" },
+    });
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["restored"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        avatarSession: {
+          avatarId: "meg-formal",
+          voiceId: "en-PH-JamesNeural",
+          speed: 1.5,
+          transparent: true,
+        },
+        savedAt: Date.now(),
+      });
+    });
+    // Let the restore-time fetch fully settle with empty draft text (in a
+    // real browser the API round-trip makes this ordering deterministic:
+    // the first fetch evaluates the text match against ""), then land the
+    // script text. The job fetch must be retried or the published job is
+    // missed and the editor never gets its avatar layer.
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url) === "/api/avatar/syntheses" && init?.method !== "POST",
+        ),
+      ).toBe(true),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Session job arrives late." },
+    });
+
+    const panel = await screen.findByLabelText(
+      "Talking avatar panel",
+      {},
+      { timeout: 3000 },
+    );
+    await waitFor(
+      () =>
+        expect(panel.querySelector('[data-testid="avatar-job-id"]')?.textContent).toBe(
+          "avatar-published",
+        ),
+      { timeout: 3000 },
+    );
+  });
+
+  it("offers to resume a saved video edit that was not auto-restored", async () => {
+    const savedFile = new File(["saved"], "saved.mp4", { type: "video/mp4" });
+    savedDraftMock.mockReturnValue({
+      version: 1,
+      videoFile: savedFile,
+      timeline: { aRoll: { trim: null }, bRoll: [], texts: [] },
+      savedAt: Date.now(),
+    });
+    applySavedDraftMock.mockClear();
+    try {
+      await openComposer();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Resume saved edit" }),
+      );
+      expect(applySavedDraftMock).toHaveBeenCalledTimes(1);
+    } finally {
+      savedDraftMock.mockReturnValue(null);
+      applySavedDraftMock.mockClear();
+    }
+  });
+
+  it("resumes saved edits when the same video is attached again", async () => {
+    const withModified = (file: File) => {
+      Object.defineProperty(file, "lastModified", {
+        value: 1700000000000,
+        configurable: true,
+      });
+      return file;
+    };
+    savedDraftMock.mockReturnValue({
+      version: 1,
+      videoFile: withModified(new File(["video"], "story.mp4", { type: "video/mp4" })),
+      timeline: {
+        aRoll: { trim: null, segments: undefined },
+        bRoll: [],
+        texts: [
+          {
+            id: "t-saved",
+            text: "Saved caption",
+            startSec: 0,
+            endSec: 2,
+            x: 0.5,
+            y: 0.5,
+            fontScale: 0.05,
+            color: "#ffffff",
+          },
+        ],
+      },
+      savedAt: Date.now(),
+    });
+    try {
+      await openComposer();
+      const input = document.querySelector<HTMLInputElement>("#compose-video");
+      expect(input).not.toBeNull();
+      fireEvent.change(input!, {
+        target: {
+          files: [withModified(new File(["video"], "story.mp4", { type: "video/mp4" }))],
+        },
+      });
+      await screen.findByRole("switch", { name: "Mute audio" });
+      const previewVideo = document.querySelector("video")!;
+      Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+      fireEvent.loadedMetadata(previewVideo);
+      // The saved timeline comes back instead of a reset: the clip reads edited.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Edit video \(edited\)/ })).toBeInTheDocument(),
+      );
+    } finally {
+      savedDraftMock.mockReturnValue(null);
+    }
   });
 
   it("asks for confirmation before removing a video that has edits", async () => {
@@ -2242,10 +2702,14 @@ describe("ComposePage slideshow animation preset", () => {
     fireEvent.change(screen.getByRole("combobox", { name: /Subtitle animation/ }), {
       target: { value: "wave" },
     });
+    fireEvent.change(screen.getByRole("slider", { name: /Subtitle size/ }), {
+      target: { value: "1.5" },
+    });
 
     await waitFor(() => {
       const last = overlayProps.at(-1)!;
       expect(last.captionStyleId).toBe("wave");
+      expect(last.captionFontScale).toBe(1.5);
       expect((last.audioRef as { current: unknown }).current).toBeInstanceOf(
         HTMLAudioElement,
       );
@@ -2259,6 +2723,7 @@ describe("ComposePage slideshow animation preset", () => {
       expect.objectContaining({
         narration: expect.any(Blob),
         captionStyleId: "wave",
+        captionFontScale: 1.5,
         captionCues: [
           expect.objectContaining({ startMs: 0, endMs: 1100 }),
           expect.objectContaining({ startMs: 1100, endMs: 1500 }),

@@ -13,13 +13,18 @@ import {
 export async function enqueueAvatarCaptionJob(
   avatarJobId: string,
   captionStyleId: NarrationCaptionStyleId,
+  captionFontScale?: number,
 ): Promise<PublicAvatarCaptionJob> {
   const response = await fetch(
     `/api/avatar/syntheses/${encodeURIComponent(avatarJobId)}/captions`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ captionStyleId }),
+      body: JSON.stringify(
+        captionFontScale === undefined
+          ? { captionStyleId }
+          : { captionStyleId, captionFontScale },
+      ),
       credentials: "same-origin",
       cache: "no-store",
     },

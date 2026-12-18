@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -63,6 +63,28 @@ type WorkspaceInfo = {
   youtubeTranscriptsEnabled: boolean;
 };
 
+type StorageInfo = {
+  driver: "local" | "blob" | "s3" | "hf";
+  totalBytes: number | null;
+  areas: Array<{ name: string; bytes: number }>;
+  trackedUploads: number;
+  reclaimable: { count: number; bytes: number | null };
+};
+
+const STORAGE_DRIVER_LABELS: Record<StorageInfo["driver"], string> = {
+  local: "This server's disk",
+  blob: "Vercel Blob",
+  s3: "S3-compatible storage",
+  hf: "Hugging Face dataset",
+};
+
+function formatStorageBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
 /** One control height for every field on the page. */
 const inputClass =
   "h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60";
@@ -99,6 +121,13 @@ const DESTRUCTIVE_ACTIONS: Record<DestructiveActionId, DestructiveAction> = {
     body: "The workspace will stop publishing and scheduling to this Page. You can reconnect it at any time.",
     confirmLabel: "Disconnect",
     busyLabel: "Disconnecting…",
+  },
+  "storage-cleanup": {
+    id: "storage-cleanup",
+    title: "Clean up unused uploads",
+    body: "This permanently deletes staged uploads that no post or job references.",
+    confirmLabel: "Clean up",
+    busyLabel: "Cleaning…",
   },
 };
 
@@ -833,6 +862,7 @@ export default function SettingsPage() {
     if (id === "assemblyai-key") return removeAssemblyAiKey();
     if (id === "elevenlabs-key") return removeElevenLabsKey();
     if (id === "transcript-key") return removeTranscriptApiKey();
+    if (id === "storage-cleanup") return cleanupStorage();
     // The shared connection hook reports its own outcome through a toast, so
     // there is nothing to rethrow here.
     return connection.disconnect();
@@ -859,6 +889,67 @@ export default function SettingsPage() {
           : current
       );
     }
+  }
+
+  // Local storage usage + manual cleanup. The report is owner-only
+  // server-side; the card itself only renders for owners too.
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [storageError, setStorageError] = useState(false);
+
+  const loadStorage = useCallback(async () => {
+    try {
+      const res = await fetch("/api/settings/storage", { cache: "no-store" });
+      if (!res.ok) throw new Error("load failed");
+      setStorageInfo((await res.json()) as StorageInfo);
+      setStorageError(false);
+    } catch {
+      setStorageError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (workspace?.role !== "owner") return;
+    void loadStorage();
+  }, [workspace?.role, loadStorage]);
+
+  async function cleanupStorage() {
+    const res = await fetch("/api/settings/storage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ minAgeHours: 0 }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      deleted?: unknown;
+      error?: unknown;
+    } | null;
+    if (!res.ok) {
+      throw new Error(
+        typeof data?.error === "string" ? data.error : "Cleanup failed.",
+      );
+    }
+    const deleted = typeof data?.deleted === "number" ? data.deleted : 0;
+    toast.success(`Deleted ${deleted} unused upload${deleted === 1 ? "" : "s"}`);
+    await loadStorage();
+  }
+
+  function askStorageCleanup() {
+    if (!storageInfo) return;
+    const { count, bytes } = storageInfo.reclaimable;
+    askDestructive({
+      ...DESTRUCTIVE_ACTIONS["storage-cleanup"],
+      body: (
+        <>
+          This permanently deletes {count} staged upload
+          {count === 1 ? "" : "s"} that no scheduled post, avatar job,
+          caption job, download, or voice-over references
+          {bytes !== null ? ` (~${formatStorageBytes(bytes)} on disk)` : ""}.
+          Unused uploads are also deleted automatically after 2 hours. A
+          video attached in a composer that has not been published or
+          scheduled yet counts as unused — re-attach it afterwards if
+          cleanup runs mid-edit. This cannot be undone.
+        </>
+      ),
+    });
   }
 
   /**
@@ -1297,6 +1388,82 @@ export default function SettingsPage() {
                 </div>
               </form>
             </SettingsCard>
+
+            {isOwner ? (
+              <SettingsCard
+                id="local-storage"
+                title="Local storage"
+                description="Disk usage for staged uploads and generated media on this server. Unused uploads are deleted automatically after 2 hours; cleanup here removes them immediately. Files live outside the database — back up the storage folder with it."
+                action={<OwnerOnlyBadge />}
+              >
+                {storageError ? (
+                  <p role="alert" className="text-[11px] leading-relaxed text-destructive">
+                    Couldn&apos;t load storage usage.
+                  </p>
+                ) : storageInfo ? (
+                  <>
+                    <dl className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-[11px] font-semibold">Storage driver</dt>
+                        <dd className="mt-0.5 text-[12.5px] font-medium">
+                          {STORAGE_DRIVER_LABELS[storageInfo.driver]}
+                        </dd>
+                      </div>
+                      {storageInfo.totalBytes !== null ? (
+                        <div>
+                          <dt className="text-[11px] font-semibold">Disk usage</dt>
+                          <dd className="mt-0.5 text-[12.5px] font-medium">
+                            {formatStorageBytes(storageInfo.totalBytes)} total
+                          </dd>
+                          {storageInfo.areas.length ? (
+                            <dd className="mt-0.5 text-[10.5px] text-muted-foreground">
+                              {storageInfo.areas
+                                .map(
+                                  (area) =>
+                                    `${area.name} ${formatStorageBytes(area.bytes)}`,
+                                )
+                                .join(", ")}
+                            </dd>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div>
+                        <dt className="text-[11px] font-semibold">Tracked uploads</dt>
+                        <dd className="mt-0.5 text-[12.5px] font-medium">
+                          {storageInfo.trackedUploads}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[11px] font-semibold">Unused uploads</dt>
+                        <dd className="mt-0.5 text-[12.5px] font-medium">
+                          {storageInfo.reclaimable.count} file
+                          {storageInfo.reclaimable.count === 1 ? "" : "s"}
+                          {storageInfo.reclaimable.bytes !== null
+                            ? ` · ${formatStorageBytes(storageInfo.reclaimable.bytes)} reclaimable`
+                            : ""}
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="mt-4 flex justify-end">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={storageInfo.reclaimable.count === 0}
+                        onClick={askStorageCleanup}
+                      >
+                        <Trash2 className="mr-1.5 size-3.5" aria-hidden />
+                        Clean up unused uploads
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Loading storage usage…
+                  </p>
+                )}
+              </SettingsCard>
+            ) : null}
           </div>
         )}
 

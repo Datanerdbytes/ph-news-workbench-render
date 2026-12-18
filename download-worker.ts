@@ -8,11 +8,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { neon } from "@neondatabase/serverless";
-import { createMultipartUploader, del, list } from "@vercel/blob";
+import { createMultipartUploader, list } from "@vercel/blob";
+import {
+  deleteStagedBlobs,
+  getStorageDriver,
+  listLocalStagedFiles,
+  stageLocalPath,
+} from "./lib/storage.ts";
 
 // Local companion to the hosted app: claims queued download_jobs rows from the
 // shared database, runs yt-dlp on this machine, and uploads the finished file
-// to Vercel Blob so the live app can serve it. Run with:
+// through the storage driver (Vercel Blob by default, local disk with
+// STORAGE_DRIVER=local) so the live app can serve it. Run with:
 //   node --env-file=.env.local download-worker.ts
 
 export const QUALITY_FORMATS: Record<string, string> = {
@@ -328,22 +335,30 @@ export async function removeSupersededBlobs(
   attemptNumber: number
 ): Promise<void> {
   try {
-    const doomed: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await list({ prefix, limit: 100, cursor });
-      for (const blob of page.blobs) {
-        if (blob.url === keepUrl) continue;
+    const blobs: Array<{ url: string; pathname: string }> = [];
+    if (getStorageDriver() === "local") {
+      blobs.push(...(await listLocalStagedFiles(prefix)));
+    } else {
+      let cursor: string | undefined;
+      do {
+        const page = await list({ prefix, limit: 100, cursor });
+        for (const blob of page.blobs) {
+          blobs.push({ url: blob.url, pathname: blob.pathname });
+        }
+        cursor = page.hasMore ? page.cursor : undefined;
+      } while (cursor);
+    }
+    const doomed = blobs
+      .filter((blob) => {
+        if (blob.url === keepUrl) return false;
         // Never delete a newer attempt, even if ownership changes during listing.
         const relative = blob.pathname.slice(prefix.length);
         const attempt = /^attempt-(\d+)\//.exec(relative);
-        if (attempt && Number(attempt[1]) > attemptNumber) continue;
-        doomed.push(blob.url);
-      }
-      cursor = page.hasMore ? page.cursor : undefined;
-    } while (cursor);
+        return !(attempt && Number(attempt[1]) > attemptNumber);
+      })
+      .map((blob) => blob.url);
     if (!doomed.length) return;
-    await del(doomed);
+    await deleteStagedBlobs(doomed);
   } catch (error) {
     logError(`Could not remove the superseded blobs under ${prefix}`, error);
   }
@@ -425,6 +440,9 @@ export async function uploadJobVideo(
   abortSignal?: AbortSignal
 ): Promise<{ url: string; pathname: string }> {
   const blobPath = `${prefix}attempt-${attemptNumber}/${blobFileName(fileName)}`;
+  if (getStorageDriver() === "local") {
+    return stageLocalPath(blobPath, filePath, abortSignal);
+  }
   const options = {
     access: "public" as const,
     contentType: contentTypeFor(fileName),
@@ -957,7 +975,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
           throw error;
         }
         if (entry.cancelled || !ownedAfterUpload) {
-          try { await del(blob.url); } catch (error) {
+          try { await deleteStagedBlobs([blob.url]); } catch (error) {
             logError(`Could not remove cancelled upload for ${job.id}`, error);
           }
           settled = true;
@@ -982,7 +1000,7 @@ export async function runJob(sql: Sql, job: ClaimedJob, active: Map<string, Acti
           logLine("info", `Done: ${uploadName} is in the cloud library.`);
         } else {
           // Only this attempt's unique upload can be removed safely.
-          try { await del(blob.url); } catch (error) {
+          try { await deleteStagedBlobs([blob.url]); } catch (error) {
             logError(`Could not remove stale upload for ${job.id}`, error);
           }
         }

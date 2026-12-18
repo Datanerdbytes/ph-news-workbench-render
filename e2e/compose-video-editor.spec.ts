@@ -214,7 +214,7 @@ test("compose opens the full-screen editor with aspect presets and tracks", asyn
 
   // Move A-roll before adding the B-roll overlay that will cover it.
   const aRollLayer = page.locator('[data-video-layer="A-roll"]');
-  const aRollControl = page.getByRole("button", { name: /A-roll layer/ });
+  const aRollControl = page.getByRole("button", { name: /^A-roll layer\. Drag to move;/ });
   const beforeMove = await aRollLayer.boundingBox();
   await aRollControl.focus();
   await page.keyboard.press("ArrowLeft");
@@ -243,7 +243,9 @@ test("compose opens the full-screen editor with aspect presets and tracks", asyn
   await page.mouse.move(handle.x + 90, handle.y + 90, { steps: 5 });
   await page.mouse.up();
   // A second drag on the B-roll is a separate undo gesture, not A-roll's.
-  const bRollControl = page.getByRole("button", { name: /B-roll layer/ });
+  // Anchored to the placement layer's full label: the timeline lane header
+  // buttons ("Reorder/Move B-roll layer …") also match a bare /B-roll layer/.
+  const bRollControl = page.getByRole("button", { name: /^B-roll layer\. Drag to move;/ });
   const beforeBRollMove = await bRollLayer.boundingBox();
   if (!beforeBRollMove) throw new Error("B-roll layer has no bounds");
   await bRollControl.focus();

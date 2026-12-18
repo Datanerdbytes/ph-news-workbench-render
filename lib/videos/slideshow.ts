@@ -15,6 +15,7 @@ import {
   type AvatarPlacement,
 } from './composition';
 import {
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -25,9 +26,9 @@ import {
   SLIDESHOW_HEIGHT,
   SLIDESHOW_WIDTH,
 } from './slideshow-presets';
+import { bakeOutputSize } from './bake';
+import type { VideoFrame } from './frame';
 
-const WIDTH = SLIDESHOW_WIDTH;
-const HEIGHT = SLIDESHOW_HEIGHT;
 const FPS = 30;
 
 export type NarratedSlideshowOptions = {
@@ -36,8 +37,16 @@ export type NarratedSlideshowOptions = {
   /** Timed narration words drawn after the photo motion and waveform. */
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  /** Subtitle size multiplier relative to the default 3.5% frame width. */
+  captionFontScale?: number;
   avatarUrl?: string;
   avatarPlacement?: AvatarPlacement;
+  /**
+   * Output frame (aspect preset + fit) from the editor. Without it the
+   * slideshow bakes at the legacy 1920×1080 design size; with it, the
+   * preset's social dimensions win exactly like the video bake.
+   */
+  frame?: VideoFrame;
   /** Draw the narration waveform pill over the photos (voice-over path only). */
   showWaveform?: boolean;
   /** Photo-motion preset id from slideshow-presets.ts (missing = straight cuts). */
@@ -48,6 +57,21 @@ export type NarratedSlideshowOptions = {
 };
 
 export { drawSlideshowImage } from './slideshow-presets';
+
+/**
+ * The clock captions are drawn against during an avatar slideshow bake.
+ * With an avatar, its element playhead is the clock the recorded audio runs
+ * on, so captions must follow it: wall-clock elapsed races ahead during any
+ * element stall (buffering, seek, main-thread jank during the realtime
+ * encode) and permanently offsets every later caption. Without an avatar
+ * (narration path) wall-clock elapsed from recorder start is the timeline.
+ */
+export function slideshowCaptionTimeSeconds(
+  avatarTime: number | null,
+  elapsed: number,
+): number {
+  return avatarTime ?? elapsed;
+}
 
 function loadImage(source: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -92,9 +116,16 @@ export async function bakeNarratedSlideshow(
     );
   }
 
+  const frameSize = bakeOutputSize(
+    options.frame,
+    SLIDESHOW_WIDTH,
+    SLIDESHOW_HEIGHT,
+  );
+  const width = frameSize.w;
+  const height = frameSize.h;
   const canvas = document.createElement('canvas');
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
+  canvas.width = width;
+  canvas.height = height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Canvas is unavailable.');
 
@@ -131,10 +162,10 @@ export async function bakeNarratedSlideshow(
     if (!options.captionCues?.length) return;
     drawingContext.save();
     drawNarrationCaptions(drawingContext, options.captionCues, elapsed * 1000, {
-      width: WIDTH,
-      height: HEIGHT,
-      // Match the video bake: the same proportion of the widescreen frame.
-      fontSize: Math.round(WIDTH * 0.035),
+      width,
+      height,
+      // Match the video bake: the same proportion of the frame width, scaled.
+      fontSize: captionFontSize(width, options.captionFontScale),
       styleId: options.captionStyleId,
     });
     drawingContext.restore();
@@ -188,13 +219,13 @@ export async function bakeNarratedSlideshow(
         );
       }
     }
-    context.clearRect(0, 0, WIDTH, HEIGHT);
+    context.clearRect(0, 0, width, height);
     drawSlideshowFrame(
       context,
       images,
       0,
       audioMix.duration,
-      { w: WIDTH, h: HEIGHT },
+      { w: width, h: height },
       options.presetId,
       { loop: options.loopPhotos },
     );
@@ -203,19 +234,21 @@ export async function bakeNarratedSlideshow(
         context,
         avatar,
         options.avatarPlacement ?? DEFAULT_AVATAR_PLACEMENT,
-        WIDTH,
-        HEIGHT,
+        width,
+        height,
       );
     }
     if (waveformPeaks) {
       drawNarrationWaveform(context, {
-        box: { w: WIDTH, h: HEIGHT },
+        box: { w: width, h: height },
         peaks: waveformPeaks,
         elapsed: 0,
         duration: audioMix.duration,
       });
     }
-    drawSlideshowCaptions(0);
+    drawSlideshowCaptions(
+      slideshowCaptionTimeSeconds(avatar?.currentTime ?? null, 0),
+    );
     recorder.start(250);
     if (hasAvatar) audioMix.startAvatar();
     else audioMix.startNarration();
@@ -267,13 +300,13 @@ export async function bakeNarratedSlideshow(
             do {
               lastFrameAt += minFrameMs;
             } while (now - lastFrameAt >= minFrameMs);
-            context.clearRect(0, 0, WIDTH, HEIGHT);
+            context.clearRect(0, 0, width, height);
             drawSlideshowFrame(
               context,
               images,
               elapsed,
               audioMix.duration,
-              { w: WIDTH, h: HEIGHT },
+              { w: width, h: height },
               options.presetId,
               { loop: options.loopPhotos },
             );
@@ -282,19 +315,24 @@ export async function bakeNarratedSlideshow(
                 context,
                 avatar,
                 options.avatarPlacement ?? DEFAULT_AVATAR_PLACEMENT,
-                WIDTH,
-                HEIGHT,
+                width,
+                height,
               );
             }
             if (waveformPeaks) {
               drawNarrationWaveform(context, {
-                box: { w: WIDTH, h: HEIGHT },
+                box: { w: width, h: height },
                 peaks: waveformPeaks,
                 elapsed,
                 duration: audioMix.duration,
               });
             }
-            drawSlideshowCaptions(elapsed);
+            drawSlideshowCaptions(
+              slideshowCaptionTimeSeconds(
+                avatar ? avatarPlayhead : null,
+                elapsed,
+              ),
+            );
             options.onProgress?.(Math.min(1, elapsed / audioMix.duration));
           }
           finishIfReady();

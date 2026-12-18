@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bakeNarratedSlideshow,
   drawSlideshowImage,
+  slideshowCaptionTimeSeconds,
 } from "./slideshow";
 import { drawNarrationCaptions } from "@/lib/narration-captions";
 
@@ -254,6 +255,21 @@ describe("bakeNarratedSlideshow", () => {
     expect(onProgress).toHaveBeenLastCalledWith(1);
   });
 
+  it("bakes at the chosen frame aspect instead of always 16:9", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      frame: { presetId: "9:16", fit: "fit" },
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(capturedCanvases[0].width).toBe(1080);
+    expect(capturedCanvases[0].height).toBe(1920);
+
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("draws the avatar over each photo and records its audio", async () => {
     const onProgress = vi.fn();
     const bake = bakeNarratedSlideshow({
@@ -431,6 +447,37 @@ describe("bakeNarratedSlideshow", () => {
     await expect(bake).resolves.toBeInstanceOf(Blob);
   });
 
+  it("scales caption font size in slideshow bakes when captionFontScale is set", async () => {
+    const bake = bakeNarratedSlideshow({
+      images: ["photo-1"],
+      narration: new Blob(["speech"], { type: "audio/mpeg" }),
+      captionCues: [
+        {
+          words: [{ text: "Hello", offsetMs: 0, durationMs: 500 }],
+          startMs: 0,
+          endMs: 500,
+        },
+      ],
+      captionStyleId: "wave",
+      captionFontScale: 1.5,
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(drawNarrationCaptions).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      0,
+      {
+        width: 1920,
+        height: 1080,
+        fontSize: Math.round(1920 * 0.035 * 1.5),
+        styleId: "wave",
+      },
+    );
+    now = 2_100;
+    frames.shift()?.(2_100);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("rejects caption cues without a narration blob", async () => {
     await expect(
       bakeNarratedSlideshow({
@@ -491,5 +538,18 @@ describe("bakeNarratedSlideshow", () => {
       }),
     ).rejects.toThrow("Narrated slideshows are limited to 10 minutes.");
     expect(recorders).toHaveLength(0);
+  });
+});
+
+describe("slideshowCaptionTimeSeconds", () => {
+  it("follows the avatar element clock when an avatar drives the audio", () => {
+    // Wall-clock elapsed races ahead during any element stall; captions must
+    // track the element that actually produces the recorded audio.
+    expect(slideshowCaptionTimeSeconds(12.5, 15)).toBe(12.5);
+    expect(slideshowCaptionTimeSeconds(0, 3)).toBe(0);
+  });
+
+  it("falls back to wall-clock elapsed without an avatar", () => {
+    expect(slideshowCaptionTimeSeconds(null, 15)).toBe(15);
   });
 });

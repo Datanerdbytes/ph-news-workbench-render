@@ -35,7 +35,12 @@ import { DEFAULT_FRAME, type VideoFrame } from '@/lib/videos/frame';
 import { loadStoredFrame, saveStoredFrame } from '@/lib/videos/frame-storage';
 import { exportFormatLabel } from '@/lib/videos/export-format';
 import { useVideoProjectDraft, type VideoDraftData } from '@/lib/videos/use-video-project-draft';
-import { parseTimelineSnapshot } from '@/lib/videos/project-storage';
+import { parseTimelineSnapshot, sameVideoFile } from '@/lib/videos/project-storage';
+import {
+  readScriptAutosave,
+  shouldPreferScriptAutosave,
+  writeScriptAutosave,
+} from '@/lib/compose/script-autosave';
 import { pickMimeType } from '@/lib/reels/bake';
 import { AssistantChat } from '@/components/assistant-chat';
 import {
@@ -145,6 +150,7 @@ import {
   type PresetValues,
 } from '@/lib/videos/presets';
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
   buildNarrationCaptionCues,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -385,6 +391,9 @@ function ComposeWorkspace() {
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const [captionStyleId, setCaptionStyleId] =
     useState<NarrationCaptionStyleId>('bounce');
+  const [captionFontScale, setCaptionFontScale] = useState(
+    DEFAULT_CAPTION_FONT_SCALE,
+  );
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [ttsError, setTtsError] = useState('');
   const ttsSequence = useRef(0);
@@ -453,11 +462,26 @@ function ComposeWorkspace() {
   }, []);
   // Phase 4 project recovery: persist the video, timeline, and avatar layout.
   const composerHasMediaRef = useRef(false);
+  // Set when a draft was applied this mount; the initial story-selection
+  // reset must not wipe a just-restored project (see story effect below).
+  const draftRestoredRef = useRef(false);
+  // Drafts saved before avatar sessions were persisted carry no session to
+  // re-apply; when one is restored this flags a one-shot attempt to adopt
+  // the matching ready job once it (and the story text) have loaded.
+  const legacyAvatarCandidateRef = useRef(false);
+  // Set when Avatar mode is entered (manually or via legacy restore): the
+  // next ready job whose script matches the composer text lends its
+  // selections (avatar/voice/speed/transparency) so the job is not
+  // instantly "stale" against post-refresh defaults. Cleared on sync or
+  // when leaving Avatar mode, so later manual selection changes stand.
+  const avatarSelectionSyncPendingRef = useRef(false);
+  const avatarRetryTextRef = useRef('');
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
   const restoreVideoProject = useCallback((draft: VideoDraftData) => {
     if (draft.videoFile) {
+      draftRestoredRef.current = true;
       setVideoFile(draft.videoFile);
       setVideoPreviewUrl(URL.createObjectURL(draft.videoFile));
     }
@@ -466,19 +490,43 @@ function ComposeWorkspace() {
     if (restoredTimeline?.avatarPlacement ?? draft.avatarPlacement) {
       setAvatarPlacement((restoredTimeline?.avatarPlacement ?? draft.avatarPlacement)!);
     }
+    applyDraftAvatarSession(draft);
+    beginLegacyAvatarRestore(draft);
     toast.info('Restored your video edits', {
       description: 'Recovered the last saved draft of your video project.',
     });
   }, []);
-  useVideoProjectDraft({
+  const {
+    savedDraft,
+    restoreSettled: draftRestoreSettled,
+    applySavedDraft,
+  } = useVideoProjectDraft({
     videoFile,
     timeline,
     avatarPlacement,
+    avatarSession:
+      narrationMode === 'avatar'
+        ? {
+            avatarId,
+            voiceId: avatarVoiceId,
+            speed: speechSpeed,
+            transparent: avatarTransparent,
+          }
+        : undefined,
     hasEdits,
     onRestore: restoreVideoProject,
-    // Only restore when the composer is empty — never clobber a loaded story.
+    // Only auto-restore when the composer is empty — never clobber a loaded
+    // story. A blocked draft stays available via the resume banner below.
     canRestore: () => !composerHasMediaRef.current,
   });
+  // A saved draft for a different (or no) attached clip can be resumed by
+  // hand; once the matching clip is attached its edits are already live.
+  const resumableDraft =
+    draftRestoreSettled &&
+    savedDraft?.videoFile &&
+    !(videoFile && sameVideoFile(videoFile, savedDraft.videoFile))
+      ? savedDraft
+      : null;
   const [avatarJob, setAvatarJob] = useState<PublicAvatarJob | null>(null);
   const [avatarAction, setAvatarAction] = useState<
     'creating' | 'canceling' | 'removing' | null
@@ -496,6 +544,13 @@ function ComposeWorkspace() {
   useEffect(() => {
     avatarJobRef.current = avatarJob;
   }, [avatarJob]);
+  // Latest draft text for callbacks captured by stable useCallbacks (the
+  // draft-restore path calls refreshAvatarJobs from a []-deps closure
+  // whose `draft` state would still be the initial empty render).
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   useEffect(() => {
     setTransparencySupported(supportsTransparentAvatarPreview());
   }, []);
@@ -509,7 +564,7 @@ function ComposeWorkspace() {
       subtitlesEnabled &&
       narrationMode === 'avatar' &&
       avatarJob?.status === 'completed' &&
-      avatarJob.publishState === 'ready';
+      (avatarJob.publishState === 'ready' || avatarJob.publishState === 'published');
 
     if (!shouldFetch) {
       // Schedule the reset asynchronously so React Compiler can memoize safely.
@@ -707,6 +762,7 @@ function ComposeWorkspace() {
 
   function changeNarrationMode(mode: NarrationMode) {
     setNarrationMode(mode);
+    avatarSelectionSyncPendingRef.current = mode === 'avatar';
     if (mode !== 'voice') clearVoiceOver();
     if (mode === 'avatar') void refreshAvatarJobs();
   }
@@ -865,8 +921,8 @@ function ComposeWorkspace() {
     }).catch(() => undefined);
   }, [updateAvatarJob]);
 
-  async function refreshAvatarJobs() {
-    if (avatarAction || avatarAbortRef.current) return;
+  async function refreshAvatarJobs(): Promise<PublicAvatarJob | null> {
+    if (avatarAction || avatarAbortRef.current) return null;
     const requestId = ++avatarSequence.current;
     const controller = new AbortController();
     avatarAbortRef.current = controller;
@@ -879,21 +935,65 @@ function ComposeWorkspace() {
       if (!response.ok || !Array.isArray(data)) {
         throw new Error(data?.error ?? 'Avatar jobs could not be loaded.');
       }
-      if (requestId !== avatarSequence.current) return;
-      const preferred = preferredAvatarJob(data as PublicAvatarJob[]);
+      if (requestId !== avatarSequence.current) return null;
+      const jobs = data as PublicAvatarJob[];
+      let preferred = preferredAvatarJob(jobs);
+      if (!preferred) {
+        // preferredAvatarJob only keeps active/ready jobs, which excludes
+        // the job an earlier publish already used — exactly the one a
+        // re-edit of the same story needs back after a refresh. Adopt a
+        // completed+published job whose script is the current draft text.
+        const currentText = normalizeSpeechText(draftRef.current);
+        preferred =
+          jobs.find(
+            (job) =>
+              job.status === 'completed' &&
+              job.publishState === 'published' &&
+              job.text === currentText,
+          ) ?? null;
+      }
       updateAvatarJob(preferred);
       if (preferred) setAvatarTransparent(preferred.hasAlpha);
       setAvatarError('');
+      return preferred;
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') return;
+      if (error instanceof Error && error.name === 'AbortError') return null;
       if (requestId === avatarSequence.current && !avatarJobRef.current) {
         setAvatarError(
           error instanceof Error ? error.message : 'Avatar jobs could not be loaded.',
         );
       }
+      return null;
     } finally {
       if (requestId === avatarSequence.current) avatarAbortRef.current = null;
     }
+  }
+
+  // Re-apply the talking-avatar session saved with a draft: narration mode
+  // and the avatar/voice/speed selections reset to defaults on refresh,
+  // which flips avatarReady off and drops the avatar from the editor even
+  // though the server-side job still exists. Restoring the selections and
+  // re-fetching the job list puts the exact ready state back.
+  function applyDraftAvatarSession(draft: VideoDraftData) {
+    const session = draft.avatarSession;
+    if (!session) return;
+    setNarrationMode('avatar');
+    setAvatarId(session.avatarId as AvatarId);
+    setAvatarVoiceId(session.voiceId as TtsVoiceId);
+    setSpeechSpeed(session.speed);
+    setAvatarTransparent(session.transparent);
+    void refreshAvatarJobs();
+  }
+
+  // Legacy drafts (saved before avatar sessions were persisted) have no
+  // session to re-apply. Re-fetch the job list and let the effect below
+  // adopt a ready job whose script matches the composer text; without
+  // this, the avatar layer stays missing after every refresh.
+  function beginLegacyAvatarRestore(draft: VideoDraftData) {
+    if (draft.avatarSession) return;
+    legacyAvatarCandidateRef.current = true;
+    avatarSelectionSyncPendingRef.current = true;
+    void refreshAvatarJobs();
   }
 
   function changeAvatar(nextAvatarId: AvatarId) {
@@ -910,7 +1010,14 @@ function ComposeWorkspace() {
       narrationMode !== 'avatar' ||
       !text ||
       isAvatarJobActive(previous) ||
-      (previous !== null && previous.publishState !== 'ready') ||
+      (previous !== null &&
+        !(
+          previous.text === text &&
+          previous.avatarId === avatarId &&
+          previous.voiceId === avatarVoiceId &&
+          previous.speed === speechSpeed &&
+          previous.hasAlpha === avatarTransparent
+        )) ||
       avatarAction ||
       avatarAbortRef.current ||
       editorLockedRef.current ||
@@ -1020,7 +1127,7 @@ function ComposeWorkspace() {
     if (
       !job ||
       isAvatarJobActive(job) ||
-      job.publishState !== 'ready' ||
+      job.publishState === 'scheduled' ||
       avatarAction ||
       avatarAbortRef.current ||
       editorLockedRef.current
@@ -1134,8 +1241,29 @@ function ComposeWorkspace() {
   // Selecting a story resets the editor and picks up its saved draft.
   const selectedId = selected?.id;
   const lastLoadedIdRef = useRef<number | null>(null);
+  const [draftLoadedForId, setDraftLoadedForId] = useState<number | null>(null);
+
+  // A locally autosaved script newer than the server draft wins over it:
+  // the server draft only changes on Draft-post generation, so anything
+  // typed/pasted afterwards exists only here and in this browser.
+  function applyScriptAutosave(
+    item: QueueItem,
+    serverText: string | null,
+    serverCreatedAtMs: number,
+  ): boolean {
+    if (typeof window === 'undefined') return false;
+    const local = readScriptAutosave(window.localStorage, item.id);
+    if (!local || !shouldPreferScriptAutosave(local, serverCreatedAtMs)) return false;
+    if (local.text === serverText) return false;
+    setDraft(local.text);
+    if (local.text.trim()) setLanguage(detectDraftLanguage(local.text));
+    return true;
+  }
+
   const loadSavedDraft = useCallback(async (item: QueueItem) => {
     setDraftLoadFailed(false);
+    let serverText: string | null = null;
+    let serverCreatedAtMs = Number.NaN;
     try {
       const res = await fetch(`/api/drafts/${item.draft_id}`, {
         cache: 'no-store',
@@ -1146,12 +1274,9 @@ function ComposeWorkspace() {
       }
       const data = await res.json();
       if (selectionRef.current !== item.id) return;
-      if (typeof data.text === 'string') {
-        setDraft(data.text);
-        // The drafts table doesn't store which language a draft was written
-        // in. Infer it from the text so Regenerate keeps the draft's language
-        // instead of falling back to the page default.
-        if (data.text.trim()) setLanguage(detectDraftLanguage(data.text));
+      if (typeof data.text === 'string') serverText = data.text;
+      if (typeof data.created_at === 'string') {
+        serverCreatedAtMs = Date.parse(data.created_at);
       }
       if (typeof data.input_tokens === 'number') {
         setStats({
@@ -1163,8 +1288,38 @@ function ComposeWorkspace() {
     } catch {
       // Selection still works; flag it so the editor isn't mistaken for "no draft yet".
       setDraftLoadFailed(true);
+    } finally {
+      if (selectionRef.current === item.id) {
+        setDraftLoadedForId(item.id);
+        if (applyScriptAutosave(item, serverText, serverCreatedAtMs)) {
+          setDraftLoadFailed(false);
+        } else if (serverText !== null) {
+          setDraft(serverText);
+          // The drafts table doesn't store which language a draft was written
+          // in. Infer it from the text so Regenerate keeps the draft's language
+          // instead of falling back to the page default.
+          if (serverText.trim()) setLanguage(detectDraftLanguage(serverText));
+        }
+      }
     }
+     
   }, []);
+
+  // Autosave the script text per story (debounced) so a refresh does not
+  // lose pasted/typed text that was never saved as a server draft. Gated
+  // on the story's initial load having settled (draftLoadedForId) so the
+  // mount-time empty state cannot overwrite a stored script.
+  useEffect(() => {
+    if (selectedId == null || draftLoadedForId !== selectedId) return;
+    const timer = setTimeout(() => {
+      try {
+        writeScriptAutosave(window.localStorage, selectedId, draft);
+      } catch {
+        // Storage full/blocked: the script simply stays unsaved locally.
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [draft, selectedId, draftLoadedForId]);
 
   /**
    * User-initiated video removal/clear (Phase 4 polish). Guard the explicit
@@ -1216,10 +1371,34 @@ function ComposeWorkspace() {
     setVideoStagingFailed(false);
     setVideoPreviewFailed(false);
     setMuteOriginalAudio(false);
-    // Multi-track edits belong to the attached clip — never carry them over.
+    // Multi-track edits belong to the attached clip — never carry them over
+    // to a different clip. Re-attaching the SAME file as the saved draft
+    // (the refresh flow: draft survived, composer came up empty) resumes
+    // its edits instead of overwriting them with a blank timeline.
     // B-roll object URLs are owned by the editor's controls, which revoke
     // them; dropping the timeline here releases the reference.
-    setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    const matchingDraft =
+      next && savedDraft?.videoFile && sameVideoFile(next, savedDraft.videoFile)
+        ? savedDraft
+        : null;
+    const restoredTimeline = matchingDraft
+      ? parseTimelineSnapshot({
+          ...matchingDraft.timeline,
+          version: matchingDraft.version,
+        })
+      : null;
+    if (matchingDraft && restoredTimeline) {
+      setTimeline(restoredTimeline);
+      if (restoredTimeline.avatarPlacement ?? matchingDraft.avatarPlacement) {
+        setAvatarPlacement(
+          (restoredTimeline.avatarPlacement ?? matchingDraft.avatarPlacement)!,
+        );
+      }
+      applyDraftAvatarSession(matchingDraft);
+      beginLegacyAvatarRestore(matchingDraft);
+    } else {
+      setTimeline({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    }
     setARollDuration(0);
     setEditorOpen(false);
     // Animations belong to the attached clip — never carry them to the next.
@@ -1478,6 +1657,7 @@ function ComposeWorkspace() {
             narration: narration.blob,
             captionCues,
             captionStyleId,
+            captionFontScale,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1489,9 +1669,11 @@ function ComposeWorkspace() {
             narration: narration.blob,
             captionCues,
             captionStyleId,
+            captionFontScale,
             showWaveform,
             presetId: slideshowPresetId,
             loopPhotos,
+            frame: videoFrame,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1558,6 +1740,7 @@ function ComposeWorkspace() {
             (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
+            videoFrame,
           );
         } else if (videoUrl && videoPreviewUrl) {
           finalized = await bakeAndFinalizeVideo({
@@ -1570,6 +1753,7 @@ function ComposeWorkspace() {
             avatarPlacement,
             captionCues: previewSubtitles ? captionCues : undefined,
             captionStyleId,
+            captionFontScale,
             originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
@@ -1582,8 +1766,10 @@ function ComposeWorkspace() {
             avatarPlacement,
             captionCues: previewSubtitles ? captionCues : undefined,
             captionStyleId,
+            captionFontScale,
             presetId: slideshowPresetId,
             loopPhotos,
+            frame: videoFrame,
             onProgress: (pct) => {
               if (ownsBake()) setBakePct(pct);
             },
@@ -1685,6 +1871,7 @@ function ComposeWorkspace() {
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
               captionStyleId,
+              captionFontScale,
               originalAudioVolume: originalVolume,
               onProgress,
             })
@@ -1694,8 +1881,10 @@ function ComposeWorkspace() {
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
               captionStyleId,
+              captionFontScale,
               presetId: slideshowPresetId,
               loopPhotos,
+              frame: videoFrame,
               onProgress,
             });
       // Switching stories or removing a source cannot stop MediaRecorder, but
@@ -1763,6 +1952,7 @@ function ComposeWorkspace() {
         avatarPlacement,
         captionCues: previewSubtitles ? captionCues : undefined,
         captionStyleId,
+        captionFontScale,
         originalAudioVolume: muteOriginalAudio ? 0 : originalVolume,
         onProgress: (pct) => {
           if (ownsExport()) setVideoExportPct(pct);
@@ -1833,23 +2023,40 @@ function ComposeWorkspace() {
 
   useEffect(() => {
     if (selectedId === lastLoadedIdRef.current) return;
+    const isInitialSelection =
+      lastLoadedIdRef.current === null && selectedId != null;
     lastLoadedIdRef.current = selectedId ?? null;
     selectionRef.current = selectedId ?? null;
-    abandonAvatarDownload();
-    setAvatarDownloadError('');
-    setDraft('');
-    setStats(null);
-    setImages([]);
-    setComposerRevision((revision) => revision + 1);
-    applyVideoFile(null);
-    clearVoiceOver();
-    clearAvatar(true);
-    setScheduleOpen(false);
-    schedulingRef.current = false;
-    editorLockedRef.current = false;
-    setEditorLocked(false);
-    setDraftLoadFailed(false);
+    // On the very first selection, a draft auto-restored this mount has
+    // already populated the composer (video, timeline, avatar session):
+    // running the reset here would wipe it — and the avatar clear could
+    // even delete the just-refetched ready job remotely. Later story
+    // switches keep the full reset. The saved story text still loads.
+    if (!(isInitialSelection && draftRestoredRef.current)) {
+      abandonAvatarDownload();
+      setAvatarDownloadError('');
+      setDraft('');
+      setStats(null);
+      setImages([]);
+      setComposerRevision((revision) => revision + 1);
+      applyVideoFile(null);
+      clearVoiceOver();
+      // Session-only clear: the avatar job is workspace-scoped server state.
+      // Remote-deleting it here would destroy the job on every story switch,
+      // and switching back could never re-fetch it. (Story deletion still
+      // remote-deletes via clearAvatar(true) in deleteDraftFor.)
+      clearAvatar();
+      setScheduleOpen(false);
+      schedulingRef.current = false;
+      editorLockedRef.current = false;
+      setEditorLocked(false);
+      setDraftLoadFailed(false);
+    }
     if (selected?.draft_id) void loadSavedDraft(selected);
+    else if (selected) {
+      setDraftLoadedForId(selected.id);
+      applyScriptAutosave(selected, null, Number.NaN);
+    }
     // applyVideoFile is part of this reset; the story and avatar callbacks are
     // stable, and this effect intentionally runs only for a new selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2340,11 +2547,77 @@ function ComposeWorkspace() {
   const avatarReady = Boolean(
     narrationMode === 'avatar' &&
       avatarJob?.status === 'completed' &&
-      avatarJob.publishState === 'ready' &&
+      (avatarJob.publishState === 'ready' || avatarJob.publishState === 'published') &&
       avatarJob.videoUrl &&
       !avatarStale &&
       !avatarAction,
   );
+  // Legacy-draft avatar resurrection (see beginLegacyAvatarRestore): adopt
+  // the fetched ready job once its script matches the composer text. The
+  // text arrives asynchronously (story draft load), hence an effect rather
+  // than checking inside the fetch. Any manual mode switch opts out.
+  useEffect(() => {
+    if (!legacyAvatarCandidateRef.current) return;
+    if (narrationMode !== 'off') {
+      legacyAvatarCandidateRef.current = false;
+      return;
+    }
+    if (
+      !avatarJob ||
+      avatarJob.status !== 'completed' ||
+      (avatarJob.publishState !== 'ready' && avatarJob.publishState !== 'published') ||
+      avatarJob.text !== speechText
+    ) {
+      return;
+    }
+    legacyAvatarCandidateRef.current = false;
+    setNarrationMode('avatar');
+    setAvatarId(avatarJob.avatarId);
+    setAvatarVoiceId(avatarJob.voiceId);
+    setSpeechSpeed(avatarJob.speed);
+    setAvatarTransparent(avatarJob.hasAlpha);
+  }, [avatarJob, speechText, narrationMode]);
+
+  // Selection sync on entering Avatar mode (see the pending ref): a ready
+  // job whose script still matches the composer text lends its selections,
+  // so post-refresh defaults don't instantly mark it stale. Script
+  // mismatches stay stale on purpose — the avatar genuinely no longer
+  // matches the draft and must be regenerated.
+  useEffect(() => {
+    if (!avatarSelectionSyncPendingRef.current) return;
+    if (
+      !avatarJob ||
+      avatarJob.status !== 'completed' ||
+      (avatarJob.publishState !== 'ready' && avatarJob.publishState !== 'published') ||
+      avatarJob.text !== speechText
+    ) {
+      return;
+    }
+    avatarSelectionSyncPendingRef.current = false;
+    setAvatarId(avatarJob.avatarId);
+    setAvatarVoiceId(avatarJob.voiceId);
+    setSpeechSpeed(avatarJob.speed);
+    setAvatarTransparent(avatarJob.hasAlpha);
+  }, [avatarJob, speechText]);
+
+  // The story text arrives asynchronously (draft load) and can land AFTER
+  // the restore-time job fetch already evaluated its text match against
+  // empty text, missing a text-matched published job forever (session
+  // restores set no legacy candidate). While an avatar session is expected
+  // (legacy candidate or Avatar mode) and no job is loaded, retry the
+  // fetch once per settled script text (debounced for typing).
+  useEffect(() => {
+    if (!speechText || avatarJob) return;
+    if (!legacyAvatarCandidateRef.current && narrationMode !== 'avatar') return;
+    if (avatarRetryTextRef.current === speechText) return;
+    avatarRetryTextRef.current = speechText;
+    const timer = setTimeout(() => {
+      void refreshAvatarJobs();
+    }, 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speechText, avatarJob, narrationMode]);
+
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no
   // attached video).
@@ -2457,7 +2730,10 @@ function ComposeWorkspace() {
         'Regenerate the avatar for the updated draft or settings';
     else if (!avatarJob)
       narrationUnavailableReason = 'Generate the avatar video before publishing';
-    else if (avatarJob.publishState !== 'ready')
+    else if (
+      avatarJob.publishState !== 'ready' &&
+      avatarJob.publishState !== 'published'
+    )
       narrationUnavailableReason =
         avatarJob.publishState === 'scheduled'
           ? 'This avatar is already attached to a scheduled post'
@@ -2734,6 +3010,8 @@ function ComposeWorkspace() {
                               onEnabledChange={setSubtitlesEnabled}
                               styleId={captionStyleId}
                               onStyleChange={setCaptionStyleId}
+                              fontScale={captionFontScale}
+                              onFontScaleChange={setCaptionFontScale}
                               mediaLabel={
                                 images.length && !videoFile
                                   ? 'photo slideshow'
@@ -2784,6 +3062,7 @@ function ComposeWorkspace() {
                           onCancel={() => void cancelAvatar()}
                           onRemove={() => void removeAvatar()}
                           captionStyleId={captionStyleId}
+                          captionFontScale={captionFontScale}
                           subtitlesEnabled={subtitlesEnabled}
                         />
                       ) : null}
@@ -2793,6 +3072,8 @@ function ComposeWorkspace() {
                           onEnabledChange={setSubtitlesEnabled}
                           styleId={captionStyleId}
                           onStyleChange={setCaptionStyleId}
+                          fontScale={captionFontScale}
+                          onFontScaleChange={setCaptionFontScale}
                           mediaLabel={
                             images.length && !videoFile
                               ? 'photo slideshow'
@@ -2990,6 +3271,32 @@ function ComposeWorkspace() {
                             Muting this video without an overlay requires a clip up to 256 MB. Add an animation, voice-over, or avatar to render larger footage muted.
                           </p>
                         ) : null}
+                      </div>
+                    ) : null}
+                    {resumableDraft ? (
+                      <div
+                        role="status"
+                        className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 px-3 py-3"
+                      >
+                        <p className="text-xs leading-5 text-foreground">
+                          You have saved video edits for{' '}
+                          <span className="font-semibold">
+                            {resumableDraft.videoFile!.name}
+                          </span>{' '}
+                          from your last session. Resume them without
+                          re-attaching the video.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={editorLocked}
+                          onClick={() => {
+                            if (videoFile && !confirmDiscardEdits()) return;
+                            applySavedDraft();
+                          }}
+                        >
+                          Resume saved edit
+                        </Button>
                       </div>
                     ) : null}
                     {!videoFile && !images.length && (
@@ -3366,6 +3673,7 @@ function ComposeWorkspace() {
                             previewSubtitles ? captionCues : NO_CAPTION_CUES
                           }
                           captionStyleId={captionStyleId}
+                          captionFontScale={captionFontScale}
                         />
                         {previewNarrationUrl ? (
                           <audio
@@ -3402,10 +3710,20 @@ function ComposeWorkspace() {
                             narrationDuration={
                               voiceOverReady ? narration?.duration : 0
                             }
+                            avatarUrl={
+                              avatarReady && avatarJob?.videoUrl
+                                ? avatarMediaUrl(avatarJob.id)
+                                : null
+                            }
+                            avatarDuration={
+                              avatarReady ? avatarJob?.durationSeconds ?? 0 : 0
+                            }
+                            frame={videoFrame}
                             captionCues={
                               previewSubtitles ? captionCues : NO_CAPTION_CUES
                             }
                             captionStyleId={captionStyleId}
+                            captionFontScale={captionFontScale}
                           />
                         ) : undefined
                       }
@@ -3441,6 +3759,8 @@ function ComposeWorkspace() {
         avatarTransparent={avatarTransparent}
         captionCues={previewSubtitles ? captionCues : NO_CAPTION_CUES}
         captionStyleId={captionStyleId}
+        captionFontScale={captionFontScale}
+        onCaptionFontScaleChange={setCaptionFontScale}
       />
       <AssistantChat
         draft={draft}

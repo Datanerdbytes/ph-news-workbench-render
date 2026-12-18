@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
@@ -15,6 +15,32 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { del, head, list, put } from '@vercel/blob';
 import { deleteFiles, uploadFile } from '@huggingface/hub';
+import { toStorageStageError } from './storage-stage-error.ts';
+
+import {
+  LOCAL_SCHEME,
+  isLocalStagedUrl,
+  listLocalStagedFiles,
+  localKeyFromUrl,
+  localStorageUsage,
+  openLocalStagedBlob,
+  resolveLocalPath,
+  stagedFileExtension,
+  stagedFileSize,
+  stageLocalFile,
+  stageLocalPath,
+  stagedKey,
+  writeLocalStream,
+} from './storage-local.ts';
+
+export {
+  isLocalStagedUrl,
+  listLocalStagedFiles,
+  stagedFileExtension,
+  stagedFileSize,
+  stageLocalFile,
+  stageLocalPath,
+};
 
 /**
  * Server-side staging storage behind one small driver interface.
@@ -22,8 +48,10 @@ import { deleteFiles, uploadFile } from '@huggingface/hub';
  * The workbench stages media straight from the browser so publish routes can
  * fetch it without a request-body cap. On Vercel that store is Vercel Blob
  * (driver "blob"). Self-hosted copies can point staging at any S3-compatible
- * bucket (driver "s3" — Cloudflare R2, Backblaze B2, Wasabi, MinIO…) or a
- * private Hugging Face dataset repo (driver "hf").
+ * bucket (driver "s3" — Cloudflare R2, Backblaze B2, Wasabi, MinIO…), a
+ * private Hugging Face dataset repo (driver "hf"), or a plain folder on
+ * local disk (driver "local" — `local-staged://<key>` URLs under
+ * `LOCAL_STORAGE_DIR`, default `<repo>/storage-data/`).
  *
  * STORAGE_DRIVER picks the driver at runtime; every driver implements the
  * same four verbs so publish routes never care which one is active:
@@ -37,7 +65,7 @@ import { deleteFiles, uploadFile } from '@huggingface/hub';
  * drivers on a running container only takes a restart.
  */
 
-export type StorageDriver = 'blob' | 's3' | 'hf';
+export type StorageDriver = 'blob' | 's3' | 'hf' | 'local';
 
 const BLOB_HOST = '.public.blob.vercel-storage.com';
 const HF_RESOLVE_PREFIX = 'https://huggingface.co/datasets/';
@@ -63,8 +91,10 @@ export function getStorageDriver(): StorageDriver {
     'blob'
   ).toLowerCase();
   if (raw === 'blob') return 'blob';
-  if (raw === 's3' || raw === 'hf') return raw;
-  throw new Error(`STORAGE_DRIVER must be "blob", "s3" or "hf" (got "${raw}").`);
+  if (raw === 's3' || raw === 'hf' || raw === 'local') return raw;
+  throw new Error(
+    `STORAGE_DRIVER must be "blob", "s3", "hf" or "local" (got "${raw}").`,
+  );
 }
 
 function blobRoot(): string {
@@ -188,28 +218,6 @@ function hfPathFromUrl(url: string): string | null {
 }
 
 /**
- * Staged keys get a short random suffix for the same reason the blob driver
- * sets addRandomSuffix — two tabs uploading `photos/<ts>-me.png` in the same
- * millisecond must not collide.
- */
-function stagedKey(pathname: string): string {
-  return `${pathname.replace(/^\/+/, '')}-${randomUUID().slice(0, 8)}`;
-}
-
-/**
- * The extension of a staged file, lowercased.
- *
- * stagedKey() appends "-<uuid8>" AFTER the pathname, so a staged ".mov"
- * reads as ".mov-a1b2c3d4" and every extension check downstream silently
- * failed. The blob driver keeps the suffix before the extension, so the
- * strip only ever applies to the s3 and hf keys.
- */
-export function stagedFileExtension(url: string): string {
-  const pathname = new URL(url).pathname;
-  return path.extname(pathname.replace(/-[0-9a-f]{8}$/, '')).toLowerCase();
-}
-
-/**
  * True when a URL was staged by this app under the active driver. Publish
  * routes hand URLs to Meta/YouTube from here, so foreign URLs must never
  * pass — this shape check is the cheap first gate; `assertStagedBlob` is the
@@ -230,6 +238,8 @@ export function isManagedStagedUrl(url: string): boolean {
         url.startsWith(`${HF_RESOLVE_PREFIX}${repo}/resolve/main/`)
       );
     }
+    case 'local':
+      return localKeyFromUrl(url) !== null;
   }
 }
 
@@ -265,6 +275,19 @@ export async function assertStagedBlob(url: string): Promise<void> {
       if (response.status >= 400) {
         throw new Error('The staged file could not be verified.');
       }
+      return;
+    }
+    case 'local': {
+      const key = localKeyFromUrl(url);
+      const target = key ? resolveLocalPath(key) : null;
+      if (!target) {
+        throw new Error('The staged URL does not belong to this app.');
+      }
+      const info = await stat(target).catch(() => null);
+      if (!info?.isFile()) {
+        throw new Error('The staged file does not exist.');
+      }
+      return;
     }
   }
 }
@@ -347,12 +370,17 @@ export async function openStagedBlob(
       ? hfPathFromUrl(url) !== null
       : driver === 's3'
         ? s3KeyFromUrl(url) !== null
-        : initial.hostname.endsWith(BLOB_HOST));
+        : driver === 'local'
+          ? localKeyFromUrl(url) !== null
+          : initial.hostname.endsWith(BLOB_HOST));
   if (!belongs || initial.username || initial.password) {
     throw new Error('The staged URL does not belong to this app.');
   }
 
   await assertStagedBlob(url);
+  if (driver === 'local') {
+    return openLocalStagedBlob(url, options.range);
+  }
   const token = driver === 'hf' ? requireHfConfig() : null;
   let current = initial;
   for (let redirects = 0; redirects <= MAX_STAGED_REDIRECTS; redirects += 1) {
@@ -555,6 +583,37 @@ export async function deleteStagedBlobs(urls: string[]): Promise<void> {
           paths,
           credentials: { accessToken: token },
         });
+        return;
+      }
+      case 'local': {
+        const targets = urls
+          .map((url) => {
+            const key = localKeyFromUrl(url);
+            return key ? resolveLocalPath(key) : null;
+          })
+          .filter((target): target is string => target !== null);
+        const results = await Promise.allSettled(
+          targets.map((target) => rm(target, { force: true })),
+        );
+        const rejected = results.filter(
+          (result) => result.status === 'rejected',
+        );
+        if (rejected.length) {
+          const first = rejected[0];
+          console.error(
+            JSON.stringify({
+              route: 'storage',
+              event: 'delete_failed',
+              count: rejected.length,
+              error:
+                first.status === 'rejected'
+                  ? first.reason instanceof Error
+                    ? first.reason.message
+                    : String(first.reason)
+                  : 'unknown',
+            }),
+          );
+        }
       }
     }
   } catch (error) {
@@ -624,8 +683,28 @@ export async function deleteStagedBlobsInFolder(urls: string[]): Promise<void> {
       await del([...doomed]);
       return;
     }
-    // Only the blob store can list a folder; the other drivers keep the
-    // recorded-file cleanup they had before.
+    if (getStorageDriver() === 'local') {
+      const doomed = new Set(urls);
+      const prefixes = new Set<string>();
+      for (const url of urls) {
+        const key = localKeyFromUrl(url);
+        if (!key) continue;
+        const slash = key.lastIndexOf('/');
+        if (slash < 0) continue;
+        const folder = key.slice(0, slash + 1);
+        // Attempt folders are nested beneath the download job folder.
+        prefixes.add(folder.replace(/^(downloads\/[^/]+\/[^/]+\/)attempt-\d+\/$/, '$1'));
+      }
+      for (const prefix of prefixes) {
+        for (const listed of await listLocalStagedFiles(prefix)) {
+          doomed.add(listed.url);
+        }
+      }
+      await deleteStagedBlobs([...doomed]);
+      return;
+    }
+    // The s3/hf drivers cannot list a folder; they keep the recorded-file
+    // cleanup they had before.
     await deleteStagedBlobs(urls);
   } catch (error) {
     console.error(
@@ -670,44 +749,118 @@ export async function trackStagedUpload(url: string, userId: string): Promise<vo
  * Runs in the schedule worker on every cron tick so orphaned files from
  * abandoned sessions are reclaimed automatically.
  */
+/**
+ * URLs of tracked staged uploads older than the TTL that no live row
+ * references. The reference set is the safety core of the sweep — keep it
+ * in sync across scheduled posts (single + JSON array media), avatar jobs,
+ * avatar caption jobs, download jobs, and voiceovers.
+ *
+ * NOT EXISTS, not NOT IN: jsonb_array_elements_text yields SQL NULL for a
+ * JSON null entry, and a single NULL in a NOT IN subquery makes every
+ * comparison UNKNOWN — the sweep would silently delete nothing forever.
+ */
+export async function listOrphanedStagedUploads(
+  ttlMs = 2 * 60 * 60 * 1000,
+): Promise<string[]> {
+  const { sql } = await import('@/lib/db');
+  const cutoff = new Date(Date.now() - ttlMs).toISOString();
+  const rows = (await sql`
+    SELECT url FROM staged_uploads
+    WHERE created_at < ${cutoff}
+      AND NOT EXISTS (
+        SELECT 1 FROM scheduled_posts
+        WHERE image_url = staged_uploads.url
+          OR (
+            image_urls IS NOT NULL
+            AND staged_uploads.url IN (
+              SELECT value
+              FROM jsonb_array_elements_text(image_urls) AS value
+              WHERE value IS NOT NULL
+            )
+          )
+      )
+      AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM avatar_caption_jobs WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
+      AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
+  `) as unknown as { url: string }[];
+  return rows.map((r) => r.url);
+}
+
 export async function sweepOrphanedUploads(ttlMs = 2 * 60 * 60 * 1000): Promise<number> {
   try {
-    const { sql } = await import('@/lib/db');
-    const cutoff = new Date(Date.now() - ttlMs).toISOString();
+    const urls = await listOrphanedStagedUploads(ttlMs);
+    if (urls.length === 0) return 0;
 
-    // Find uploads older than the TTL that are not referenced by any live row.
-    // NOT EXISTS, not NOT IN: jsonb_array_elements_text yields SQL NULL for a
-    // JSON null entry, and a single NULL in a NOT IN subquery makes every
-    // comparison UNKNOWN — the sweep would silently delete nothing forever.
-    const rows = (await sql`
-      DELETE FROM staged_uploads
-      WHERE created_at < ${cutoff}
-        AND NOT EXISTS (
-          SELECT 1 FROM scheduled_posts
-          WHERE image_url = staged_uploads.url
-            OR (
-              image_urls IS NOT NULL
-              AND staged_uploads.url IN (
-                SELECT value
-                FROM jsonb_array_elements_text(image_urls) AS value
-                WHERE value IS NOT NULL
-              )
-            )
-        )
-        AND NOT EXISTS (SELECT 1 FROM avatar_jobs   WHERE blob_url = staged_uploads.url)
-        AND NOT EXISTS (SELECT 1 FROM download_jobs WHERE blob_url = staged_uploads.url)
-        AND NOT EXISTS (SELECT 1 FROM voiceovers    WHERE blob_url = staged_uploads.url)
-      RETURNING url
-    `) as unknown as { url: string }[];
-
-    if (rows.length === 0) return 0;
-
-    const urls = rows.map((r) => r.url);
+    // Files first, then tracking rows: if deletion fails, the rows survive
+    // and a later sweep retries instead of orphaning the files forever.
     await deleteStagedBlobs(urls);
+    const { sql } = await import('@/lib/db');
+    await sql`
+      DELETE FROM staged_uploads
+      WHERE url = ANY(${urls}::text[])
+    `;
     return urls.length;
-  } catch {
+  } catch (error) {
+    // Never swallow this silently: a missing staged_uploads table made the
+    // sweep fail invisibly on every tick while orphans grew without bound.
+    console.error(
+      JSON.stringify({
+        route: "storage-sweep",
+        event: "failed",
+        reason: "orphan sweep failed; staged uploads will not be reclaimed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
     return 0;
   }
+}
+
+export type StagedStorageReport = {
+  driver: StorageDriver;
+  totalBytes: number | null;
+  areas: Array<{ name: string; bytes: number }>;
+  trackedUploads: number;
+  reclaimable: { count: number; bytes: number | null };
+};
+
+/**
+ * Storage usage + cleanup preview for Settings: tracked upload count and
+ * how many unreferenced uploads (TTL 0) a manual cleanup would reclaim.
+ * Byte totals are only known for the local driver (one `stat` per file);
+ * cloud drivers report counts with null byte totals.
+ */
+export async function getStagedStorageReport(): Promise<StagedStorageReport> {
+  const driver = getStorageDriver();
+  const { sql } = await import('@/lib/db');
+  const trackedRows = (await sql`
+    SELECT count(*)::int AS count FROM staged_uploads
+  `) as unknown as Array<{ count: number }>;
+  const trackedUploads = trackedRows[0]?.count ?? 0;
+  const orphanUrls = await listOrphanedStagedUploads(0);
+
+  if (driver !== 'local') {
+    return {
+      driver,
+      totalBytes: null,
+      areas: [],
+      trackedUploads,
+      reclaimable: { count: orphanUrls.length, bytes: null },
+    };
+  }
+
+  const usage = await localStorageUsage();
+  const reclaimableBytes = orphanUrls.reduce(
+    (sum, url) => sum + (usage.fileBytes.get(url) ?? 0),
+    0,
+  );
+  return {
+    driver,
+    totalBytes: usage.totalBytes,
+    areas: usage.areas,
+    trackedUploads,
+    reclaimable: { count: orphanUrls.length, bytes: reclaimableBytes },
+  };
 }
 
 /**
@@ -752,47 +905,63 @@ export async function stageServerFile(
   const extension = path.posix.extname(pathname);
   const base = extension ? pathname.slice(0, -extension.length) : pathname;
   const key = `${base}-${randomUUID().slice(0, 8)}${extension}`;
-  const driver = getStorageDriver();
 
-  if (driver === 'blob') {
-    const blob = await put(key, createReadStream(filePath), {
-      access: 'public',
-      contentType,
-      addRandomSuffix: false,
-      multipart: true,
-      abortSignal,
+  // Classify driver failures at this seam so callers (the avatar/caption
+  // workers) can tell a store that will still be broken on an immediate
+  // retry — suspended, out of quota, bad credentials — from a transient
+  // upload error, instead of hiding both behind a generic failure.
+  try {
+    const driver = getStorageDriver();
+    if (driver === 'blob') {
+      const blob = await put(key, createReadStream(filePath), {
+        access: 'public',
+        contentType,
+        addRandomSuffix: false,
+        multipart: true,
+        abortSignal,
+      });
+      return { url: blob.url, pathname: blob.pathname, contentType };
+    }
+    if (driver === 's3') {
+      requireS3Config();
+      await s3().send(
+        new PutObjectCommand({
+          Bucket: s3Bucket(),
+          Key: key,
+          Body: createReadStream(filePath),
+          ContentType: contentType,
+          ContentLength: info.size,
+        }),
+        // The SDK only honors the signal from the handler options — inside the
+        // command input it is ignored and a cancelled upload keeps streaming.
+        abortSignal ? { abortSignal } : undefined,
+      );
+      return { url: `${s3PublicBase()}/${key}`, pathname: key, contentType };
+    }
+    if (driver === 'local') {
+      const target = resolveLocalPath(key);
+      if (!target) {
+        throw new Error('The staged upload path is invalid.');
+      }
+      await writeLocalStream(target, createReadStream(filePath), abortSignal);
+      return { url: `${LOCAL_SCHEME}${key}`, pathname: key, contentType };
+    }
+
+    const token = requireHfConfig();
+    await uploadFile({
+      repo: { type: 'dataset', name: hfRepo() },
+      file: { path: key, content: pathToFileURL(filePath) },
+      credentials: { accessToken: token },
+      ...(abortSignal ? { abortSignal } : {}),
     });
-    return { url: blob.url, pathname: blob.pathname, contentType };
+    return {
+      url: `${HF_RESOLVE_PREFIX}${hfRepo()}/resolve/main/${key}`,
+      pathname: key,
+      contentType,
+    };
+  } catch (error) {
+    throw toStorageStageError(error);
   }
-  if (driver === 's3') {
-    requireS3Config();
-    await s3().send(
-      new PutObjectCommand({
-        Bucket: s3Bucket(),
-        Key: key,
-        Body: createReadStream(filePath),
-        ContentType: contentType,
-        ContentLength: info.size,
-      }),
-      // The SDK only honors the signal from the handler options — inside the
-      // command input it is ignored and a cancelled upload keeps streaming.
-      abortSignal ? { abortSignal } : undefined,
-    );
-    return { url: `${s3PublicBase()}/${key}`, pathname: key, contentType };
-  }
-
-  const token = requireHfConfig();
-  await uploadFile({
-    repo: { type: 'dataset', name: hfRepo() },
-    file: { path: key, content: pathToFileURL(filePath) },
-    credentials: { accessToken: token },
-    ...(abortSignal ? { abortSignal } : {}),
-  });
-  return {
-    url: `${HF_RESOLVE_PREFIX}${hfRepo()}/resolve/main/${key}`,
-    pathname: key,
-    contentType,
-  };
 }
 
 /**

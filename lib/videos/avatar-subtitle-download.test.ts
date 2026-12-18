@@ -7,7 +7,8 @@ const { drawNarrationCaptionsMock } = vi.hoisted(() => ({
   drawNarrationCaptionsMock: vi.fn(),
 }));
 
-vi.mock("@/lib/narration-captions", () => ({
+vi.mock("@/lib/narration-captions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/narration-captions")>()),
   drawNarrationCaptions: drawNarrationCaptionsMock,
 }));
 

@@ -26,6 +26,11 @@ export type ARollClip = {
   /** Trim of the main attached clip, in source seconds. null = full clip. */
   trim: TrimRange | null;
   /**
+   * Silence the attached footage in preview and bake (avatar/narration
+   * audio, if any, still plays). Unset = audible at the caller's volume.
+   */
+  muted?: boolean;
+  /**
    * Ordered A-roll segments (Phase 1b). Optional and additive: when absent the
    * clip resolves from the legacy single `trim` (or the full source), so older
    * drafts and callers that only know about `trim` keep working unchanged.
@@ -50,6 +55,11 @@ export type BRollClip = {
   timelineStartSec: number;
   /** How long this clip covers the A-roll frame, seconds. */
   durationSec: number;
+  /**
+   * Silence this clip in preview and bake. Unset = audible: the clip's
+   * audio is mixed at unity gain while its window is active.
+   */
+  muted?: boolean;
   /**
    * Picture-in-picture placement (Phase 2), normalized 0..1 of the frame.
    * x/y anchor the CENTER of the overlay; width/height are fractions of the
@@ -103,6 +113,13 @@ export function aRollPlacement(
   return clampVideoPlacement(clip);
 }
 
+/** Image overlay placement; absent geometry means full-frame (backgrounds always cover). */
+export function imagePlacement(
+  clip: Pick<ImageClip, 'x' | 'y' | 'width' | 'height'>,
+): VideoPlacement {
+  return clampVideoPlacement(clip);
+}
+
 /**
  * The B-roll clips whose half-open window contains t, bottom-to-top in array
  * order. Unlike activeBRollAt this returns EVERY overlapping clip so stacked
@@ -114,10 +131,82 @@ export function activeBRollsAt(bRoll: BRollClip[], t: number): BRollClip[] {
   );
 }
 
+/**
+ * A still image placed on the timeline. `background` images fill the frame
+ * behind the A-roll during their window; `overlay` images composite above
+ * the footage inside their placement rect, stacked by track order.
+ */
+export type ImageClip = {
+  id: string;
+  /** Original file the user attached (used for the bake). */
+  file: File;
+  /** Object URL for preview/playback (URL.createObjectURL(file)). */
+  previewUrl: string;
+  /** Where this clip begins on the A-roll timeline, seconds. */
+  startSec: number;
+  /** How long this clip is visible on the timeline, seconds. */
+  durationSec: number;
+  role: "overlay" | "background";
+  /**
+   * Overlay placement (normalized 0..1 of the frame, center-anchored).
+   * Absent means full-frame. Ignored for background images, which always
+   * cover the whole frame.
+   */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+};
+
+/** Overlay groups that stack above the A-roll, bottom-to-top. */
+export type TimelineLayerKind = "broll" | "image" | "text" | "avatar";
+
+/** Default stacking (bottom → top) when a timeline carries no explicit order. */
+export const DEFAULT_TRACK_ORDER: readonly TimelineLayerKind[] = [
+  "broll",
+  "image",
+  "text",
+  "avatar",
+];
+
+/**
+ * Resolve a timeline's layer stacking order: keep the stored order's valid,
+ * de-duplicated kinds, then append any missing kinds in default order.
+ * Background images are not part of the order — they always sit under the
+ * A-roll regardless of where the `image` group stacks.
+ */
+export function resolveTrackOrder(timeline: {
+  trackOrder?: readonly TimelineLayerKind[] | undefined;
+}): TimelineLayerKind[] {
+  const valid = new Set<TimelineLayerKind>(DEFAULT_TRACK_ORDER);
+  const ordered: TimelineLayerKind[] = [];
+  for (const kind of timeline.trackOrder ?? []) {
+    if (valid.has(kind) && !ordered.includes(kind)) ordered.push(kind);
+  }
+  for (const kind of DEFAULT_TRACK_ORDER) {
+    if (!ordered.includes(kind)) ordered.push(kind);
+  }
+  return ordered;
+}
+
+/** Image clips whose half-open window [startSec, startSec+duration) contains t. */
+export function activeImagesAt(images: readonly ImageClip[], t: number): ImageClip[] {
+  return images.filter(
+    (clip) => t >= clip.startSec && t < clip.startSec + clip.durationSec,
+  );
+}
+
 export type EditorTimeline = {
   aRoll: ARollClip;
   bRoll: BRollClip[];
   texts: TextOverlay[];
+  /** Still-image clips (overlay + background), in stacking order within the image group. */
+  images?: ImageClip[];
+  /**
+   * Overlay stacking order (bottom → top) shared by the editor preview and
+   * the bake. Absent resolves to DEFAULT_TRACK_ORDER.
+   */
+  trackOrder?: TimelineLayerKind[];
   /** Avatar placement participates in layout history and project recovery. */
   avatarPlacement?: AvatarPlacement;
 };
@@ -126,6 +215,7 @@ export const emptyTimeline: EditorTimeline = {
   aRoll: { trim: null },
   bRoll: [],
   texts: [],
+  images: [],
 };
 
 /** Clamp a trim range into [0, sourceDuration], startSec < endSec. */
@@ -364,6 +454,102 @@ export function removeSegment(
   if (remaining.length === segments.length) return aRoll; // unknown id
   if (remaining.length === 0) return aRoll;
   return withSegments(aRoll, remaining);
+}
+
+/** Shortest segment the outer trim handles will leave behind, seconds. */
+export const MIN_SEGMENT_SECONDS = 0.1;
+
+/**
+ * Move the outer trim start: adjust the FIRST segment's source start,
+ * preserving every other segment and the clip placement. This is what the
+ * timeline's trim-start handle drives — replacing the clip with a legacy
+ * single trim (the pre-segment behavior) would silently discard split /
+ * reorder edits. Clamped to [0, first.end - MIN_SEGMENT_SECONDS]; a no-op
+ * returns the clip unchanged (same reference).
+ */
+export function adjustFirstSegmentStart(
+  aRoll: ARollClip,
+  startSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const first = resolveSegments(aRoll, sourceDuration)[0];
+  return first
+    ? adjustSegmentStart(aRoll, first.id, startSec, sourceDuration)
+    : aRoll;
+}
+
+/**
+ * Move the outer trim end: adjust the LAST segment's source end, preserving
+ * every other segment and the clip placement. Clamped to
+ * [last.start + MIN_SEGMENT_SECONDS, sourceDuration]; a no-op returns the
+ * clip unchanged (same reference).
+ */
+export function adjustLastSegmentEnd(
+  aRoll: ARollClip,
+  endSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const last = segments[segments.length - 1];
+  return last
+    ? adjustSegmentEnd(aRoll, last.id, endSec, sourceDuration)
+    : aRoll;
+}
+
+/**
+ * Move one segment's source start (its left edge in the timeline), clamped
+ * to [0, segment.end - MIN_SEGMENT_SECONDS]. Other segments are untouched —
+ * edges may meet or gap against neighbors in source time, which the model
+ * already tolerates. Unknown id or an unmoved edge returns the clip as-is.
+ */
+export function adjustSegmentStart(
+  aRoll: ARollClip,
+  id: string,
+  startSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const index = segments.findIndex((segment) => segment.id === id);
+  if (index < 0) return aRoll;
+  const segment = segments[index];
+  const requested = Number.isFinite(startSec) ? startSec : 0;
+  const nextStart = Math.min(
+    Math.max(0, segment.endSec - MIN_SEGMENT_SECONDS),
+    Math.max(0, requested),
+  );
+  if (nextStart === segment.startSec) return aRoll;
+  const next = segments.slice();
+  next[index] = { ...segment, startSec: nextStart };
+  return withSegments(aRoll, next);
+}
+
+/**
+ * Move one segment's source end (its right edge), clamped to
+ * [segment.start + MIN_SEGMENT_SECONDS, sourceDuration]. Unknown id or an
+ * unmoved edge returns the clip as-is.
+ */
+export function adjustSegmentEnd(
+  aRoll: ARollClip,
+  id: string,
+  endSec: number,
+  sourceDuration: number,
+): ARollClip {
+  const segments = resolveSegments(aRoll, sourceDuration);
+  const duration = Number.isFinite(sourceDuration)
+    ? Math.max(0, sourceDuration)
+    : 0;
+  const index = segments.findIndex((segment) => segment.id === id);
+  if (index < 0) return aRoll;
+  const segment = segments[index];
+  const requested = Number.isFinite(endSec) ? endSec : duration;
+  const nextEnd = Math.min(
+    duration,
+    Math.max(segment.startSec + MIN_SEGMENT_SECONDS, requested),
+  );
+  if (nextEnd === segment.endSec) return aRoll;
+  const next = segments.slice();
+  next[index] = { ...segment, endSec: nextEnd };
+  return withSegments(aRoll, next);
 }
 
 /**

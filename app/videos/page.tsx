@@ -50,6 +50,7 @@ import { useTtsNarration } from '@/components/tts/use-tts-narration';
 import { normalizeSpeechText } from '@/lib/tts/text';
 import { providerSupportsWordBoundaries } from '@/lib/tts/providers';
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
   buildNarrationCaptionCues,
   type NarrationCaptionStyleId,
 } from '@/lib/narration-captions';
@@ -173,6 +174,9 @@ export default function VideosPage() {
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const [captionStyleId, setCaptionStyleId] =
     useState<NarrationCaptionStyleId>('bounce');
+  const [captionFontScale, setCaptionFontScale] = useState(
+    DEFAULT_CAPTION_FONT_SCALE,
+  );
   const narration = useTtsNarration({
     hasMedia: Boolean(file),
     mediaKind: 'video',
@@ -595,6 +599,7 @@ export default function VideosPage() {
               audioRef={previewSubtitles ? previewNarrationRef : undefined}
               captionCues={previewSubtitles ? captionCues : []}
               captionStyleId={captionStyleId}
+              captionFontScale={captionFontScale}
             />
             {previewNarrationUrl ? (
               <audio
@@ -777,6 +782,7 @@ export default function VideosPage() {
             narration: narrationBlob,
             captionCues: submitCaptionCues,
             captionStyleId,
+            captionFontScale,
             avatarUrl:
               avatarBaking && avatarJob
                 ? avatarMediaUrl(avatarJob.id)
@@ -1120,6 +1126,8 @@ export default function VideosPage() {
                     onSubtitlesEnabledChange={setSubtitlesEnabled}
                     captionStyleId={captionStyleId}
                     onCaptionStyleIdChange={setCaptionStyleId}
+                    captionFontScale={captionFontScale}
+                    onCaptionFontScaleChange={setCaptionFontScale}
                     disabled={busy}
                   />
                 </>
@@ -1159,6 +1167,7 @@ export default function VideosPage() {
                     onGenerate={() => void generateAvatar()}
                     onCancel={() => void cancelAvatar()}
                     onRemove={() => void removeAvatar()}
+                    captionFontScale={captionFontScale}
                   />
                   {avatarReady && avatarJob?.videoUrl ? (
                     <AvatarOverlayEditor

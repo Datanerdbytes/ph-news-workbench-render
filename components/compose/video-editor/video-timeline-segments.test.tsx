@@ -37,7 +37,7 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe("VideoTimeline — A-roll segments", () => {
-  it("renders one block per segment at its source position", () => {
+  it("renders one block per segment in compacted playback order", () => {
     // seg a: source 0..4 (4s), seg b: source 10..16 (6s).
     const timeline = segments(
       { id: "a", startSec: 0, endSec: 4 },
@@ -46,11 +46,12 @@ describe("VideoTimeline — A-roll segments", () => {
     render(<VideoTimeline {...props({ timeline })} />);
     const blocks = screen.getAllByTestId(/^a-roll-segment-/);
     expect(blocks).toHaveLength(2);
-    // Source coordinates: a at left 0 (width 400), b at left 1000 (width 600).
-    // The source gap 4..10 is the removed region between them.
+    // Compacted timeline coordinates: a at left 0 (width 400), b follows
+    // immediately at left 400 (width 600). The removed source gap 4..10
+    // does not appear in the lane.
     expect(blocks[0].style.left).toBe("0px");
     expect(blocks[0].style.width).toBe("400px");
-    expect(blocks[1].style.left).toBe("1000px");
+    expect(blocks[1].style.left).toBe("400px");
     expect(blocks[1].style.width).toBe("600px");
   });
 

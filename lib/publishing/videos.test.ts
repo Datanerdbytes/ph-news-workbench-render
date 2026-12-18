@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -149,5 +149,47 @@ describe("downloadVideoFromUrl", () => {
     await expect(
       downloadVideoFromUrl("https://store.example/v.mp4")
     ).rejects.toThrow(/could not be read/);
+  });
+
+  it("copies local-staged files from disk without any network fetch", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ph-local-publish-"));
+    const keyDir = path.join(root, "reels");
+    await mkdir(keyDir, { recursive: true });
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    await writeFile(path.join(keyDir, "clip.mp4-1234abcd"), bytes);
+    vi.stubEnv("STORAGE_DRIVER", "local");
+    vi.stubEnv("LOCAL_STORAGE_DIR", root);
+    const fetchMock = vi.fn(() => {
+      throw new Error("network must not be used for local files");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const { upload, cleanup } = await downloadVideoFromUrl(
+        "local-staged://reels/clip.mp4-1234abcd",
+      );
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(existsSync(upload.path)).toBe(true);
+      expect(upload.size).toBe(5);
+      expect(upload.type).toBe("video/mp4");
+
+      await cleanup();
+      expect(existsSync(upload.path)).toBe(false);
+      // The staged source file itself is untouched.
+      expect(existsSync(path.join(keyDir, "clip.mp4-1234abcd"))).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses local-staged urls when the local driver is not active", async () => {
+    vi.stubEnv("STORAGE_DRIVER", "blob");
+
+    await expect(
+      downloadVideoFromUrl("local-staged://reels/clip.mp4-1234abcd"),
+    ).rejects.toThrow(/not allowed/);
+    vi.unstubAllEnvs();
   });
 });

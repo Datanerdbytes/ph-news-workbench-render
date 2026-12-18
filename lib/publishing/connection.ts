@@ -82,7 +82,7 @@ export async function requirePublishingConnection(
     };
   }
 
-  const scopes = (row.scopes ?? '').split(',').filter(Boolean);
+  const scopes = (row.scopes ?? '').split(/[,\s]+/).filter(Boolean);
   if (!scopes.includes('pages_manage_posts')) {
     return {
       response: NextResponse.json(
@@ -348,7 +348,11 @@ export async function requirePlatformConnection(
     };
   }
 
-  const scopes = (row.scopes ?? '').split(',').filter(Boolean);
+  // Stored grants arrive comma-space separated ("a, b"), comma separated,
+  // or space separated (Google's raw token response). Splitting only on
+  // commas leaves a leading space on later tokens, which silently fails
+  // the exact-match scope check below — split on both separators.
+  const scopes = (row.scopes ?? '').split(/[,\s]+/).filter(Boolean);
   const missing = config.requiredScopes.filter((scope) => !scopes.includes(scope));
   if (missing.length) {
     return {
@@ -421,7 +425,7 @@ export async function resolvePlatformAccount(
     accessToken: config.decrypt(row.access_token),
     refreshToken:
       row.refresh_token && config.columns().hasRefresh ? config.decrypt(row.refresh_token) : undefined,
-    scopes: (row.scopes ?? '').split(',').filter(Boolean),
+    scopes: (row.scopes ?? '').split(/[,\s]+/).filter(Boolean),
     expiresAt: toIsoTimestamp(row.expires_at),
   };
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useEffect,
   useRef,
   useState,
@@ -16,9 +17,15 @@ import { formatExportElapsed } from "@/lib/videos/export-format";
 import {
   aRollPlacement,
   activeBRollsAt,
+  activeImagesAt,
   bRollPlacement,
   bRollSourceTime,
+  imagePlacement,
+  resolveSegments,
+  resolveTrackOrder,
   timelineDuration,
+  timelineToSource,
+  type ARollSegment,
   type EditorTimeline,
 } from "@/lib/videos/edits";
 import {
@@ -50,14 +57,17 @@ import {
   type FrameFit,
   type VideoFrame,
 } from "@/lib/videos/frame";
-import type {
-  NarrationCaptionCue,
-  NarrationCaptionStyleId,
+import {
+  DEFAULT_CAPTION_FONT_SCALE,
+  type NarrationCaptionCue,
+  type NarrationCaptionStyleId,
 } from "@/lib/narration-captions";
+import { SubtitleSizeSlider } from "../narration-caption-controls";
 import { AvatarPreviewLayer } from "./avatar-preview-layer";
 import { VideoPlacementLayer } from "./video-placement-layer";
 import { CaptionsPreviewLayer } from "./captions-preview-layer";
 import { BRollTrackControls } from "./broll-track-controls";
+import { ImageTrackControls } from "./image-track-controls";
 import { TextOverlayControls } from "./text-overlay-controls";
 import { TextOverlayPreview } from "./text-overlay-preview";
 import {
@@ -82,6 +92,8 @@ export type VideoEditorProps = {
   /** Timed subtitle cues; when present the preview draws them like the bake. */
   captionCues?: NarrationCaptionCue[];
   captionStyleId?: NarrationCaptionStyleId;
+  captionFontScale?: number;
+  onCaptionFontScaleChange?: (scale: number) => void;
   /**
    * Controlled output frame (Phase 3). Compose owns it so the same preset/fit
    * drives both the preview and the export bake. When omitted the editor keeps
@@ -136,6 +148,8 @@ export default function VideoEditor({
   avatarTransparent = false,
   captionCues,
   captionStyleId = "bounce",
+  captionFontScale = DEFAULT_CAPTION_FONT_SCALE,
+  onCaptionFontScaleChange,
   frame: frameProp,
   onFrameChange,
   onExport,
@@ -159,13 +173,18 @@ export default function VideoEditor({
   const avatarAspect = localAvatarAspect ?? 16 / 9;
   const [aRollAspect, setARollAspect] = useState(16 / 9);
   const [bRollAspects, setBRollAspects] = useState<Record<string, number>>({});
+  const [imageAspects, setImageAspects] = useState<Record<string, number>>({});
   const [timelineTime, setTimelineTime] = useState(0);
-  // Keep the latest trim start available to the per-frame loop without a
-  // stale closure; the playhead is relative to the trimmed timeline start.
-  const trimStartRef = useRef(0);
+  // Keep the latest resolved segments available to the per-frame loop
+  // without a stale closure; the visible preview seeks through the same
+  // segment mapping the timeline plays, so split/reordered edits show the
+  // frames actually being played.
+  const segmentsRef = useRef<ARollSegment[]>(
+    resolveSegments(timeline.aRoll, aRollDuration),
+  );
   useEffect(() => {
-    trimStartRef.current = timeline.aRoll.trim?.startSec ?? 0;
-  }, [timeline.aRoll.trim?.startSec]);
+    segmentsRef.current = resolveSegments(timeline.aRoll, aRollDuration);
+  }, [timeline, aRollDuration]);
   // Mirror playback state so the visible preview plays/pauses with the
   // timeline's hidden A-roll element (which actually drives playback).
   const aRollPlayingRef = useRef(false);
@@ -304,7 +323,7 @@ export default function VideoEditor({
           Math.abs(previous - playhead) > 0.01 ? playhead : previous,
         );
         if (preview) {
-          const target = trimStartRef.current + playhead;
+          const target = timelineToSource(segmentsRef.current, playhead);
           // Widen the tolerance during playback so the advancing preview
           // clock isn't re-seeked by tiny per-frame drift; keep it tight when
           // paused so a scrub lands exactly on the playhead.
@@ -433,11 +452,25 @@ export default function VideoEditor({
     return true;
   }
 
+  const activeImages = activeImagesAt(timeline.images ?? [], timelineTime);
+
   if (!open) return null;
 
-  const trimLabel = timeline.aRoll.trim
-    ? `${formatClock(timeline.aRoll.trim.startSec)} – ${formatClock(timeline.aRoll.trim.endSec)}`
-    : "Full clip";
+  const editorSegments = resolveSegments(timeline.aRoll, aRollDuration);
+  const outerTrimStart = editorSegments[0]?.startSec ?? 0;
+  const outerTrimEnd =
+    editorSegments[editorSegments.length - 1]?.endSec ?? aRollDuration;
+  const trimLabel =
+    editorSegments.length === 1 &&
+    outerTrimStart <= 0 &&
+    aRollDuration > 0 &&
+    outerTrimEnd >= aRollDuration
+      ? "Full clip"
+      : `${formatClock(outerTrimStart)} – ${formatClock(outerTrimEnd)}${
+          editorSegments.length > 1
+            ? ` · ${editorSegments.length} segments`
+            : ""
+        }`;
 
   return (
     <div className="fixed inset-0 z-[80] flex bg-background">
@@ -590,6 +623,18 @@ export default function VideoEditor({
                 }}
                 data-testid="editor-preview"
               >
+                {/* Background images always sit under the A-roll. */}
+                {activeImages
+                  .filter((clip) => clip.role === "background")
+                  .map((clip) => (
+                    <img
+                      key={clip.id}
+                      src={clip.previewUrl}
+                      alt=""
+                      aria-label={`Background image ${clip.file.name}`}
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                    />
+                  ))}
                 {/* A-roll base layer: legacy full-frame, or a freeform placement. */}
                 <VideoPlacementLayer
                   label="A-roll"
@@ -626,100 +671,157 @@ export default function VideoEditor({
                     }}
                   />
                 </VideoPlacementLayer>
-                {/* Active B-roll layers, bottom-to-top in array order. */}
-                {activeBRolls.map((clip) => {
-                  const placement = bRollPlacement(clip);
-                  const isFullFrame =
-                    placement.width >= 1 && placement.height >= 1;
-                  return (
-                    <VideoPlacementLayer
-                      key={clip.id}
-                      testId={`b-roll-layer-${clip.id}`}
-                      label="B-roll"
-                      placement={placement}
-                      sourceAspect={bRollAspects[clip.id] ?? 16 / 9}
-                      canvasWidth={framePreset.width}
-                      canvasHeight={framePreset.height}
-                      disabled={editingDisabled}
-                      selected={selectedBRollId === clip.id}
-                      onSelect={() => {
-                        setSelected({ kind: "bRoll", id: clip.id });
-                        setSelectedVideoLayer(null);
-                      }}
-                      onGestureStart={setPlacementGesture}
-                      onGestureEnd={endPlacementGesture}
-                      onChange={(next) => updateVideoPlacement({
-                        ...timeline,
-                        bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...next } : item),
+                {/* Overlay groups composite in track order (bottom → top),
+                    mirroring the bake. Captions sit right above B-roll. */}
+                {resolveTrackOrder(timeline).map((kind) =>
+                  kind === "broll" ? (
+                    <Fragment key={kind}>
+                      {activeBRolls.map((clip) => {
+                        const placement = bRollPlacement(clip);
+                        const isFullFrame =
+                          placement.width >= 1 && placement.height >= 1;
+                        return (
+                          <VideoPlacementLayer
+                            key={clip.id}
+                            testId={`b-roll-layer-${clip.id}`}
+                            label="B-roll"
+                            placement={placement}
+                            sourceAspect={bRollAspects[clip.id] ?? 16 / 9}
+                            canvasWidth={framePreset.width}
+                            canvasHeight={framePreset.height}
+                            disabled={editingDisabled}
+                            selected={selectedBRollId === clip.id}
+                            onSelect={() => {
+                              setSelected({ kind: "bRoll", id: clip.id });
+                              setSelectedVideoLayer(null);
+                            }}
+                            onGestureStart={setPlacementGesture}
+                            onGestureEnd={endPlacementGesture}
+                            onChange={(next) => updateVideoPlacement({
+                              ...timeline,
+                              bRoll: timeline.bRoll.map((item) => item.id === clip.id ? { ...item, ...next } : item),
+                            })}
+                          >
+                            <video
+                              ref={(el) => {
+                                if (el) bRollVideosRef.current.set(clip.id, el);
+                                else bRollVideosRef.current.delete(clip.id);
+                              }}
+                              src={clip.previewUrl}
+                              playsInline
+                              preload="auto"
+                              muted={Boolean(clip.muted)}
+                              className={`pointer-events-none h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
+                              aria-label="B-roll preview"
+                              onLoadedMetadata={(event) => {
+                                const video = event.currentTarget;
+                                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                                  setBRollAspects((current) => ({ ...current, [clip.id]: video.videoWidth / video.videoHeight }));
+                                }
+                              }}
+                              onLoadedData={(event) => {
+                                event.currentTarget.currentTime = bRollSourceTime(clip, timelineTime);
+                              }}
+                            />
+                          </VideoPlacementLayer>
+                        );
                       })}
-                    >
-                      <video
-                        ref={(el) => {
-                          if (el) bRollVideosRef.current.set(clip.id, el);
-                          else bRollVideosRef.current.delete(clip.id);
-                        }}
-                        src={clip.previewUrl}
-                        playsInline
-                        preload="auto"
-                        muted
-                        className={`pointer-events-none h-full w-full ${isFullFrame ? fitClass : "object-cover"}`}
-                        aria-label="B-roll preview"
-                        onLoadedMetadata={(event) => {
-                          const video = event.currentTarget;
-                          if (video.videoWidth > 0 && video.videoHeight > 0) {
-                            setBRollAspects((current) => ({ ...current, [clip.id]: video.videoWidth / video.videoHeight }));
-                          }
-                        }}
-                        onLoadedData={(event) => {
-                          event.currentTarget.currentTime = bRollSourceTime(clip, timelineTime);
-                        }}
+                      {captionCues?.length ? (
+                        <CaptionsPreviewLayer
+                          cues={captionCues}
+                          time={timelineTime}
+                          styleId={captionStyleId}
+                          fontScale={captionFontScale}
+                        />
+                      ) : null}
+                    </Fragment>
+                  ) : kind === "image" ? (
+                    <Fragment key={kind}>
+                      {activeImages
+                        .filter((clip) => clip.role === "overlay")
+                        .map((clip) => (
+                          <VideoPlacementLayer
+                            key={clip.id}
+                            testId={`image-layer-${clip.id}`}
+                            label="Image"
+                            placement={imagePlacement(clip)}
+                            sourceAspect={imageAspects[clip.id] ?? 16 / 9}
+                            canvasWidth={framePreset.width}
+                            canvasHeight={framePreset.height}
+                            disabled={editingDisabled}
+                            selected={
+                              selected?.kind === "image" && selected.id === clip.id
+                            }
+                            onSelect={() => {
+                              setSelected({ kind: "image", id: clip.id });
+                              setSelectedVideoLayer(null);
+                            }}
+                            onGestureStart={setPlacementGesture}
+                            onGestureEnd={endPlacementGesture}
+                            onChange={(next) => updateVideoPlacement({
+                              ...timeline,
+                              images: (timeline.images ?? []).map((item) =>
+                                item.id === clip.id ? { ...item, ...next } : item,
+                              ),
+                            })}
+                          >
+                            <img
+                              src={clip.previewUrl}
+                              alt=""
+                              aria-label={`Image overlay ${clip.file.name}`}
+                              className="pointer-events-none h-full w-full object-cover"
+                              onLoad={(event) => {
+                                const img = event.currentTarget;
+                                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                                  setImageAspects((current) => ({
+                                    ...current,
+                                    [clip.id]: img.naturalWidth / img.naturalHeight,
+                                  }));
+                                }
+                              }}
+                            />
+                          </VideoPlacementLayer>
+                        ))}
+                    </Fragment>
+                  ) : kind === "text" ? (
+                    <Fragment key={kind}>
+                      <TextOverlayPreview
+                        texts={timeline.texts}
+                        time={timelineTime}
+                        disabled={editingDisabled}
+                        onPositionChange={updateTextPosition}
                       />
-                    </VideoPlacementLayer>
-                  );
-                })}
-                {/* Text overlay layer */}
-                <TextOverlayPreview
-                  texts={timeline.texts}
-                  time={timelineTime}
-                  disabled={editingDisabled}
-                  onPositionChange={updateTextPosition}
-                />
-                {/* Animated subtitle layer — same renderer as the bake */}
-                {captionCues?.length ? (
-                  <CaptionsPreviewLayer
-                    cues={captionCues}
-                    time={timelineTime}
-                    styleId={captionStyleId}
-                  />
-                ) : null}
-                {/* Talking-avatar layer — mirrors drawAvatarVideo in the bake */}
-                {avatarUrl && effectiveAvatarPlacement ? (
-                  <VideoPlacementLayer
-                    label="avatar"
-                    placement={avatarPlacementToRect(effectiveAvatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
-                    sourceAspect={avatarAspect}
-                    canvasWidth={framePreset.width}
-                    canvasHeight={framePreset.height}
-                    disabled={editingDisabled || !onAvatarPlacementChange}
-                    selected={selectedVideoLayer === "avatar"}
-                    bounded
-                    onSelect={() => {
-                      setSelectedVideoLayer("avatar");
-                      setSelected(null);
-                    }}
-                    onGestureStart={setPlacementGesture}
-                    onGestureEnd={endPlacementGesture}
-                    onChange={updateAvatarRect}
-                  >
-                    <AvatarPreviewLayer
-                      avatarUrl={avatarUrl}
-                      transparent={avatarTransparent}
-                      time={timelineTime}
-                      playing={playing}
-                      onAspectChange={setLocalAvatarAspect}
-                    />
-                  </VideoPlacementLayer>
-                ) : null}
+                    </Fragment>
+                  ) : avatarUrl && effectiveAvatarPlacement ? (
+                    <Fragment key={kind}>
+                      <VideoPlacementLayer
+                        label="avatar"
+                        placement={avatarPlacementToRect(effectiveAvatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
+                        sourceAspect={avatarAspect}
+                        canvasWidth={framePreset.width}
+                        canvasHeight={framePreset.height}
+                        disabled={editingDisabled || !onAvatarPlacementChange}
+                        selected={selectedVideoLayer === "avatar"}
+                        bounded
+                        onSelect={() => {
+                          setSelectedVideoLayer("avatar");
+                          setSelected(null);
+                        }}
+                        onGestureStart={setPlacementGesture}
+                        onGestureEnd={endPlacementGesture}
+                        onChange={updateAvatarRect}
+                      >
+                        <AvatarPreviewLayer
+                          avatarUrl={avatarUrl}
+                          transparent={avatarTransparent}
+                          time={timelineTime}
+                          playing={playing}
+                          onAspectChange={setLocalAvatarAspect}
+                        />
+                      </VideoPlacementLayer>
+                    </Fragment>
+                  ) : null,
+                )}
               </div>
             </div>
             <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
@@ -743,6 +845,25 @@ export default function VideoEditor({
               <p className="text-xs leading-5 text-muted-foreground">
                 Drag the handles on the A-roll track to trim. Select a video layer to move or resize it.
               </p>
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-medium">
+                <span>Mute A-roll audio</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(timeline.aRoll.muted)}
+                  disabled={editingDisabled}
+                  aria-label="Mute A-roll audio"
+                  onChange={(event) =>
+                    handleTimelineChange({
+                      ...timeline,
+                      aRoll: {
+                        ...timeline.aRoll,
+                        muted: event.target.checked,
+                      },
+                    })
+                  }
+                  className="size-4 accent-primary"
+                />
+              </label>
               <Button
                 type="button"
                 size="sm"
@@ -767,12 +888,32 @@ export default function VideoEditor({
                 </p>
               </section>
             ) : null}
+            {captionCues?.length && onCaptionFontScaleChange ? (
+              <section aria-label="Subtitle controls" className="space-y-2">
+                <h3 className="text-sm font-semibold">Subtitles</h3>
+                <SubtitleSizeSlider
+                  fontScale={captionFontScale}
+                  onFontScaleChange={onCaptionFontScaleChange}
+                  disabled={editingDisabled}
+                  className="h-2 w-full cursor-pointer accent-primary disabled:opacity-60"
+                />
+              </section>
+            ) : null}
             <BRollTrackControls
               timeline={timeline}
               onChange={handleTimelineChange}
               aRollDuration={aRollDuration}
               selectedClipId={selected?.kind === "bRoll" ? selected.id : null}
               onSelectClip={(id) => setSelected({ kind: "bRoll", id })}
+              disabled={editingDisabled}
+              handleRef={timelineHandleRef}
+            />
+            <ImageTrackControls
+              timeline={timeline}
+              onChange={handleTimelineChange}
+              aRollDuration={aRollDuration}
+              selectedClipId={selected?.kind === "image" ? selected.id : null}
+              onSelectClip={(id) => setSelected({ kind: "image", id })}
               disabled={editingDisabled}
               handleRef={timelineHandleRef}
             />
@@ -796,6 +937,7 @@ export default function VideoEditor({
             onChange={handleTimelineChange}
             disabled={editingDisabled}
             handleRef={timelineHandleRef}
+            avatarUrl={avatarUrl}
           />
         </div>
       </div>

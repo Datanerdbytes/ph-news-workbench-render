@@ -104,4 +104,24 @@ describe("VideoNarrationPanel subtitles", () => {
       screen.queryByRole("switch", { name: /Animated subtitles/ }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders and updates the subtitle size slider when enabled and wired", () => {
+    const onCaptionFontScaleChange = vi.fn();
+    render(
+      <VideoNarrationPanel
+        narration={controller()}
+        subtitlesEnabled
+        captionStyleId="bounce"
+        captionFontScale={1.25}
+        onCaptionFontScaleChange={onCaptionFontScaleChange}
+        disabled={false}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", { name: /Subtitle size/ });
+    expect(slider).toHaveValue("1.25");
+    expect(screen.getByText("125%")).toBeInTheDocument();
+    fireEvent.change(slider, { target: { value: "1.6" } });
+    expect(onCaptionFontScaleChange).toHaveBeenCalledWith(1.6);
+  });
 });

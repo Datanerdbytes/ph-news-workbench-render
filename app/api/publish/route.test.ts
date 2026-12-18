@@ -34,6 +34,11 @@ vi.mock("@/lib/blob", () => ({ deleteStagedBlobs: vi.fn() }));
 vi.mock("@/lib/storage", () => ({
   isManagedStagedUrl: vi.fn(() => true),
   assertStagedBlob: vi.fn(),
+  isLocalStagedUrl: vi.fn(
+    (url: string) => typeof url === "string" && url.startsWith("local-staged://"),
+  ),
+  stagedFileToBuffer: vi.fn(),
+  stagedFileExtension: vi.fn(() => ".jpg"),
 }));
 vi.mock("@/lib/avatar/media", () => ({
   isAvatarCompositeUrl: vi.fn(),

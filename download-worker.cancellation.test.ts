@@ -219,10 +219,10 @@ it("removes a late upload that finishes after cancellation", async () => {
     state.status = "cancelled";
     await cancelIfRequested(fakeDb(state), job, active);
     resolveUpload({ url: lateUrl, pathname: "downloads/ws-1/job-1/attempt-1/clip.mp4" });
-    await vi.waitFor(() => expect(mocks.del).toHaveBeenCalledWith(lateUrl));
+    await vi.waitFor(() => expect(mocks.del).toHaveBeenCalledWith([lateUrl]));
 
     expect(state.status).toBe("cancelled");
-    expect(mocks.del).toHaveBeenCalledWith(lateUrl);
+    expect(mocks.del).toHaveBeenCalledWith([lateUrl]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

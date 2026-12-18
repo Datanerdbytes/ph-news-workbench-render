@@ -10,7 +10,11 @@
 // than replaying inverse operations.
 
 import { clampVideoPlacement, type AvatarPlacement } from "./composition";
-import type { EditorTimeline } from "./edits";
+import {
+  resolveTrackOrder,
+  type EditorTimeline,
+  type ImageClip,
+} from "./edits";
 
 /** Maximum number of undo steps retained; the oldest snapshots fall off. */
 export const MAX_HISTORY = 50;
@@ -64,9 +68,38 @@ function placementEqual(a: PlacementRecord, b: PlacementRecord): boolean {
     numbersEqual(left.width, right.width) && numbersEqual(left.height, right.height);
 }
 
-/** A-roll equality: timing, segments, and footage placement. */
+/** A-roll equality: timing, segments, mute, and footage placement. */
 function aRollTimingEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
-  return trimsEqual(a.trim, b.trim) && segmentsEqual(a.segments, b.segments);
+  return (
+    trimsEqual(a.trim, b.trim) &&
+    segmentsEqual(a.segments, b.segments) &&
+    Boolean(a.muted) === Boolean(b.muted)
+  );
+}
+
+/** Image-clip equality ignoring placement (windows, role, identity). */
+function imagesEqualExceptPlacement(
+  a: readonly ImageClip[],
+  b: readonly ImageClip[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.id !== right.id) return false;
+    if (left.previewUrl !== right.previewUrl) return false;
+    if (!numbersEqual(left.startSec, right.startSec)) return false;
+    if (!numbersEqual(left.durationSec, right.durationSec)) return false;
+    if (left.role !== right.role) return false;
+  }
+  return true;
+}
+
+function trackOrdersEqual(a: EditorTimeline, b: EditorTimeline): boolean {
+  const left = resolveTrackOrder(a);
+  const right = resolveTrackOrder(b);
+  return left.every((kind, index) => kind === right[index]);
 }
 
 function aRollEqual(a: EditorTimeline["aRoll"], b: EditorTimeline["aRoll"]): boolean {
@@ -84,6 +117,7 @@ function bRollEqual(a: EditorTimeline["bRoll"], b: EditorTimeline["bRoll"]): boo
     if (!numbersEqual(left.sourceStartSec, right.sourceStartSec)) return false;
     if (!numbersEqual(left.timelineStartSec, right.timelineStartSec)) return false;
     if (!numbersEqual(left.durationSec, right.durationSec)) return false;
+    if (Boolean(left.muted) !== Boolean(right.muted)) return false;
   }
   return true;
 }
@@ -127,10 +161,17 @@ export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
   if (!bRollEqual(a.bRoll, b.bRoll)) return false;
   if (a.texts.length !== b.texts.length) return false;
   if (!textsEqualExceptPosition(a.texts, b.texts)) return false;
+  if (!imagesEqualExceptPlacement(a.images ?? [], b.images ?? [])) return false;
+  if (!trackOrdersEqual(a, b)) return false;
   if (!avatarPlacementEqual(a.avatarPlacement, b.avatarPlacement)) return false;
   if (!placementEqual(a.aRoll, b.aRoll)) return false;
   for (let i = 0; i < a.bRoll.length; i += 1) {
     if (!placementEqual(a.bRoll[i], b.bRoll[i])) return false;
+  }
+  const aImages = a.images ?? [];
+  const bImages = b.images ?? [];
+  for (let i = 0; i < aImages.length; i += 1) {
+    if (!placementEqual(aImages[i], bImages[i])) return false;
   }
 
   for (let i = 0; i < a.texts.length; i += 1) {
@@ -152,12 +193,19 @@ export function isPositionOnlyChange(previous: EditorTimeline, next: EditorTimel
   if (!bRollEqual(previous.bRoll, next.bRoll)) return false;
   if (previous.texts.length !== next.texts.length) return false;
   if (!textsEqualExceptPosition(previous.texts, next.texts)) return false;
+  if (!imagesEqualExceptPlacement(previous.images ?? [], next.images ?? [])) return false;
+  if (!trackOrdersEqual(previous, next)) return false;
 
   // Video drag/resize gestures use the same coalescing rule as text anchors.
   if (!avatarPlacementEqual(previous.avatarPlacement, next.avatarPlacement)) return true;
   if (!placementEqual(previous.aRoll, next.aRoll)) return true;
   for (let i = 0; i < previous.bRoll.length; i += 1) {
     if (!placementEqual(previous.bRoll[i], next.bRoll[i])) return true;
+  }
+  const previousImages = previous.images ?? [];
+  const nextImages = next.images ?? [];
+  for (let i = 0; i < previousImages.length; i += 1) {
+    if (!placementEqual(previousImages[i], nextImages[i])) return true;
   }
 
   // Something must actually have moved; identical anchors are no change at all.

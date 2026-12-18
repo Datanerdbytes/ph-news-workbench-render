@@ -14,6 +14,7 @@ type RenderBatchArgs = {
   times: number[];
   cues: NarrationCaptionCue[];
   styleId: string;
+  fontScale: number;
   width: number;
   height: number;
 };
@@ -43,6 +44,7 @@ async function renderFrames(batch: RenderBatchArgs): Promise<string[]> {
       batch.width,
       batch.height,
       batch.styleId as NarrationCaptionStyleId,
+      batch.fontScale,
     );
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/png"),

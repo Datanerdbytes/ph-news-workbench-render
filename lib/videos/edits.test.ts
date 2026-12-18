@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   activeBRollAt,
+  activeImagesAt,
   activeTextsAt,
+  adjustFirstSegmentStart,
+  adjustLastSegmentEnd,
+  adjustSegmentEnd,
+  adjustSegmentStart,
   bRollSourceTime,
+  resolveTrackOrder,
   clampTrim,
   emptyTimeline,
   isTrimOnly,
@@ -55,7 +61,12 @@ function makeTimeline(overrides: Partial<EditorTimeline> = {}): EditorTimeline {
 
 describe("emptyTimeline", () => {
   it("has no trim and no overlay tracks", () => {
-    expect(emptyTimeline).toEqual({ aRoll: { trim: null }, bRoll: [], texts: [] });
+    expect(emptyTimeline).toEqual({
+      aRoll: { trim: null },
+      bRoll: [],
+      texts: [],
+      images: [],
+    });
     expect(isTrimOnly(emptyTimeline)).toBe(false);
   });
 });
@@ -288,5 +299,110 @@ describe("isTrimOnly", () => {
   it("is false with overlays but no trim", () => {
     const timeline = makeTimeline({ bRoll: [makeBRoll()], texts: [makeText()] });
     expect(isTrimOnly(timeline)).toBe(false);
+  });
+});
+
+describe("outer segment trims", () => {
+  const segmented = {
+    trim: null,
+    x: 0.4,
+    segments: [
+      { id: "a", startSec: 0, endSec: 10 },
+      { id: "b", startSec: 20, endSec: 30 },
+    ],
+  };
+
+  it("adjustFirstSegmentStart moves only the first segment and keeps the rest", () => {
+    const next = adjustFirstSegmentStart(segmented, 5, 40);
+    expect(next.segments).toEqual([
+      { id: "a", startSec: 5, endSec: 10 },
+      { id: "b", startSec: 20, endSec: 30 },
+    ]);
+    expect(next.trim).toBeNull();
+    expect(next.x).toBe(0.4);
+  });
+
+  it("adjustLastSegmentEnd moves only the last segment and keeps the rest", () => {
+    const next = adjustLastSegmentEnd(segmented, 35, 40);
+    expect(next.segments).toEqual([
+      { id: "a", startSec: 0, endSec: 10 },
+      { id: "b", startSec: 20, endSec: 35 },
+    ]);
+  });
+
+  it("clamps outer trims to a minimum segment length and the source bounds", () => {
+    expect(adjustFirstSegmentStart(segmented, 15, 40).segments?.[0].startSec).toBeCloseTo(9.9, 1);
+    expect(adjustFirstSegmentStart(segmented, -5, 40).segments?.[0].startSec).toBe(0);
+    expect(adjustLastSegmentEnd(segmented, 15, 40).segments?.[1].endSec).toBeCloseTo(20.1, 1);
+    expect(adjustLastSegmentEnd(segmented, 99, 40).segments?.[1].endSec).toBe(40);
+  });
+
+  it("applies outer trims to a legacy single trim as one segment", () => {
+    const legacy = { trim: { startSec: 10, endSec: 20 } };
+    expect(adjustFirstSegmentStart(legacy, 5, 40).segments).toEqual([
+      { id: expect.any(String), startSec: 5, endSec: 20 },
+    ]);
+    expect(adjustLastSegmentEnd(legacy, 25, 40).segments).toEqual([
+      { id: expect.any(String), startSec: 10, endSec: 25 },
+    ]);
+  });
+
+  it("returns the same clip object when the bound does not move", () => {
+    expect(adjustFirstSegmentStart(segmented, 0, 40)).toBe(segmented);
+    expect(adjustLastSegmentEnd(segmented, 30, 40)).toBe(segmented);
+  });
+
+  it("adjustSegmentStart/End move one segment's edges only", () => {
+    const withStart = adjustSegmentStart(segmented, "b", 18, 40);
+    expect(withStart.segments).toEqual([
+      { id: "a", startSec: 0, endSec: 10 },
+      { id: "b", startSec: 18, endSec: 30 },
+    ]);
+    const withEnd = adjustSegmentEnd(segmented, "a", 12, 40);
+    expect(withEnd.segments).toEqual([
+      { id: "a", startSec: 0, endSec: 12 },
+      { id: "b", startSec: 20, endSec: 30 },
+    ]);
+    expect(withStart.x).toBe(0.4);
+  });
+
+  it("clamps segment edges to source bounds and minimum length", () => {
+    expect(adjustSegmentStart(segmented, "b", -5, 40).segments?.[1].startSec).toBe(0);
+    expect(adjustSegmentStart(segmented, "b", 99, 40).segments?.[1].startSec).toBeCloseTo(29.9, 1);
+    expect(adjustSegmentEnd(segmented, "a", 99, 40).segments?.[0].endSec).toBe(40);
+    expect(adjustSegmentEnd(segmented, "b", 1, 40).segments?.[1].endSec).toBeCloseTo(20.1, 1);
+  });
+
+  it("returns the same clip for unknown ids or unmoved edges", () => {
+    expect(adjustSegmentStart(segmented, "nope", 5, 40)).toBe(segmented);
+    expect(adjustSegmentEnd(segmented, "a", 10, 40)).toBe(segmented);
+  });
+});
+
+describe("track order and image windows", () => {
+  it("resolveTrackOrder defaults bottom-to-top and normalizes stored orders", () => {
+    expect(resolveTrackOrder({})).toEqual(["broll", "image", "text", "avatar"]);
+    expect(resolveTrackOrder({ trackOrder: ["text", "broll"] })).toEqual([
+      "text",
+      "broll",
+      "image",
+      "avatar",
+    ]);
+    expect(
+      resolveTrackOrder({
+        trackOrder: ["avatar", "avatar", "bogus" as never, "broll"],
+      }),
+    ).toEqual(["avatar", "broll", "image", "text"]);
+  });
+
+  it("activeImagesAt returns clips whose half-open window contains t, in array order", () => {
+    const images = [
+      { id: "bg", startSec: 0, durationSec: 10 },
+      { id: "ov", startSec: 5, durationSec: 3 },
+      { id: "late", startSec: 20, durationSec: 2 },
+    ] as never[];
+    expect(activeImagesAt(images, 6).map((i) => i.id)).toEqual(["bg", "ov"]);
+    expect(activeImagesAt(images, 8).map((i) => i.id)).toEqual(["bg"]);
+    expect(activeImagesAt(images, 20).map((i) => i.id)).toEqual(["late"]);
   });
 });

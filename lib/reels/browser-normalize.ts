@@ -6,6 +6,12 @@ const CORE_BASE = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
 export type BrowserTranscodeOptions = {
   preserveAspect?: boolean;
   aspectRatio?: "16:9" | "9:16";
+  /**
+   * Explicit output canvas. `fill` cover-crops like the legacy aspectRatio
+   * modes; `fit` letterboxes (black bars) preserving the whole picture.
+   * Wins over preserveAspect/aspectRatio when set.
+   */
+  outputSize?: { width: number; height: number; fit: "fit" | "fill" };
   muteAudio?: boolean;
 };
 
@@ -24,11 +30,15 @@ export function buildBrowserTranscodeArgs(
     "-i",
     inputName,
     "-vf",
-    options.preserveAspect
-      ? "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-      : options.aspectRatio === "16:9"
-        ? "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"
-        : "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+    options.outputSize
+      ? options.outputSize.fit === "fill"
+        ? `scale=${options.outputSize.width}:${options.outputSize.height}:force_original_aspect_ratio=increase,crop=${options.outputSize.width}:${options.outputSize.height}`
+        : `scale=${options.outputSize.width}:${options.outputSize.height}:force_original_aspect_ratio=decrease,pad=${options.outputSize.width}:${options.outputSize.height}:(ow-iw)/2:(oh-ih)/2`
+      : options.preserveAspect
+        ? "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        : options.aspectRatio === "16:9"
+          ? "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"
+          : "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
     "-c:v",
     "libx264",
     "-crf",

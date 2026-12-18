@@ -144,8 +144,28 @@ describe("useVideoProjectDraft", () => {
       savedAt: Date.now(),
     });
 
-    const { result } = renderHook(() => useVideoProjectDraft(hookProps()));
+    const { result, rerender } = renderHook(
+      (props) => useVideoProjectDraft(props),
+      { initialProps: hookProps() },
+    );
     await waitFor(() => expect(result.current.restoreSettled).toBe(true));
+    // The seeded draft auto-applied (mock onRestore), but it stays
+    // "loaded" until a non-empty save confirms the restored state stuck:
+    // an empty save right after apply must preserve it, so a story-load
+    // reset racing the restore cannot delete the only copy.
+    act(() => result.current.saveNow());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true);
+
+    // Restored state lands and saves: the draft is now the live project.
+    rerender(hookProps({ videoFile: makeFile("old.mp4"), hasEdits: true }));
+    act(() => result.current.saveNow());
+    await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true));
+
+    // Only now does an empty state clear it.
+    rerender(hookProps());
     act(() => result.current.saveNow());
     await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(false));
   });
@@ -205,6 +225,116 @@ describe("useVideoProjectDraft", () => {
     const onRestore = vi.fn();
     renderHook((props) => useVideoProjectDraft(props), { initialProps: hookProps({ onRestore }) });
     await waitFor(() => expect(onRestore).toHaveBeenCalledWith(expect.objectContaining({ avatarPlacement })));
+  });
+
+  it("exposes a blocked draft for manual resume and preserves it on empty saves", async () => {
+    backing.set(VIDEO_DRAFT_KEY, {
+      version: TIMELINE_SNAPSHOT_VERSION,
+      videoFile: makeFile("saved.mp4"),
+      timeline: serializeForTest({
+        ...emptyTimeline,
+        texts: [
+          {
+            id: "t1",
+            text: "Kept",
+            startSec: 0,
+            endSec: 1,
+            x: 0.5,
+            y: 0.5,
+            fontScale: 0.05,
+            color: "#ffffff",
+          },
+        ],
+      }),
+      savedAt: Date.now(),
+    });
+    const onRestore = vi.fn();
+    const { result, rerender } = renderHook(
+      (props) => useVideoProjectDraft(props),
+      { initialProps: hookProps({ onRestore, canRestore: () => false }) },
+    );
+
+    // Blocked auto-restore still surfaces the draft for a manual resume...
+    await waitFor(() =>
+      expect(result.current.savedDraft?.videoFile?.name).toBe("saved.mp4"),
+    );
+    expect(onRestore).not.toHaveBeenCalled();
+
+    // ...and the empty-state auto-save must not delete the unapplied draft.
+    act(() => result.current.saveNow());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true);
+
+    // Manual resume applies it; the draft stays loaded until the resumed
+    // state actually saves, after which an empty save clears it again.
+    act(() => result.current.applySavedDraft());
+    expect(onRestore).toHaveBeenCalledWith(
+      expect.objectContaining({ videoFile: expect.any(File) }),
+    );
+    rerender(
+      hookProps({
+        onRestore,
+        canRestore: () => false,
+        videoFile: makeFile("saved.mp4"),
+        hasEdits: true,
+      }),
+    );
+    act(() => result.current.saveNow());
+    await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(true));
+    rerender(hookProps({ onRestore, canRestore: () => false }));
+    act(() => result.current.saveNow());
+    await waitFor(() => expect(backing.has(VIDEO_DRAFT_KEY)).toBe(false));
+  });
+
+  it("persists and restores the avatar session with the draft", async () => {
+    const avatarSession = {
+      avatarId: "meg-formal",
+      voiceId: "en-PH-JamesNeural",
+      speed: 1.5,
+      transparent: true,
+    };
+    const { result } = renderHook(() =>
+      useVideoProjectDraft(
+        hookProps({
+          videoFile: makeFile("story.mp4"),
+          hasEdits: true,
+          avatarSession,
+        }),
+      ),
+    );
+    await waitFor(() => expect(result.current.restoreSettled).toBe(true));
+    act(() => result.current.saveNow());
+    await waitFor(() =>
+      expect(
+        (backing.get(VIDEO_DRAFT_KEY) as VideoDraftData).avatarSession,
+      ).toEqual(avatarSession),
+    );
+
+    const onRestore = vi.fn();
+    renderHook((props) => useVideoProjectDraft(props), {
+      initialProps: hookProps({ onRestore }),
+    });
+    await waitFor(() =>
+      expect(onRestore).toHaveBeenCalledWith(
+        expect.objectContaining({ avatarSession }),
+      ),
+    );
+  });
+
+  it("exposes the draft after saving edits", async () => {
+    const { result } = renderHook(() =>
+      useVideoProjectDraft(
+        hookProps({ videoFile: makeFile("story.mp4"), hasEdits: true }),
+      ),
+    );
+    await waitFor(() => expect(result.current.restoreSettled).toBe(true));
+    expect(result.current.savedDraft).toBeNull();
+    act(() => result.current.saveNow());
+    await waitFor(() =>
+      expect(result.current.savedDraft?.videoFile?.name).toBe("story.mp4"),
+    );
   });
 
   it("offers no restore when the draft is older than the max age", async () => {

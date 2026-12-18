@@ -51,8 +51,15 @@ if (nextMode === "development" || nextMode === "production") {
         }),
     );
     // Match Node's --env-file precedence: never replace an explicit variable.
-    process.env.DATABASE_URL ??= values.DATABASE_URL;
-    process.env.LOCAL_DATABASE_URL ??= values.LOCAL_DATABASE_URL;
+    // Guard each assignment: `process.env.X ??= undefined` coerces to the
+    // literal string "undefined", which later URL parsing chokes on
+    // (download-worker's isLocalDatabaseUrl hit exactly that).
+    if (values.DATABASE_URL !== undefined) {
+      process.env.DATABASE_URL ??= values.DATABASE_URL;
+    }
+    if (values.LOCAL_DATABASE_URL !== undefined) {
+      process.env.LOCAL_DATABASE_URL ??= values.LOCAL_DATABASE_URL;
+    }
   } catch {
     // No .env.local — leave the driver untouched below.
   }

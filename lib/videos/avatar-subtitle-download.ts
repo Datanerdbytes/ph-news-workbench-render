@@ -1,4 +1,5 @@
 import {
+  captionFontSize,
   drawNarrationCaptions,
   type NarrationCaptionCue,
   type NarrationCaptionStyleId,
@@ -41,6 +42,7 @@ export function drawCaptionedAvatarFrame(
   width: number,
   height: number,
   captionStyleId?: NarrationCaptionStyleId,
+  captionFontScale?: number,
 ): void {
   ctx.clearRect(0, 0, width, height);
   if (video.readyState >= 2) {
@@ -54,7 +56,7 @@ export function drawCaptionedAvatarFrame(
   drawNarrationCaptions(ctx, captionCues, timeMs, {
     width,
     height,
-    fontSize: Math.round(width * 0.035),
+    fontSize: captionFontSize(width, captionFontScale),
     styleId: captionStyleId,
   });
 }

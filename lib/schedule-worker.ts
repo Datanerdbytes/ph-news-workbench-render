@@ -6,7 +6,6 @@ import {
   isFacebookPostPublished,
   isFacebookStillScheduled,
   isFacebookVideoPublished,
-  parseImages,
   publishPagePost,
   redactTokens,
   rescheduleFacebookScheduledPost,
@@ -29,6 +28,7 @@ import {
   downloadVideoFromUrl,
   publishPageVideo,
 } from "@/lib/publishing/videos";
+import { resolvePublishImages } from "@/lib/publishing/images";
 import {
   publishInstagramImagePost,
   resolveInstagramAccount,
@@ -366,7 +366,7 @@ export async function publishDuePosts(
           pageId,
           accessToken: token,
           message: stripMarkdown(post.text),
-          images: parseImages(storedImages),
+          images: await resolvePublishImages(storedImages),
           beforePublish: () =>
             markPublishStarted(post.id, post.workspace_id, attemptCount),
         });

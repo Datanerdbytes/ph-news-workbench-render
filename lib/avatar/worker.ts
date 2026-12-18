@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deleteStagedBlobs, stageServerFile } from "@/lib/storage";
+import { StorageStageError } from "@/lib/storage-stage-error";
 import type { TtsVoiceId } from "@/lib/tts/voices";
 import {
   deleteAvatarSynthesis,
@@ -34,6 +35,9 @@ function isTerminal(status: AvatarJobRow["status"]): boolean {
 
 function safeError(error: unknown): { message: string; retryable: boolean } {
   if (error instanceof AvatarError) {
+    return { message: error.message, retryable: error.retryable };
+  }
+  if (error instanceof StorageStageError) {
     return { message: error.message, retryable: error.retryable };
   }
   return {
@@ -285,9 +289,17 @@ export async function processAvatarJob(job: AvatarJobRow): Promise<void> {
       error,
     });
     const failure = safeError(error);
-    const status = await failAndCleanupProvider(job, synthesisId, failure).catch(
-      () => null,
-    );
+    // A storage-stage failure happens after Azure has already generated
+    // (and billed) the video. Keep the provider output instead of deleting
+    // it with the terminal state: it stays valid for 24h, so once storage
+    // is fixed (quota freed, store unsuspended, credentials corrected) the
+    // job can be requeued and complete from the cached synthesis rather
+    // than paying for a brand-new generation.
+    const preserveProviderOutput = error instanceof StorageStageError;
+    const status = await (preserveProviderOutput
+      ? failAvatarJob(job, failure)
+      : failAndCleanupProvider(job, synthesisId, failure)
+    ).catch(() => null);
     if (completionAttempted && stagedUrl && status !== "failed" && status !== "cancelled") {
       stagedUrl = null;
     }

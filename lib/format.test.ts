@@ -111,6 +111,9 @@ describe("imageSrc", () => {
 
   it("wraps bare base64 as a PNG data URI", () => {
     expect(imageSrc("AAAA")).toBe("data:image/png;base64,AAAA");
+    expect(imageSrc("local-staged://photos/a b.jpg-1234abcd")).toBe(
+      "/api/storage-files/photos/a%20b.jpg-1234abcd",
+    );
   });
 });
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { MAX_POST_IMAGES, parseImages } from '@/lib/facebook';
+import { MAX_POST_IMAGES } from '@/lib/facebook';
+import { resolvePublishImages } from '@/lib/publishing/images';
 import { stripMarkdown } from '@/lib/format';
 import { deleteStagedBlobs } from '@/lib/blob';
 import { isManagedStagedUrl } from '@/lib/storage';
@@ -31,12 +32,14 @@ export async function POST(request: Request) {
     typeof body?.message === 'string' ? body.message : ''
   );
   const rawImages = Array.isArray(body?.images) ? body.images : [];
-  const images = parseImages(rawImages);
-  // Staged images live in storage only until Facebook fetches them — drop
-  // the staging copies once the publish succeeds so nothing lingers.
-  const stagedUrls = images
-    .map((image) => ('url' in image ? image.url : null))
-    .filter((url): url is string => url !== null && isManagedStagedUrl(url));
+  // Staged images live in storage only until Facebook has them — drop the
+  // staging copies once the publish succeeds so nothing lingers. Derived
+  // from the raw entries (not the resolved ones) because local-driver
+  // entries resolve to base64 uploads with no URL of their own.
+  const stagedUrls = rawImages.filter(
+    (url: unknown): url is string =>
+      typeof url === 'string' && isManagedStagedUrl(url),
+  );
   const pageIds = readPageIds(body?.pageIds);
 
   try {
@@ -65,6 +68,8 @@ export async function POST(request: Request) {
         { status: 201 }
       );
     }
+
+    const images = await resolvePublishImages(rawImages);
 
     if (mode === 'album-add') {
       const albumId =

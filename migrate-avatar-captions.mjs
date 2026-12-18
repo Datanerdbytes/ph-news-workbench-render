@@ -17,6 +17,8 @@ await sql`
     user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
     avatar_job_id TEXT NOT NULL REFERENCES avatar_jobs(id) ON DELETE CASCADE,
     caption_style_id TEXT NOT NULL,
+    caption_font_scale REAL NOT NULL DEFAULT 1
+      CHECK (caption_font_scale BETWEEN 0.6 AND 2),
     status TEXT NOT NULL DEFAULT 'queued'
       CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
     progress REAL CHECK (progress BETWEEN 0 AND 1),
@@ -31,6 +33,11 @@ await sql`
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`;
+
+await sql`
+  ALTER TABLE avatar_caption_jobs
+  ADD COLUMN IF NOT EXISTS caption_font_scale REAL NOT NULL DEFAULT 1
+    CHECK (caption_font_scale BETWEEN 0.6 AND 2)`;
 
 await sql`
   CREATE UNIQUE INDEX IF NOT EXISTS avatar_caption_jobs_active_unique
