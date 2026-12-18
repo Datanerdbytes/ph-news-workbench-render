@@ -95,6 +95,54 @@ describe("requirePlatformConnection", () => {
     expect(body.error).toContain("youtube.upload");
   });
 
+  it("accepts comma-space separated stored scopes (the production grant format)", async () => {
+    // Regression: grants stored as "scope1, scope2" split on "," left a
+    // leading space on the second token, so youtube.upload never matched
+    // and every publish 403'd despite the grant existing in the DB.
+    sqlMock.mockImplementation(async (strings: TemplateStringsArray) =>
+      strings.join(" ").includes("FROM youtube_connections")
+        ? [
+            youtubeRow({
+              scopes:
+                "https://www.googleapis.com/auth/youtube.readonly, https://www.googleapis.com/auth/youtube.upload",
+            }),
+          ]
+        : []
+    );
+    const result = await requirePlatformConnection(
+      new Request("https://app.test/api/youtube/publish", { method: "POST" }),
+      "youtube",
+      "publish a video"
+    );
+    expect(result.response).toBeUndefined();
+    expect(result.context?.connection.scopes).toEqual([
+      "https://www.googleapis.com/auth/youtube.readonly",
+      "https://www.googleapis.com/auth/youtube.upload",
+    ]);
+
+    // Space-separated storage (Google's raw token response) parses too.
+    sqlMock.mockImplementation(async (strings: TemplateStringsArray) =>
+      strings.join(" ").includes("FROM youtube_connections")
+        ? [
+            youtubeRow({
+              scopes:
+                "https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload",
+            }),
+          ]
+        : []
+    );
+    const spaced = await requirePlatformConnection(
+      new Request("https://app.test/api/youtube/publish", { method: "POST" }),
+      "youtube",
+      "publish a video"
+    );
+    expect(spaced.response).toBeUndefined();
+    expect(spaced.context?.connection.scopes).toEqual([
+      "https://www.googleapis.com/auth/youtube.readonly",
+      "https://www.googleapis.com/auth/youtube.upload",
+    ]);
+  });
+
   it("responds 409 when the stored token cannot be decrypted", async () => {
     sqlMock.mockImplementation(async (strings: TemplateStringsArray) =>
       strings.join(" ").includes("FROM youtube_connections")
