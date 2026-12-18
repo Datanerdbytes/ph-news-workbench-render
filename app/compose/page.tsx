@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   CalendarClock,
+  ChevronDown,
   Copy,
   ImagePlus,
   Loader2,
@@ -270,6 +271,14 @@ function ComposeWorkspace() {
   const [, setItems] = useState<QueueItem[]>([]);
   const [selected, setSelected] = useState<QueueItem | null>(null);
   const [draft, setDraft] = useState('');
+  // Collapsible Compose sections (Variant B): script/narration and media
+  // start open; the tall avatar overlay editor starts collapsed behind a
+  // status summary so the page stays short without hiding blockers.
+  const [openSections, setOpenSections] = useState({
+    script: true,
+    avatar: false,
+    media: true,
+  });
   const [stats, setStats] = useState<DraftStats | null>(null);
   const [language, setLanguage] = useState<'en' | 'tl'>('en');
   const [images, setImages] = useState<string[]>([]);
@@ -2558,6 +2567,26 @@ function ComposeWorkspace() {
       !avatarStale &&
       !avatarAction,
   );
+  const scriptSectionSummary =
+    narrationMode === 'avatar'
+      ? `Talking avatar · ${speechSpeed}×`
+      : narrationMode === 'voice'
+        ? `Voice-over · ${voiceOverSpeed}×`
+        : 'Narration off';
+  const avatarSectionSummary = !avatarJob
+    ? 'Not generated yet'
+    : avatarActive
+      ? 'Generating…'
+      : avatarStale
+        ? 'Settings changed — regenerate'
+        : avatarReady
+          ? `Ready${avatarJob.durationSeconds ? ` · ${Math.round(avatarJob.durationSeconds)} sec` : ''}`
+          : 'Not ready';
+  const mediaSectionSummary = videoFile
+    ? `1 video${hasEdits ? ' · edited' : ''}`
+    : images.length
+      ? `${images.length} photo${images.length === 1 ? '' : 's'} attached`
+      : 'No media attached';
   // Legacy-draft avatar resurrection (see beginLegacyAvatarRestore): adopt
   // the fetched ready job once its script matches the composer text. The
   // text arrives asynchronously (story draft load), hence an effect rather
@@ -2993,6 +3022,23 @@ function ComposeWorkspace() {
                         started empty. Select the story again to retry.
                       </p>
                     )}
+                    <section aria-label="Script and narration" className="border-t border-border/60 pt-1 first:border-t-0 first:pt-0">
+                      <h3>
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-2 py-2.5 text-left"
+                          aria-expanded={openSections.script}
+                          aria-controls="compose-section-script-body"
+                          onClick={() => setOpenSections((prev) => ({ ...prev, script: !prev.script }))}
+                        >
+                          <span className="text-[13px] font-semibold">Script &amp; narration</span>
+                          <span className="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground">
+                            {scriptSectionSummary}
+                          </span>
+                          <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', !openSections.script && '-rotate-90')} aria-hidden="true" />
+                        </button>
+                      </h3>
+                      <div id="compose-section-script-body" hidden={!openSections.script}>
                     <div className="compose-proof__writing">
                       <textarea
                         value={draft}
@@ -3153,6 +3199,33 @@ function ComposeWorkspace() {
                           }
                         />
                       ) : null}
+                      </div>
+                    </div>
+                      </div>
+                    </section>
+                    {narrationMode === 'avatar' ? (
+                      <section aria-label="Talking avatar overlay" className="mt-2 border-t border-border/60 pt-1">
+                        <h3>
+                          <button
+                            type="button"
+                            className="flex w-full items-center gap-2 py-2.5 text-left"
+                            aria-expanded={openSections.avatar}
+                            aria-controls="compose-section-avatar-body"
+                            onClick={() => setOpenSections((prev) => ({ ...prev, avatar: !prev.avatar }))}
+                          >
+                            <span className="text-[13px] font-semibold">Avatar overlay</span>
+                            <span className="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground">
+                              {avatarSectionSummary}
+                            </span>
+                            <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', !openSections.avatar && '-rotate-90')} aria-hidden="true" />
+                          </button>
+                        </h3>
+                        <div id="compose-section-avatar-body" hidden={!openSections.avatar}>
+                          {!(avatarReady && hasMedia && avatarJob?.videoUrl) ? (
+                            <p className="pb-3 text-[11px] leading-relaxed text-muted-foreground">
+                              Generate the avatar video in Script &amp; narration, then place it over your footage here.
+                            </p>
+                          ) : null}
                       {avatarReady && hasMedia && avatarJob?.videoUrl ? (
                         <AvatarOverlayEditor
                           avatarUrl={avatarMediaUrl(avatarJob.id)}
@@ -3177,10 +3250,28 @@ function ComposeWorkspace() {
                           downloadError={avatarDownloadError || null}
                         />
                       ) : null}
-                      </div>
-                    </div>
+                        </div>
+                      </section>
+                    ) : null}
                   </div>
 
+                  <section aria-label="Media and animations" className="mt-2 border-t border-border/60 pt-1">
+                    <h3>
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-2 py-2.5 text-left"
+                        aria-expanded={openSections.media}
+                        aria-controls="compose-section-media-body"
+                        onClick={() => setOpenSections((prev) => ({ ...prev, media: !prev.media }))}
+                      >
+                        <span className="text-[13px] font-semibold">Media &amp; animations</span>
+                        <span className="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground">
+                          {mediaSectionSummary}
+                        </span>
+                        <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', !openSections.media && '-rotate-90')} aria-hidden="true" />
+                      </button>
+                    </h3>
+                    <div id="compose-section-media-body" hidden={!openSections.media}>
                   <div className="compose-media">
                     <div className="compose-media__header">
                       <h3>Attachments</h3>
@@ -3420,6 +3511,8 @@ function ComposeWorkspace() {
                     )}
                   </div>
 
+                    </div>
+                  </section>
                   <div className="compose-actions">
                     <div className="w-full">
                       <PageSelector

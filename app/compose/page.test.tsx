@@ -567,6 +567,8 @@ async function prepareAvatarDownload() {
       ).toBe(true),
     { timeout: GENERATION_TIMEOUT_MS },
   );
+  // The overlay editor lives in the collapsed-by-default Avatar section.
+  fireEvent.click(screen.getByRole("button", { name: /Avatar overlay/ }));
   return screen.findByRole("button", { name: "Download avatar overlay" });
 }
 
@@ -846,6 +848,30 @@ describe("ComposePage mute audio", () => {
     expect(typeof body.title).toBe("string");
     expect((body.title as string).length).toBeGreaterThan(0);
     expect(typeof body.videoUrl).toBe("string");
+  });
+
+  it("collapses the avatar overlay section by default", async () => {
+    await openComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const toggle = screen.getByRole("button", { name: /Avatar overlay/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(/Generate the avatar video in Script/)).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(/Generate the avatar video in Script/),
+    ).toBeVisible();
+  });
+
+  it("collapses the script section on toggle", async () => {
+    await openComposer();
+    const toggle = screen.getByRole("button", { name: /Script & narration/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("textbox", { name: "Draft" })).toBeNull();
   });
 
   async function publishDraft() {
