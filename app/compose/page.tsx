@@ -499,6 +499,10 @@ function ComposeWorkspace() {
       draftRestoredRef.current = true;
       setVideoFile(draft.videoFile);
       setVideoPreviewUrl(URL.createObjectURL(draft.videoFile));
+      // Re-stage like a fresh attach so publish paths that require the
+      // staged URL (and the proof card's Ready state) work after refresh
+      // without forcing a manual re-attach.
+      void stageVideo(draft.videoFile);
     }
     const restoredTimeline = parseTimelineSnapshot({ ...draft.timeline, version: draft.version });
     if (restoredTimeline) setTimeline(restoredTimeline);
@@ -1662,7 +1666,10 @@ function ComposeWorkspace() {
       let finalized: File;
       rendersInFlight.current += 1;
       try {
-        if (videoUrl && videoPreviewUrl) {
+        // The bake reads the preview blob, so gate on the attached file —
+        // not the staged-URL state, which a draft restore leaves null
+        // until re-staging finishes and previously misrouted this branch.
+        if (videoFile && videoPreviewUrl) {
           finalized = await bakeAndFinalizeVideo({
             videoUrl: videoPreviewUrl,
             attachments: animations,
@@ -1757,7 +1764,7 @@ function ComposeWorkspace() {
             },
             videoFrame,
           );
-        } else if (videoUrl && videoPreviewUrl) {
+        } else if (videoFile && videoPreviewUrl) {
           finalized = await bakeAndFinalizeVideo({
             videoUrl: videoPreviewUrl,
             attachments: animations,

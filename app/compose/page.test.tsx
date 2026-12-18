@@ -874,6 +874,94 @@ describe("ComposePage mute audio", () => {
     expect(screen.queryByRole("textbox", { name: "Draft" })).toBeNull();
   });
 
+  it("publishes to YouTube after a draft restore without re-attaching", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-RosaNeural",
+        speed: 1,
+        text: "Restore and publish.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    youtubeConnMock.mockReturnValue({
+      loading: false,
+      connecting: false,
+      refreshing: false,
+      configured: true,
+      connected: true,
+      unreachable: false,
+      account: { id: "UC1", name: "Neural-Verse" },
+      scopes: ["https://www.googleapis.com/auth/youtube.upload"],
+      hasRefresh: true,
+      tokenExpiresAt: null,
+      connectedAt: null,
+      connect: vi.fn(),
+      refresh: vi.fn(),
+    });
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Restore and publish." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    // Wait until the ready job has landed and avatarReady is true.
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("avatar-job-id").textContent,
+      ).toBe("avatar-1"),
+    );
+
+    // Restore a draft carrying a video file — no attach in this session,
+    // so the staged videoUrl state starts null (the refresh case).
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["v"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["v"], "avatar.mp4", { type: "video/mp4" }),
+    );
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    // The restore re-stages the video, which briefly disables Edit video.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to YouTube" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/youtube/videos",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
+
   async function publishDraft() {
     fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
       target: { value: "A draft for the muted video." },
