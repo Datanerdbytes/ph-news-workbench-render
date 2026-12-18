@@ -470,7 +470,7 @@ function ComposeWorkspace() {
   // instantly "stale" against post-refresh defaults. Cleared on sync or
   // when leaving Avatar mode, so later manual selection changes stand.
   const avatarSelectionSyncPendingRef = useRef(false);
-  const prevSpeechTextRef = useRef('');
+  const avatarRetryTextRef = useRef('');
   useLayoutEffect(() => {
     composerHasMediaRef.current = Boolean(videoFile || hasEdits);
   }, [videoFile, hasEdits]);
@@ -2543,22 +2543,23 @@ function ComposeWorkspace() {
     setAvatarTransparent(avatarJob.hasAlpha);
   }, [avatarJob, speechText]);
 
-  // A legacy restore fetches jobs immediately, but the story text may not
-  // have loaded yet — and the published-job fallback in refreshAvatarJobs
-  // matches on that text. Retry once when the text first lands so a
-  // text-matched published job is not missed due to fetch ordering.
+  // The story text arrives asynchronously (draft load) and can land AFTER
+  // the restore-time job fetch already evaluated its text match against
+  // empty text, missing a text-matched published job forever (session
+  // restores set no legacy candidate). While an avatar session is expected
+  // (legacy candidate or Avatar mode) and no job is loaded, retry the
+  // fetch once per settled script text (debounced for typing).
   useEffect(() => {
-    const previous = prevSpeechTextRef.current;
-    prevSpeechTextRef.current = speechText;
-    if (
-      previous === '' &&
-      speechText !== '' &&
-      legacyAvatarCandidateRef.current &&
-      !avatarJob
-    ) {
+    if (!speechText || avatarJob) return;
+    if (!legacyAvatarCandidateRef.current && narrationMode !== 'avatar') return;
+    if (avatarRetryTextRef.current === speechText) return;
+    avatarRetryTextRef.current = speechText;
+    const timer = setTimeout(() => {
       void refreshAvatarJobs();
-    }
-  }, [speechText, avatarJob]);
+    }, 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speechText, avatarJob, narrationMode]);
 
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no
