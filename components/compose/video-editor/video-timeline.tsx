@@ -90,6 +90,9 @@ type DragState =
     };
 
 const MIN_CLIP_SECONDS = 0.1;
+
+/** Lane height in px (the h-9 lanes below); lane-reorder drag math divides by this. */
+const LANE_HEIGHT_PX = 36;
 const NUDGE_SECONDS = 0.1;
 const NUDGE_SHIFT_SECONDS = 1;
 
@@ -224,7 +227,7 @@ export function VideoTimeline({
         >
           <ChevronDown className="h-3 w-3" aria-hidden="true" />
         </Button>
-        <span className="ml-0.5 text-[10px] font-medium text-muted-foreground">
+        <span className="ml-0.5 text-[9px] font-medium text-muted-foreground">
           {label}
         </span>
       </div>
@@ -374,7 +377,7 @@ export function VideoTimeline({
     }
     if (drag.kind === "lane-reorder") {
       const target = clamp(
-        drag.startIndex + Math.round((event.clientY - drag.startY) / 48),
+        drag.startIndex + Math.round((event.clientY - drag.startY) / LANE_HEIGHT_PX),
         0,
         displayLanes.length - 1,
       );
@@ -651,12 +654,12 @@ export function VideoTimeline({
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
             onKeyDown={(e) => nudge(e, (delta) => seekTo(time + delta))}
-            className="relative h-7 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="relative h-6 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {Array.from({ length: Math.max(1, Math.ceil(totalDuration) + 1) }, (_, i) => (
               <span
                 key={i}
-                className="pointer-events-none absolute top-0 h-full border-l border-border/70 pl-1 text-[10px] leading-7 text-muted-foreground"
+                className="pointer-events-none absolute top-0 h-full border-l border-border/70 pl-1 text-[9px] leading-6 text-muted-foreground"
                 style={{ left: i * pixelsPerSecond }}
               >
                 {i % 1 === 0 ? `${i}s` : ""}
@@ -682,10 +685,10 @@ export function VideoTimeline({
                 timeline) order. Removed source simply does not appear; each
                 segment's edges drag its own source bounds. */}
             <div
-              className="relative h-12 border-b border-border/60 bg-card/40"
+              className="relative h-9 border-b border-border/60 bg-card/40"
               style={{ order: 0 }}
             >
-              <span className="pointer-events-none absolute left-1 top-1 z-10 text-[10px] font-medium text-muted-foreground">
+              <span className="pointer-events-none absolute left-1 top-1 z-10 text-[9px] font-medium text-muted-foreground">
                 A-roll
               </span>
               {segments.map((segment, index) => {
@@ -701,7 +704,7 @@ export function VideoTimeline({
                     data-testid={`a-roll-segment-${segment.id}`}
                     role="group"
                     aria-label={label}
-                    className="absolute top-5 z-10 flex h-6 items-center gap-0.5 rounded bg-primary/40 px-0.5"
+                    className="absolute top-[18px] z-10 flex h-[18px] items-center gap-0.5 rounded bg-primary/40 px-0.5"
                     style={{ left, width }}
                   >
                     {(["start", "end"] as const).map((edge) => (
@@ -828,7 +831,7 @@ export function VideoTimeline({
 
             {/* B-roll track */}
             <div
-              className="relative h-12 border-b border-border/60 bg-card/20"
+              className="relative h-9 border-b border-border/60 bg-card/20"
               style={{ order: 1 + laneIndex("broll") }}
             >
               {renderLaneHeader("broll", "B-roll")}
@@ -871,7 +874,7 @@ export function VideoTimeline({
                       })
                     }
                     className={cn(
-                      "absolute top-5 flex h-6 cursor-move touch-none select-none items-center overflow-hidden rounded bg-emerald-500/70 px-3 text-[10px] font-medium text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-emerald-500/70 px-3 text-[9px] font-medium text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
                     style={{ left, width }}
@@ -955,7 +958,7 @@ export function VideoTimeline({
 
             {/* Text track */}
             <div
-              className="relative h-12 border-b border-border/60 bg-card/20"
+              className="relative h-9 border-b border-border/60 bg-card/20"
               style={{ order: 1 + laneIndex("text") }}
             >
               {renderLaneHeader("text", "Text")}
@@ -1004,7 +1007,7 @@ export function VideoTimeline({
                       })
                     }
                     className={cn(
-                      "absolute top-5 flex h-6 cursor-move touch-none select-none items-center overflow-hidden rounded bg-amber-400/80 px-3 text-[10px] font-medium text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-amber-400/80 px-3 text-[9px] font-medium text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
                     style={{ left, width }}
@@ -1076,7 +1079,7 @@ export function VideoTimeline({
 
             {/* Images track */}
             <div
-              className="relative h-12 border-b border-border/60 bg-card/20"
+              className="relative h-9 border-b border-border/60 bg-card/20"
               style={{ order: 1 + laneIndex("image") }}
             >
               {renderLaneHeader("image", "Images")}
@@ -1118,7 +1121,7 @@ export function VideoTimeline({
                       })
                     }
                     className={cn(
-                      "absolute top-5 flex h-6 cursor-move touch-none select-none items-center overflow-hidden rounded bg-sky-400/80 px-3 text-[10px] font-medium text-sky-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-sky-400/80 px-3 text-[9px] font-medium text-sky-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
                     style={{ left, width }}
@@ -1203,11 +1206,11 @@ export function VideoTimeline({
             {/* Avatar track (presence only; timing is fixed to the job) */}
             {avatarUrl ? (
               <div
-                className="relative h-12 bg-card/20"
+                className="relative h-9 bg-card/20"
                 style={{ order: 1 + laneIndex("avatar") }}
               >
                 {renderLaneHeader("avatar", "Avatar")}
-                <div className="absolute top-5 flex h-6 items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[10px] font-medium text-violet-950"
+                <div className="absolute top-[18px] flex h-[18px] items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[9px] font-medium text-violet-950"
                   style={{ left: 0, width: Math.max(totalDuration * pixelsPerSecond, 12) }}
                 >
                   <span className="pointer-events-none truncate">

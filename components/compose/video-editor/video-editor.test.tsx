@@ -653,7 +653,8 @@ describe("VideoEditor", () => {
       await screen.findByRole("button", { name: "Publish to YouTube" }),
     );
     expect(onPublishYouTube).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/Headline/)).toBeInTheDocument();
+    // Header icons replace the sidebar section (no duplicate controls).
+    expect(screen.queryByText("Also publish to")).toBeNull();
   });
 
   it("renders no avatar layer without avatar props", () => {

@@ -1,6 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { Loader2 } from "lucide-react";
+import { cn } from "cn";
 import { PlatformMark } from "@/components/platform-mark";
 import { GATE_HINTS } from "@/components/publishing/gate-hints";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ export type EditorPublishConnectionState = {
  * linked as the full-featured path.
  */
 export function EditorPublishTargets({
+  layout = "full",
   draft,
   storyTitle,
   youtubeVideoPresent,
@@ -40,6 +43,8 @@ export function EditorPublishTargets({
   onPublishYouTube,
   onPublishInstagram,
 }: {
+  /** "full" = labeled rows; "header" = compact icon buttons (editor header). */
+  layout?: "full" | "header";
   draft: string;
   storyTitle: string | null;
   youtubeVideoPresent: boolean;
@@ -65,6 +70,42 @@ export function EditorPublishTargets({
     hasVideo,
   });
 
+  const youtubeNote = youtubeBuilt.eligible
+    ? `Title: “${youtubeBuilt.payload.title}” · Private`
+    : null;
+  const instagramNote = instagramBuilt.eligible ? "First attached photo" : null;
+
+  if (layout === "header") {
+    return (
+      <div
+        role="group"
+        aria-label="Publish elsewhere"
+        className="flex items-center gap-1"
+      >
+        <HeaderIconButton
+          platform="youtube"
+          name="YouTube"
+          connection={youtube}
+          busy={busyPlatform === "youtube"}
+          disabled={disabled || busyPlatform !== null}
+          eligibility={youtubeBuilt}
+          eligibleNote={youtubeNote}
+          onPublish={onPublishYouTube}
+        />
+        <HeaderIconButton
+          platform="instagram"
+          name="Instagram"
+          connection={instagram}
+          busy={busyPlatform === "instagram"}
+          disabled={disabled || busyPlatform !== null}
+          eligibility={instagramBuilt}
+          eligibleNote={instagramNote}
+          onPublish={onPublishInstagram}
+        />
+      </div>
+    );
+  }
+
   return (
     <section
       aria-label="Publish elsewhere"
@@ -80,11 +121,7 @@ export function EditorPublishTargets({
           busy={busyPlatform === "youtube"}
           disabled={disabled || busyPlatform !== null}
           eligibility={youtubeBuilt}
-          eligibleNote={
-            youtubeBuilt.eligible
-              ? `Title: “${youtubeBuilt.payload.title}” · Private`
-              : null
-          }
+          eligibleNote={youtubeNote}
           onPublish={onPublishYouTube}
         />
         <TargetRow
@@ -95,13 +132,81 @@ export function EditorPublishTargets({
           busy={busyPlatform === "instagram"}
           disabled={disabled || busyPlatform !== null}
           eligibility={instagramBuilt}
-          eligibleNote={
-            instagramBuilt.eligible ? "First attached photo" : null
-          }
+          eligibleNote={instagramNote}
           onPublish={onPublishInstagram}
         />
       </div>
     </section>
+  );
+}
+
+/**
+ * Header icon variant: one button per platform beside the frame controls.
+ * Connected-but-ineligible stays clickable (muted, aria-disabled) so the
+ * reason surfaces via the publish handler's toast instead of dead UI;
+ * not-connected acts as the Connect entry point.
+ */
+function HeaderIconButton({
+  platform,
+  name,
+  connection,
+  busy,
+  disabled,
+  eligibility,
+  eligibleNote,
+  onPublish,
+}: {
+  platform: "youtube" | "instagram";
+  name: string;
+  connection: EditorPublishConnectionState;
+  busy: boolean;
+  disabled: boolean;
+  eligibility: EditorTargetEligibility<unknown>;
+  eligibleNote: string | null;
+  onPublish: () => void;
+}) {
+  const label = busy
+    ? `Publishing to ${name}…`
+    : connection.connected
+      ? `Publish to ${name}`
+      : `Connect ${name}`;
+  const title = connection.loading
+    ? "Checking connection…"
+    : !connection.connected
+      ? GATE_HINTS[platform]
+      : eligibility.eligible
+        ? (eligibleNote ?? undefined)
+        : eligibility.reason;
+  const muted = !connection.connected || !eligibility.eligible;
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      className={cn("size-8", muted && "opacity-50")}
+      aria-label={label}
+      title={title}
+      aria-disabled={
+        connection.connected && !eligibility.eligible ? true : undefined
+      }
+      disabled={
+        disabled ||
+        busy ||
+        connection.loading ||
+        (!connection.connected &&
+          (!connection.configured || connection.connecting))
+      }
+      onClick={() =>
+        connection.connected ? onPublish() : connection.onConnect()
+      }
+    >
+      {busy ? (
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+      ) : (
+        <PlatformMark platform={platform} className="size-4" />
+      )}
+    </Button>
   );
 }
 

@@ -81,6 +81,56 @@ describe("EditorPublishTargets", () => {
     ).toHaveAttribute("href", "/instagram");
   });
 
+  it("renders header icon buttons that publish when eligible", () => {
+    const onPublishYouTube = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({ layout: "header", onPublishYouTube })}
+      />,
+    );
+
+    expect(screen.queryByText("Also publish to")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Publish to YouTube" }));
+    expect(onPublishYouTube).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders header icons as connect actions when not connected", () => {
+    const onConnect = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          youtube: connection({ connected: false, onConnect }),
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect YouTube" }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("button", { name: "Publish to YouTube" }),
+    ).toBeNull();
+  });
+
+  it("keeps ineligible header icons clickable so the reason surfaces", () => {
+    const onPublishYouTube = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          youtubeVideoPresent: false,
+          hasVideo: false,
+          onPublishYouTube,
+        })}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "Publish to YouTube" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(button);
+    expect(onPublishYouTube).toHaveBeenCalledTimes(1);
+  });
+
   it("disables the platform button while that platform is publishing", () => {
     render(<EditorPublishTargets {...props({ busyPlatform: "youtube" })} />);
 

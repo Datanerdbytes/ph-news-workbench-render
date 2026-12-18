@@ -580,6 +580,25 @@ export default function VideoEditor({
                 );
               })}
             </div>
+            {publishDraft !== undefined &&
+            youtubeConnection &&
+            instagramConnection &&
+            onPublishYouTube ? (
+              <EditorPublishTargets
+                layout="header"
+                draft={publishDraft}
+                storyTitle={publishStoryTitle}
+                youtubeVideoPresent
+                firstImageUrl={null}
+                hasVideo
+                youtube={youtubeConnection}
+                instagram={instagramConnection}
+                busyPlatform={publishBusyPlatform}
+                disabled={editingDisabled || publishDisabled}
+                onPublishYouTube={onPublishYouTube}
+                onPublishInstagram={onPublishInstagram ?? (() => {})}
+              />
+            ) : null}
             <Button
               type="button"
               size="sm"
@@ -951,24 +970,6 @@ export default function VideoEditor({
               disabled={editingDisabled}
               handleRef={timelineHandleRef}
             />
-            {publishDraft !== undefined &&
-            youtubeConnection &&
-            instagramConnection &&
-            onPublishYouTube ? (
-              <EditorPublishTargets
-                draft={publishDraft}
-                storyTitle={publishStoryTitle}
-                youtubeVideoPresent
-                firstImageUrl={null}
-                hasVideo
-                youtube={youtubeConnection}
-                instagram={instagramConnection}
-                busyPlatform={publishBusyPlatform}
-                disabled={editingDisabled || publishDisabled}
-                onPublishYouTube={onPublishYouTube}
-                onPublishInstagram={onPublishInstagram ?? (() => {})}
-              />
-            ) : null}
           </aside>
         </div>
 

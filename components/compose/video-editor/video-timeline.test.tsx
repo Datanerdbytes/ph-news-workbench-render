@@ -552,7 +552,7 @@ describe("VideoTimeline", () => {
 
     const grip = screen.getByRole("button", { name: "Reorder B-roll layer" });
     fireEvent.pointerDown(grip, { button: 0, pointerId: 41, clientY: 200 });
-    fireEvent.pointerMove(grip, { pointerId: 41, clientY: 104 });
+    fireEvent.pointerMove(grip, { pointerId: 41, clientY: 128 });
     fireEvent.pointerUp(grip, { pointerId: 41 });
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
     // B-roll dragged up two lanes in display order
