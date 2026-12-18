@@ -61,6 +61,10 @@ import {
 } from '@/components/compose/slideshow-post-preview';
 import { FacebookMark } from '@/components/facebook-mark';
 import { useFacebookConnection } from '@/components/facebook-connection';
+import { useYouTubeConnection } from '@/components/youtube-connection';
+import { useInstagramConnection } from '@/components/instagram-connection';
+import { EditorPublishTargets } from '@/components/compose/editor-publish-targets';
+import { useEditorPublish } from '@/components/compose/use-editor-publish';
 import { FacebookPreview } from '@/components/facebook-preview';
 import {
   FilePicker,
@@ -259,6 +263,8 @@ function ComposeWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const facebook = useFacebookConnection();
+  const youtubeConnection = useYouTubeConnection();
+  const instagramConnection = useInstagramConnection();
   const pages = useManagedPages();
   const selectedPage = pages.pages.find((page) => page.id === pages.selected[0]);
   const [, setItems] = useState<QueueItem[]>([]);
@@ -2621,6 +2627,35 @@ function ComposeWorkspace() {
   // The rail swaps the photo grid for the live slideshow when publish would
   // bake one — the same branch postMediaUrl takes (photos + narration, no
   // attached video).
+  // Cross-posting (YouTube/Instagram) shares the Facebook publish lock:
+  // one in-flight publish at a time, whatever platform it targets.
+  function tryLockEditorPublish(): boolean {
+    if (
+      drafting ||
+      deleting ||
+      publishingRef.current ||
+      schedulingRef.current ||
+      avatarDownloadingRef.current ||
+      editorLockedRef.current
+    ) {
+      return false;
+    }
+    publishingRef.current = true;
+    editorLockSequence.current += 1;
+    editorLockedRef.current = true;
+    setEditorLocked(true);
+    setPublishing(true);
+    return true;
+  }
+
+  function unlockEditorPublish() {
+    setPublishing(false);
+    publishingRef.current = false;
+    editorLockedRef.current = false;
+    setEditorLocked(false);
+  }
+
+
   const bakesSlideshow = Boolean(
     images.length && !videoFile && (voiceOverReady || avatarReady)
   );
@@ -2762,6 +2797,17 @@ function ComposeWorkspace() {
     narrationUnavailableReason =
       'Regenerate the voice-over for the updated draft or settings';
   }
+
+  const editorPublish = useEditorPublish({
+    draft,
+    storyTitle: selected?.title ?? null,
+    hasVideo: Boolean(videoFile),
+    firstImageUrl: images[0] ?? null,
+    narrationUnavailableReason: narrationUnavailableReason ?? null,
+    resolveVideoUrl: () => postMediaUrl(),
+    tryLock: tryLockEditorPublish,
+    unlock: unlockEditorPublish,
+  });
 
   const canPublish = facebook.scopes.includes('pages_manage_posts');
   const publishHint = facebook.loading
@@ -3515,6 +3561,45 @@ function ComposeWorkspace() {
                           />
                         ) : null}
                       </div>
+                      <EditorPublishTargets
+                        draft={draft}
+                        storyTitle={selected?.title ?? null}
+                        youtubeVideoPresent={Boolean(
+                          videoUrl || avatarReady || voiceOverReady,
+                        )}
+                        firstImageUrl={images[0] ?? null}
+                        hasVideo={Boolean(videoFile)}
+                        youtube={{
+                          connected: youtubeConnection.connected,
+                          loading: youtubeConnection.loading,
+                          connecting: youtubeConnection.connecting,
+                          configured: youtubeConnection.configured,
+                          accountName: youtubeConnection.account?.name ?? null,
+                          onConnect: youtubeConnection.connect,
+                        }}
+                        instagram={{
+                          connected: instagramConnection.connected,
+                          loading: instagramConnection.loading,
+                          connecting: instagramConnection.connecting,
+                          configured: instagramConnection.configured,
+                          accountName: instagramConnection.ig
+                            ? `@${instagramConnection.ig.username}`
+                            : null,
+                          onConnect: instagramConnection.connect,
+                        }}
+                        busyPlatform={editorPublish.busyPlatform}
+                        disabled={
+                          editorLocked ||
+                          publishing ||
+                          drafting ||
+                          scheduling ||
+                          deleting
+                        }
+                        onPublishYouTube={() => void editorPublish.publishYouTube()}
+                        onPublishInstagram={() =>
+                          void editorPublish.publishInstagram()
+                        }
+                      />
                       {scheduleOpen && (
                         <div
                           id="schedule-panel"

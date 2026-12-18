@@ -1,0 +1,135 @@
+import { stripMarkdown } from "@/lib/format";
+
+/**
+ * Payload + eligibility mapping for publishing directly from the Compose
+ * editor to other platforms. The dedicated platform composers
+ * (/youtube, /instagram) remain the full-featured path; these builders
+ * derive a safe payload from what the editor already has (draft text,
+ * story title, final staged media) and fail explicitly — never silently
+ * truncate — when a platform limit would be exceeded.
+ */
+
+export type EditorTargetEligibility<Payload> =
+  | { eligible: true; payload: Payload }
+  | { eligible: false; reason: string };
+
+export type YouTubeEditorPayload = {
+  title: string;
+  description: string;
+  privacyStatus: "private";
+  madeForKids: false;
+  videoUrl: string;
+};
+
+export type InstagramEditorPayload = {
+  message: string;
+  imageUrl: string;
+};
+
+const YOUTUBE_TITLE_MAX = 100;
+const YOUTUBE_DESCRIPTION_MAX = 5000;
+const INSTAGRAM_CAPTION_MAX = 2200;
+
+function firstDraftLine(draft: string): string {
+  for (const line of draft.split("\n")) {
+    const cleaned = stripMarkdown(line).trim();
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
+/**
+ * YouTube needs a video plus a title/description. The editor has no title
+ * field, so the title derives from the story headline, falling back to
+ * the first non-empty draft line. Uploads default to private so a
+ * cross-post never surprises anyone by going public.
+ */
+export function buildYouTubeEditorPayload(input: {
+  draft: string;
+  storyTitle: string | null;
+  videoUrl: string | null;
+}): EditorTargetEligibility<YouTubeEditorPayload> {
+  if (!input.videoUrl) {
+    return {
+      eligible: false,
+      reason: "Attach a video first — YouTube posts need a video file.",
+    };
+  }
+
+  const storyTitle = stripMarkdown(input.storyTitle ?? "").trim();
+  const openingLine = firstDraftLine(input.draft);
+  const title =
+    [storyTitle, openingLine].find(
+      (candidate) => candidate.length >= 1 && candidate.length <= YOUTUBE_TITLE_MAX,
+    ) ?? "";
+  if (!title) {
+    const tooLong = [storyTitle, openingLine].some(
+      (candidate) => candidate.length > YOUTUBE_TITLE_MAX,
+    );
+    return {
+      eligible: false,
+      reason: tooLong
+        ? "The story title and first draft line are both over YouTube's 100-character title limit. Shorten one, or use the YouTube composer."
+        : "Add a story title or a first line of draft text to use as the YouTube title.",
+    };
+  }
+
+  const description = input.draft.trim();
+  if (description.length > YOUTUBE_DESCRIPTION_MAX) {
+    return {
+      eligible: false,
+      reason: `The draft is ${description.length.toLocaleString()} characters — over YouTube's 5,000-character description limit. Shorten it, or use the YouTube composer.`,
+    };
+  }
+
+  return {
+    eligible: true,
+    payload: {
+      title,
+      description,
+      privacyStatus: "private",
+      madeForKids: false,
+      videoUrl: input.videoUrl,
+    },
+  };
+}
+
+/**
+ * Instagram publishing from the editor is photo-only for now (the API
+ * path publishes image posts; Reels would be a separate server-side
+ * builder). The caption is the draft with markdown stripped — the same
+ * text the route derives — length-checked against Instagram's limit
+ * because the route slices silently instead of rejecting.
+ */
+export function buildInstagramEditorPayload(input: {
+  draft: string;
+  imageUrl: string | null;
+  hasVideo: boolean;
+}): EditorTargetEligibility<InstagramEditorPayload> {
+  if (input.hasVideo) {
+    return {
+      eligible: false,
+      reason:
+        "This draft has a video. Instagram publishing from Compose supports photos only for now — open the Instagram composer for Reels.",
+    };
+  }
+  if (!input.imageUrl) {
+    return {
+      eligible: false,
+      reason: "Attach at least one photo first.",
+    };
+  }
+
+  const message = stripMarkdown(input.draft).trim();
+  if (message.length > INSTAGRAM_CAPTION_MAX) {
+    return {
+      eligible: false,
+      reason: `The caption is ${message.length.toLocaleString()} characters — over Instagram's 2,200-character limit. Shorten it, or use the Instagram composer.`,
+    };
+  }
+
+  return {
+    eligible: true,
+    payload: { message, imageUrl: input.imageUrl },
+  };
+}

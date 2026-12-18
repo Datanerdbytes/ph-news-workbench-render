@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EditorPublishTargets } from "./editor-publish-targets";
+
+afterEach(cleanup);
+
+function connection(overrides: Record<string, unknown> = {}) {
+  return {
+    connected: true,
+    loading: false,
+    connecting: false,
+    configured: true,
+    accountName: "Neural-Verse",
+    onConnect: vi.fn(),
+    ...overrides,
+  };
+}
+
+function props(overrides: Record<string, unknown> = {}) {
+  return {
+    draft: "Opening line of the script.",
+    storyTitle: "Headline",
+    youtubeVideoPresent: true,
+    firstImageUrl: null,
+    hasVideo: true,
+    youtube: connection(),
+    instagram: connection({ accountName: "dailybuzz" }),
+    busyPlatform: null,
+    disabled: false,
+    onPublishYouTube: vi.fn(),
+    onPublishInstagram: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe("EditorPublishTargets", () => {
+  it("shows the derived YouTube title and publishes on click", () => {
+    const onPublishYouTube = vi.fn();
+    render(<EditorPublishTargets {...props({ onPublishYouTube })} />);
+
+    expect(screen.getByText(/Headline/)).toBeInTheDocument();
+    expect(screen.getByText(/Private/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Publish to YouTube" }));
+    expect(onPublishYouTube).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the gate hint and connect action when YouTube is not connected", () => {
+    const onConnect = vi.fn();
+    render(
+      <EditorPublishTargets
+        {...props({
+          youtube: connection({ connected: false, onConnect }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/YouTube channel has to be connected/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Connect YouTube" }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("button", { name: "Publish to YouTube" }),
+    ).toBeNull();
+  });
+
+  it("explains ineligibility and disables publish when no video is attached", () => {
+    render(
+      <EditorPublishTargets {...props({ youtubeVideoPresent: false, hasVideo: false })} />,
+    );
+
+    expect(screen.getByText(/Attach a video first/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish to YouTube" })).toBeDisabled();
+  });
+
+  it("explains the Instagram photo-only limit for video drafts with a composer link", () => {
+    render(<EditorPublishTargets {...props()} />);
+
+    expect(screen.getByText(/photos only/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Instagram composer/ }),
+    ).toHaveAttribute("href", "/instagram");
+  });
+
+  it("disables the platform button while that platform is publishing", () => {
+    render(<EditorPublishTargets {...props({ busyPlatform: "youtube" })} />);
+
+    expect(screen.getByRole("button", { name: /Publish to YouTube|Publishing/ })).toBeDisabled();
+  });
+});

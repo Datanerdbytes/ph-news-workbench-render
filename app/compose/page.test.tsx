@@ -293,6 +293,16 @@ vi.mock("@/lib/videos/use-video-project-draft", () => ({
     };
   },
 }));
+const { youtubeConnMock, instagramConnMock } = vi.hoisted(() => ({
+  youtubeConnMock: vi.fn(),
+  instagramConnMock: vi.fn(),
+}));
+vi.mock("@/components/youtube-connection", () => ({
+  useYouTubeConnection: () => youtubeConnMock(),
+}));
+vi.mock("@/components/instagram-connection", () => ({
+  useInstagramConnection: () => instagramConnMock(),
+}));
 vi.mock("@/lib/stage-client", () => ({
   stageUpload: vi.fn().mockResolvedValue({ url: "https://example.com/narration.mp4" }),
 }));
@@ -607,6 +617,31 @@ async function openComposer() {
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
+  youtubeConnMock.mockReturnValue({
+    loading: false,
+    connecting: false,
+    refreshing: false,
+    configured: true,
+    connected: false,
+    unreachable: false,
+    account: null,
+    connect: vi.fn(),
+    refresh: vi.fn(),
+  });
+  instagramConnMock.mockReturnValue({
+    loading: false,
+    connecting: false,
+    configured: true,
+    connected: false,
+    unreachable: false,
+    ig: null,
+    scopes: [],
+    pageId: null,
+    reason: null,
+    detail: null,
+    connect: vi.fn(),
+    refresh: vi.fn(),
+  });
   overlayProps.length = 0;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -662,6 +697,13 @@ beforeEach(() => {
     }
     if (url === "/api/schedule") {
       return jsonResponse({ id: 1 });
+    }
+    if (url === "/api/youtube/videos" && init?.method === "POST") {
+      return jsonResponse({
+        id: "yt1",
+        permalink: "https://youtu.be/yt1",
+        account: { id: "UC1", name: "Neural-Verse" },
+      });
     }
     throw new Error(`Unexpected request: ${url} ${init?.method ?? "GET"}`);
   });
@@ -746,6 +788,50 @@ describe("ComposePage mute audio", () => {
         (screen.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value,
       ).toBe("My pasted script survives refresh."),
     );
+  });
+
+  it("publishes the composed video to YouTube from the editor", async () => {
+    youtubeConnMock.mockReturnValue({
+      loading: false,
+      connecting: false,
+      refreshing: false,
+      configured: true,
+      connected: true,
+      unreachable: false,
+      account: { id: "UC1", name: "Neural-Verse" },
+      connect: vi.fn(),
+      refresh: vi.fn(),
+    });
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for YouTube." },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish to YouTube" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/youtube/videos",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/youtube/videos",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body).toMatchObject({
+      privacyStatus: "private",
+      madeForKids: false,
+      description: "A script line for YouTube.",
+    });
+    expect(typeof body.title).toBe("string");
+    expect((body.title as string).length).toBeGreaterThan(0);
+    expect(typeof body.videoUrl).toBe("string");
   });
 
   async function publishDraft() {
