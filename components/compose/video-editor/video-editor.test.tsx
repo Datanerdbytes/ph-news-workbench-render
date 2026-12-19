@@ -626,6 +626,144 @@ describe("VideoEditor", () => {
     expect(video.muted).toBe(false);
   });
 
+  it("shows cross-post targets in the editor when publish props are provided", async () => {
+    const onPublishYouTube = vi.fn();
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "Neural-Verse",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          onPublishYouTube,
+          onPublishInstagram: vi.fn(),
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Publish to YouTube" }),
+    );
+    expect(onPublishYouTube).toHaveBeenCalledTimes(1);
+    // Header icons replace the sidebar section (no duplicate controls).
+    expect(screen.queryByText("Also publish to")).toBeNull();
+  });
+
+  it("shows the Facebook publish icon in the header when provided", async () => {
+    const onPublishFacebook = vi.fn();
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "The Daily Buzz",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          facebookConnection: connection,
+          onPublishYouTube: vi.fn(),
+          onPublishInstagram: vi.fn(),
+          onPublishFacebook,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Publish to Facebook" }),
+    );
+    expect(onPublishFacebook).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels the Facebook header icon as a Reel for a portrait frame", async () => {
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "The Daily Buzz",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          frame: { presetId: "9:16", fit: "fit" },
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          facebookConnection: connection,
+          onPublishYouTube: vi.fn(),
+          onPublishInstagram: vi.fn(),
+          onPublishFacebook: vi.fn(),
+        })}
+      />,
+    );
+
+    const button = await screen.findByRole("button", {
+      name: "Publish to Facebook",
+    });
+    expect(button.title).toMatch(/Reel/);
+  });
+
+  it("hides the avatar preview outside its clip windows", () => {
+    render(
+      <VideoEditor
+        {...props({
+          avatarUrl: "blob:avatar",
+          avatarPlacement: { x: 0.63, y: 0.63, width: 0.34 },
+          timeline: timelineWith({
+            avatarClips: [
+              { id: "a1", sourceStartSec: 10, timelineStartSec: 5, durationSec: 10 },
+            ],
+          }),
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();
+  });
+
+  it("previews a file-backed avatar clip inside its window", () => {
+    render(
+      <VideoEditor
+        {...props({
+          avatarUrl: "blob:avatar",
+          avatarPlacement: { x: 0.63, y: 0.63, width: 0.34 },
+          timeline: timelineWith({
+            avatarClips: [
+              {
+                id: "f1",
+                file: new File(["piece"], "piece.mp4", { type: "video/mp4" }),
+                previewUrl: "blob:piece",
+                sourceStartSec: 0,
+                timelineStartSec: 0,
+                durationSec: 10,
+                x: 0.5,
+                y: 0.5,
+                width: 1,
+                height: 1,
+              },
+            ],
+          }),
+        })}
+      />,
+    );
+    expect(screen.getByTestId("avatar-file-layer-f1")).toBeTruthy();
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();

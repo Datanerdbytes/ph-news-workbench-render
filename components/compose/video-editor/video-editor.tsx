@@ -16,14 +16,18 @@ import {
 import { formatExportElapsed } from "@/lib/videos/export-format";
 import {
   aRollPlacement,
+  activeAvatarClipAt,
   activeBRollsAt,
   activeImagesAt,
+  avatarSourceTimeAt,
   bRollPlacement,
   bRollSourceTime,
   imagePlacement,
+  resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
   timelineDuration,
+  timelineExtent,
   timelineToSource,
   type ARollSegment,
   type EditorTimeline,
@@ -71,6 +75,10 @@ import { ImageTrackControls } from "./image-track-controls";
 import { TextOverlayControls } from "./text-overlay-controls";
 import { TextOverlayPreview } from "./text-overlay-preview";
 import {
+  EditorPublishTargets,
+  type EditorPublishConnectionState,
+} from "../editor-publish-targets";
+import {
   VideoTimeline,
   type TimelineHandle,
   type TrackSelection,
@@ -114,6 +122,21 @@ export type VideoEditorProps = {
   exportError?: string;
   /** Seconds since the export started; shown alongside progress. */
   exportElapsedSec?: number;
+  /**
+   * Cross-posting composed by the parent (Compose owns the draft, story,
+   * connections, and the final-video resolver). When omitted, no publish
+   * targets are shown (standalone use).
+   */
+  publishDraft?: string;
+  publishStoryTitle?: string | null;
+  publishBusyPlatform?: "youtube" | "instagram" | null;
+  publishDisabled?: boolean;
+  youtubeConnection?: EditorPublishConnectionState;
+  instagramConnection?: EditorPublishConnectionState;
+  facebookConnection?: EditorPublishConnectionState;
+  onPublishYouTube?: () => void;
+  onPublishInstagram?: () => void;
+  onPublishFacebook?: () => void;
 };
 
 function formatClock(seconds: number): string {
@@ -157,6 +180,16 @@ export default function VideoEditor({
   exportFormat,
   exportError,
   exportElapsedSec,
+  publishDraft,
+  publishStoryTitle = null,
+  publishBusyPlatform = null,
+  publishDisabled = false,
+  youtubeConnection,
+  instagramConnection,
+  facebookConnection,
+  onPublishYouTube,
+  onPublishInstagram,
+  onPublishFacebook,
 }: VideoEditorProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const timelineHandleRef = useRef<TimelineHandle | null>(null);
@@ -164,11 +197,17 @@ export default function VideoEditor({
   // Every visible B-roll element, keyed by clip id, so PiP layers and the
   // legacy full-frame clip all follow the same play/pause/seek sync.
   const bRollVideosRef = useRef(new Map<string, HTMLVideoElement>());
+  // File-backed avatar clips (cross-lane B-roll pieces) each own an element.
+  const avatarFileVideosRef = useRef(new Map<string, HTMLVideoElement>());
   const [selected, setSelected] = useState<TrackSelection | null>(null);
   const [selectedVideoLayer, setSelectedVideoLayer] = useState<"aRoll" | "avatar" | null>(null);
   const [placementGesture, setPlacementGesture] = useState<string | null>(null);
   const placementGestureRef = useRef<string | null>(null);
   const [localAvatarAspect, setLocalAvatarAspect] = useState<number | null>(null);
+  // Avatar source length, reported by the preview layer's metadata. Bounds
+  // avatar-clip resolution (and the timeline's trim handles) — 0 until the
+  // preview video has loaded metadata.
+  const [avatarDuration, setAvatarDuration] = useState(0);
   const effectiveAvatarPlacement = timeline.avatarPlacement ?? avatarPlacement;
   const avatarAspect = localAvatarAspect ?? 16 / 9;
   const [aRollAspect, setARollAspect] = useState(16 / 9);
@@ -268,6 +307,41 @@ export default function VideoEditor({
   }, [open]);
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
+  // Full laid-out length incl. overlay tails past the A-roll end: drives
+  // the clock display and cross-post format derivation (the published
+  // video is this long).
+  const extent = timelineExtent(timeline, aRollDuration);
+  // Avatar source time at the playhead, mapped through the placed avatar
+  // clips (null in a gap between clips, where the preview hides the avatar
+  // exactly like the bake). Before the preview reports the avatar duration,
+  // fall back to the furthest stored clip end / the timeline length so
+  // explicit clips still resolve instead of vanishing mid-load.
+  const avatarSourceDuration =
+    avatarDuration > 0
+      ? avatarDuration
+      : timeline.avatarClips?.length
+        ? timeline.avatarClips.reduce(
+            (max, clip) => Math.max(max, clip.sourceStartSec + clip.durationSec),
+            0,
+          )
+        : totalDuration;
+  const resolvedAvatarClips = resolveAvatarClips(timeline, avatarSourceDuration);
+  // The shared avatar element only plays shared-source clips; file-backed
+  // (cross-lane) clips render through their own elements below.
+  const sharedAvatarClips = resolvedAvatarClips.filter((clip) => !clip.file);
+  const avatarSourceTime = avatarUrl
+    ? avatarSourceTimeAt(sharedAvatarClips, timelineTime)
+    : null;
+  const activeSharedAvatarClip = avatarUrl
+    ? activeAvatarClipAt(sharedAvatarClips, timelineTime)
+    : null;
+  const activeAvatarFileClips = resolvedAvatarClips.filter(
+    (clip) =>
+      clip.file &&
+      clip.previewUrl &&
+      timelineTime >= clip.timelineStartSec &&
+      timelineTime < clip.timelineStartSec + clip.durationSec,
+  );
   const frameRatio = aspectPresetRatio(frame.presetId);
   const frameBox = fitFrameBox(previewArea, frameRatio);
   const framePreset = aspectPreset(frame.presetId);
@@ -387,6 +461,24 @@ export default function VideoEditor({
       }
     }
   }, [activeBRolls, timelineTime, playing]);
+
+  // Sync file-backed avatar clips to their own source times, mirroring
+  // the B-roll sync above.
+  useEffect(() => {
+    for (const clip of activeAvatarFileClips) {
+      const video = avatarFileVideosRef.current.get(clip.id);
+      if (!video) continue;
+      const sourceTime = clip.sourceStartSec + (timelineTime - clip.timelineStartSec);
+      if (Math.abs(video.currentTime - sourceTime) > 0.3) {
+        video.currentTime = sourceTime;
+      }
+      if (playing) {
+        if (video.paused) void video.play().catch(() => {});
+      } else if (!video.paused) {
+        video.pause();
+      }
+    }
+  }, [activeAvatarFileClips, timelineTime, playing]);
 
   function handleTimelineChange(next: EditorTimeline, sel?: TrackSelection) {
     if (sel) setSelected(sel);
@@ -555,6 +647,30 @@ export default function VideoEditor({
                 );
               })}
             </div>
+            {publishDraft !== undefined &&
+            youtubeConnection &&
+            instagramConnection &&
+            onPublishYouTube ? (
+              <EditorPublishTargets
+                layout="header"
+                draft={publishDraft}
+                storyTitle={publishStoryTitle}
+                youtubeVideoPresent
+                firstImageUrl={null}
+                hasVideo
+                youtube={youtubeConnection}
+                instagram={instagramConnection}
+                facebook={facebookConnection}
+                frameWidth={framePreset.width}
+                frameHeight={framePreset.height}
+                durationSeconds={extent}
+                onPublishFacebook={onPublishFacebook}
+                busyPlatform={publishBusyPlatform}
+                disabled={editingDisabled || publishDisabled}
+                onPublishYouTube={onPublishYouTube}
+                onPublishInstagram={onPublishInstagram ?? (() => {})}
+              />
+            ) : null}
             <Button
               type="button"
               size="sm"
@@ -792,41 +908,96 @@ export default function VideoEditor({
                         onPositionChange={updateTextPosition}
                       />
                     </Fragment>
-                  ) : avatarUrl && effectiveAvatarPlacement ? (
+                  ) : (
                     <Fragment key={kind}>
-                      <VideoPlacementLayer
-                        label="avatar"
-                        placement={avatarPlacementToRect(effectiveAvatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
-                        sourceAspect={avatarAspect}
-                        canvasWidth={framePreset.width}
-                        canvasHeight={framePreset.height}
-                        disabled={editingDisabled || !onAvatarPlacementChange}
-                        selected={selectedVideoLayer === "avatar"}
-                        bounded
-                        onSelect={() => {
-                          setSelectedVideoLayer("avatar");
-                          setSelected(null);
-                        }}
-                        onGestureStart={setPlacementGesture}
-                        onGestureEnd={endPlacementGesture}
-                        onChange={updateAvatarRect}
-                      >
-                        <AvatarPreviewLayer
-                          avatarUrl={avatarUrl}
-                          transparent={avatarTransparent}
-                          time={timelineTime}
-                          playing={playing}
-                          onAspectChange={setLocalAvatarAspect}
-                        />
-                      </VideoPlacementLayer>
+                      {avatarUrl && effectiveAvatarPlacement ? (
+                        <VideoPlacementLayer
+                          label="avatar"
+                          placement={avatarPlacementToRect(effectiveAvatarPlacement, avatarAspect, framePreset.width, framePreset.height)}
+                          sourceAspect={avatarAspect}
+                          canvasWidth={framePreset.width}
+                          canvasHeight={framePreset.height}
+                          disabled={editingDisabled || !onAvatarPlacementChange}
+                          selected={selectedVideoLayer === "avatar"}
+                          bounded
+                          onSelect={() => {
+                            setSelectedVideoLayer("avatar");
+                            setSelected(null);
+                          }}
+                          onGestureStart={setPlacementGesture}
+                          onGestureEnd={endPlacementGesture}
+                          onChange={updateAvatarRect}
+                        >
+                          <AvatarPreviewLayer
+                            avatarUrl={avatarUrl}
+                            transparent={avatarTransparent}
+                            time={timelineTime}
+                            sourceTime={avatarSourceTime}
+                            muted={Boolean(activeSharedAvatarClip?.muted)}
+                            playing={playing}
+                            onAspectChange={setLocalAvatarAspect}
+                            onDurationChange={setAvatarDuration}
+                          />
+                        </VideoPlacementLayer>
+                      ) : null}
+                      {/* File-backed avatar clips (cross-lane B-roll pieces)
+                          preview at their own PiP placement, like B-roll. */}
+                      {activeAvatarFileClips.map((clip) => (
+                        <VideoPlacementLayer
+                          key={clip.id}
+                          testId={`avatar-file-layer-${clip.id}`}
+                          label="avatar"
+                          placement={bRollPlacement(clip)}
+                          sourceAspect={bRollAspects[clip.id] ?? 16 / 9}
+                          canvasWidth={framePreset.width}
+                          canvasHeight={framePreset.height}
+                          disabled={editingDisabled}
+                          selected={selected?.kind === "avatar" && selected.id === clip.id}
+                          onSelect={() => {
+                            setSelected({ kind: "avatar", id: clip.id });
+                            setSelectedVideoLayer(null);
+                          }}
+                          onGestureStart={setPlacementGesture}
+                          onGestureEnd={endPlacementGesture}
+                          onChange={(next) => updateVideoPlacement({
+                            ...timeline,
+                            avatarClips: (timeline.avatarClips ?? []).map((item) =>
+                              item.id === clip.id ? { ...item, ...next } : item,
+                            ),
+                          })}
+                        >
+                          <video
+                            ref={(el) => {
+                              if (el) avatarFileVideosRef.current.set(clip.id, el);
+                              else avatarFileVideosRef.current.delete(clip.id);
+                            }}
+                            src={clip.previewUrl}
+                            playsInline
+                            preload="auto"
+                            muted={Boolean(clip.muted)}
+                            className="pointer-events-none h-full w-full object-cover"
+                            aria-label="Avatar clip preview"
+                            onLoadedMetadata={(event) => {
+                              const video = event.currentTarget;
+                              if (video.videoWidth > 0 && video.videoHeight > 0) {
+                                setBRollAspects((current) => ({ ...current, [clip.id]: video.videoWidth / video.videoHeight }));
+                              }
+                            }}
+                            onLoadedData={(event) => {
+                              event.currentTarget.currentTime =
+                                clip.sourceStartSec + (timelineTime - clip.timelineStartSec);
+                            }}
+                          />
+                        </VideoPlacementLayer>
+                      ))}
                     </Fragment>
-                  ) : null,
+                  ),
                 )}
               </div>
             </div>
             <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
               <span>
-                {formatClock(timelineTime)} / {formatClock(totalDuration)}
+                {formatClock(timelineTime)} / {formatClock(extent)}
                 {activeBRoll ? " · B-roll active" : ""}
               </span>
               <span>
@@ -844,6 +1015,9 @@ export default function VideoEditor({
               <p className="text-xs text-muted-foreground">{trimLabel}</p>
               <p className="text-xs leading-5 text-muted-foreground">
                 Drag the handles on the A-roll track to trim. Select a video layer to move or resize it.
+                {avatarUrl
+                  ? " Avatar clips drag, trim, and split like B-roll — gaps hide the avatar."
+                  : ""}
               </p>
               <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-medium">
                 <span>Mute A-roll audio</span>
@@ -938,6 +1112,7 @@ export default function VideoEditor({
             disabled={editingDisabled}
             handleRef={timelineHandleRef}
             avatarUrl={avatarUrl}
+            avatarDuration={avatarSourceDuration}
           />
         </div>
       </div>

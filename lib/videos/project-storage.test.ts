@@ -181,6 +181,73 @@ describe("serializeTimeline", () => {
     expect(parsed!.bRoll[1].muted).toBeUndefined();
   });
 
+  it("round-trips avatar clips including an explicit empty list", () => {
+    const clips = [
+      { id: "a", sourceStartSec: 10, timelineStartSec: 15, durationSec: 8 },
+      { id: "b", sourceStartSec: 0, timelineStartSec: 30, durationSec: 5 },
+    ];
+    const timeline: EditorTimeline = { ...makeTimeline(), avatarClips: clips };
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(timeline),
+    });
+    expect(parsed?.avatarClips).toEqual(clips);
+
+    const emptied = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline({ ...makeTimeline(), avatarClips: [] }),
+    });
+    expect(emptied?.avatarClips).toEqual([]);
+
+    // Absent on old drafts: stays undefined (implicit full-length clip).
+    const legacy = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(makeTimeline()),
+    });
+    expect(legacy?.avatarClips).toBeUndefined();
+  });
+
+  it("round-trips file-backed avatar clips (File kept, previewUrl regenerated)", () => {
+    const file = new File(["piece"], "piece.mp4", { type: "video/mp4" });
+    const timeline: EditorTimeline = {
+      ...makeTimeline(),
+      avatarClips: [
+        {
+          id: "f1",
+          file,
+          previewUrl: "blob:stale-session-url",
+          sourceStartSec: 2,
+          timelineStartSec: 7,
+          durationSec: 4,
+          muted: true,
+          x: 0.3,
+          y: 0.4,
+          width: 0.5,
+          height: 0.4,
+        },
+      ],
+    };
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(timeline),
+    });
+    expect(parsed?.avatarClips).toHaveLength(1);
+    const restored = parsed!.avatarClips![0];
+    expect(restored.file).toBe(file);
+    expect(restored.previewUrl).not.toBe("blob:stale-session-url");
+    expect(restored).toMatchObject({
+      id: "f1",
+      sourceStartSec: 2,
+      timelineStartSec: 7,
+      durationSec: 4,
+      muted: true,
+      x: 0.3,
+      y: 0.4,
+      width: 0.5,
+      height: 0.4,
+    });
+  });
+
   it("serializes the empty timeline to an empty snapshot", () => {
     const snap = serializeTimeline(emptyTimeline);
     expect(snap.aRoll.trim).toBeNull();

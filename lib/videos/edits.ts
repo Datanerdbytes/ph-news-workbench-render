@@ -4,6 +4,8 @@
 // Framework-agnostic: no React, no DOM beyond the File/Blob types below.
 
 import {
+  DEFAULT_AVATAR_PLACEMENT,
+  avatarPlacementToRect,
   clampVideoPlacement,
   type AvatarPlacement,
   type VideoPlacement,
@@ -20,6 +22,8 @@ export type ARollSegment = {
   id: string;
   startSec: number;
   endSec: number;
+  /** Silence only this segment's portion of the A-roll audio. */
+  muted?: boolean;
 };
 
 export type ARollClip = {
@@ -209,6 +213,12 @@ export type EditorTimeline = {
   trackOrder?: TimelineLayerKind[];
   /** Avatar placement participates in layout history and project recovery. */
   avatarPlacement?: AvatarPlacement;
+  /**
+   * Placed avatar clips (drag/trim/split/delete like B-roll). Absent means
+   * the legacy behavior: one implicit full-length clip. An explicit empty
+   * list means every avatar clip was deleted.
+   */
+  avatarClips?: AvatarClip[];
 };
 
 export const emptyTimeline: EditorTimeline = {
@@ -249,6 +259,30 @@ export function timelineDuration(timeline: EditorTimeline, sourceDuration: numbe
   return total;
 }
 
+/**
+ * Full laid-out timeline length: the A-roll duration extended by any
+ * overlay clip (B-roll, text, image, avatar) placed past the A-roll end.
+ * The bake already renders such tails (renderDuration includes them);
+ * the editor uses this extent for its ruler, seek range, and drag bounds
+ * so clips can be positioned beyond where the A-roll stops talking.
+ */
+export function timelineExtent(timeline: EditorTimeline, sourceDuration: number): number {
+  let extent = timelineDuration(timeline, sourceDuration);
+  for (const clip of timeline.bRoll) {
+    extent = Math.max(extent, clip.timelineStartSec + clip.durationSec);
+  }
+  for (const overlay of timeline.texts) {
+    extent = Math.max(extent, overlay.endSec);
+  }
+  for (const clip of timeline.images ?? []) {
+    extent = Math.max(extent, clip.startSec + clip.durationSec);
+  }
+  for (const clip of timeline.avatarClips ?? []) {
+    extent = Math.max(extent, clip.timelineStartSec + clip.durationSec);
+  }
+  return extent;
+}
+
 /** The single b-roll clip covering timeline time t, else null. Topmost wins. */
 export function activeBRollAt(bRoll: BRollClip[], t: number): BRollClip | null {
   // Later array entries render on top — scan backwards so the topmost clip
@@ -273,6 +307,237 @@ export function bRollSourceTime(clip: BRollClip, t: number): number {
 }
 
 /**
+ * One placed piece of the talking-avatar video, modeled like a B-roll clip:
+ * an explicit timeline position plus a source trim, so avatar clips can be
+ * dragged, trimmed, split, and deleted independently — gaps between clips
+ * simply hide the avatar for that stretch.
+ */
+export type AvatarClip = {
+  id: string;
+  /** Offset into the clip's source where this clip starts, seconds. */
+  sourceStartSec: number;
+  /** Where this clip begins on the A-roll timeline, seconds. */
+  timelineStartSec: number;
+  /** How long this clip covers the A-roll frame, seconds. */
+  durationSec: number;
+  /**
+   * Cross-lane move: a B-roll file dragged onto the Avatar lane keeps its
+   * own media. Absent means the clip plays the shared avatar source.
+   */
+  file?: File;
+  /** Object URL for preview/playback of `file` (session-scoped). */
+  previewUrl?: string;
+  /** Silence a file-backed clip in preview and bake. */
+  muted?: boolean;
+  /** PiP placement for file-backed clips (center-anchored, like B-roll). */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+};
+
+/**
+ * Resolve a timeline's avatar clips against the avatar source duration.
+ * When no clips are stored the avatar plays full-length from 0 (the legacy
+ * behavior for drafts saved before avatar clips existed); an explicit empty
+ * list means the user deleted every avatar clip. Stored clips are clamped
+ * into the source: source/timeline starts into [0, duration]/[0, ∞) and the
+ * visible length truncated at the source end, dropping clips that fall
+ * entirely past it. Array order is preserved.
+ */
+export function resolveAvatarClips(
+  timeline: { avatarClips?: AvatarClip[] },
+  sourceDuration: number,
+): AvatarClip[] {
+  const duration = Number.isFinite(sourceDuration) ? Math.max(0, sourceDuration) : 0;
+  if (timeline.avatarClips === undefined) {
+    return duration > 0
+      ? [{ id: "avatar-full", sourceStartSec: 0, timelineStartSec: 0, durationSec: duration }]
+      : [];
+  }
+  const clips: AvatarClip[] = [];
+  for (const clip of timeline.avatarClips) {
+    const rawSource = Number.isFinite(clip.sourceStartSec) ? clip.sourceStartSec : 0;
+    const requested = Number.isFinite(clip.durationSec) ? Math.max(0, clip.durationSec) : 0;
+    const timelineStartSec = Number.isFinite(clip.timelineStartSec)
+      ? Math.max(0, clip.timelineStartSec)
+      : 0;
+    if (clip.file) {
+      // File-backed (cross-lane) clips play their own media, whose length
+      // the avatar duration says nothing about: never clamp them to it.
+      if (requested <= 0) continue;
+      clips.push({
+        ...clip,
+        sourceStartSec: Math.max(0, rawSource),
+        timelineStartSec,
+        durationSec: requested,
+      });
+      continue;
+    }
+    const sourceStartSec = Math.min(duration, Math.max(0, rawSource));
+    const durationSec = Math.min(requested, duration - sourceStartSec);
+    if (durationSec <= 0) continue;
+    clips.push({ ...clip, sourceStartSec, timelineStartSec, durationSec });
+  }
+  return clips;
+}
+
+/**
+ * The avatar clip covering timeline time `t` (half-open window), else null.
+ * Later array entries win when windows overlap, mirroring activeBRollAt.
+ */
+export function activeAvatarClipAt(clips: readonly AvatarClip[], t: number): AvatarClip | null {
+  for (let i = clips.length - 1; i >= 0; i -= 1) {
+    const clip = clips[i];
+    if (t >= clip.timelineStartSec && t < clip.timelineStartSec + clip.durationSec) {
+      return clip;
+    }
+  }
+  return null;
+}
+
+/** Map a timeline time to the avatar source time, or null inside a gap. */
+export function avatarSourceTimeAt(clips: readonly AvatarClip[], t: number): number | null {
+  const clip = activeAvatarClipAt(clips, t);
+  return clip ? clip.sourceStartSec + (t - clip.timelineStartSec) : null;
+}
+
+/**
+ * Split the avatar clip containing timeline time `t` into two at that point,
+ * so either piece can be dragged/trimmed independently. Returns the input
+ * unchanged when `t` falls in a gap or exactly on a clip edge.
+ */
+export function splitAvatarClipsAt(clips: AvatarClip[], t: number): AvatarClip[] {
+  const index = clips.findIndex(
+    (clip) => t > clip.timelineStartSec && t < clip.timelineStartSec + clip.durationSec,
+  );
+  if (index < 0) return clips;
+  const clip = clips[index];
+  const firstDuration = t - clip.timelineStartSec;
+  const second: AvatarClip = {
+    ...clip,
+    id: newSegmentId(),
+    sourceStartSec: clip.sourceStartSec + firstDuration,
+    timelineStartSec: t,
+    durationSec: clip.durationSec - firstDuration,
+  };
+  const next = clips.slice();
+  next.splice(index, 1, { ...clip, durationSec: firstDuration }, second);
+  return next;
+}
+
+/**
+ * Split the B-roll clip containing timeline time `t` into two at that point
+ * (the second piece carries the source offset, mute, and placement).
+ * Returns the input unchanged outside every clip or on an edge.
+ */
+export function splitBRollClipsAt(clips: BRollClip[], t: number): BRollClip[] {
+  const index = clips.findIndex(
+    (clip) => t > clip.timelineStartSec && t < clip.timelineStartSec + clip.durationSec,
+  );
+  if (index < 0) return clips;
+  const clip = clips[index];
+  const firstDuration = t - clip.timelineStartSec;
+  const second: BRollClip = {
+    ...clip,
+    id: newSegmentId(),
+    sourceStartSec: clip.sourceStartSec + firstDuration,
+    timelineStartSec: t,
+    durationSec: clip.durationSec - firstDuration,
+  };
+  const next = clips.slice();
+  next.splice(index, 1, { ...clip, durationSec: firstDuration }, second);
+  return next;
+}
+
+/**
+ * Split the image clip containing timeline time `t` into two at that point.
+ * Returns the input unchanged outside every clip or on an edge.
+ */
+export function splitImageClipsAt(clips: ImageClip[], t: number): ImageClip[] {
+  const index = clips.findIndex(
+    (clip) => t > clip.startSec && t < clip.startSec + clip.durationSec,
+  );
+  if (index < 0) return clips;
+  const clip = clips[index];
+  const firstDuration = t - clip.startSec;
+  const second: ImageClip = {
+    ...clip,
+    id: newSegmentId(),
+    startSec: t,
+    durationSec: clip.durationSec - firstDuration,
+  };
+  const next = clips.slice();
+  next.splice(index, 1, { ...clip, durationSec: firstDuration }, second);
+  return next;
+}
+
+/**
+ * Split the text overlay containing timeline time `t` into two at that point.
+ * Returns the input unchanged outside every overlay or on an edge.
+ */
+export function splitTextOverlaysAt(overlays: TextOverlay[], t: number): TextOverlay[] {
+  const index = overlays.findIndex((o) => t > o.startSec && t < o.endSec);
+  if (index < 0) return overlays;
+  const overlay = overlays[index];
+  const second: TextOverlay = { ...overlay, id: newSegmentId(), startSec: t };
+  const next = overlays.slice();
+  next.splice(index, 1, { ...overlay, endSec: t }, second);
+  return next;
+}
+
+/**
+ * Cross-lane move: an avatar clip dropped on the B-roll lane becomes a
+ * B-roll clip sourced from the avatar video. `file` is the avatar media
+ * (reused when the avatar clip is already file-backed, fetched otherwise);
+ * the placement rect is the avatar's current rect, expressed in B-roll's
+ * center-anchored terms at the default 16:9 composition.
+ */
+export function avatarClipToBRollClip(
+  clip: AvatarClip,
+  file: File,
+  previewUrl: string,
+  placement: AvatarPlacement = DEFAULT_AVATAR_PLACEMENT,
+): BRollClip {
+  const rect = avatarPlacementToRect(placement, 16 / 9);
+  return {
+    id: newSegmentId(),
+    file,
+    previewUrl,
+    sourceStartSec: clip.sourceStartSec,
+    timelineStartSec: clip.timelineStartSec,
+    durationSec: clip.durationSec,
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+/**
+ * Cross-lane move: a B-roll clip dropped on the Avatar lane becomes an
+ * avatar clip carrying its own file, mute, and PiP placement, so it plays
+ * its own footage inside the avatar layer instead of the shared avatar
+ * source.
+ */
+export function bRollClipToAvatarClip(clip: BRollClip): AvatarClip {
+  const placement = bRollPlacement(clip);
+  return {
+    id: newSegmentId(),
+    sourceStartSec: clip.sourceStartSec,
+    timelineStartSec: clip.timelineStartSec,
+    durationSec: clip.durationSec,
+    file: clip.file,
+    previewUrl: clip.previewUrl,
+    ...(clip.muted ? { muted: true } : {}),
+    x: placement.x,
+    y: placement.y,
+    width: placement.width,
+    height: placement.height,
+  };
+}
+
+/**
  * True when the edit is a single contiguous source range and nothing else —
  * i.e. exactly one A-roll segment covering a strict sub-range of the source,
  * with empty B-roll and text tracks. Only this shape can take the fast
@@ -281,7 +546,12 @@ export function bRollSourceTime(clip: BRollClip, t: number): number {
  */
 export function isTrimOnly(timeline: EditorTimeline): boolean {
   if (timeline.bRoll.length !== 0 || timeline.texts.length !== 0 || timeline.aRoll.width !== undefined) return false;
+  // Image clips and explicitly placed avatar clips are real edits the
+  // stream-copy path cannot render — they must go through the bake.
+  if ((timeline.images?.length ?? 0) !== 0 || timeline.avatarClips !== undefined) return false;
   const segments = timeline.aRoll.segments;
+  // A per-segment mute needs gain automation the stream-copy path lacks.
+  if (segments?.some((segment) => segment.muted)) return false;
   // Legacy shape: a single trim.
   if (!segments || segments.length === 0) return timeline.aRoll.trim !== null;
   if (segments.length !== 1) return false;
@@ -329,7 +599,12 @@ export function resolveSegments(aRoll: ARollClip, sourceDuration: number): ARoll
     const startSec = Math.min(duration, Math.max(0, segment.startSec));
     const endSec = Math.min(duration, Math.max(0, segment.endSec));
     if (endSec <= startSec) continue; // drop empty/inverted
-    clamped.push({ id: segment.id, startSec, endSec });
+    clamped.push({
+      id: segment.id,
+      startSec,
+      endSec,
+      ...(segment.muted ? { muted: true } : {}),
+    });
   }
   if (clamped.length === 0) return [{ id: "full", startSec: 0, endSec: duration }];
   return clamped;
@@ -428,8 +703,9 @@ export function splitSegmentAt(
     const localT = t - cursor;
     if (!split && localT > 0 && localT < length) {
       const cutSource = segment.startSec + localT;
-      result.push({ id: segment.id, startSec: segment.startSec, endSec: cutSource });
-      result.push({ id: newSegmentId(), startSec: cutSource, endSec: segment.endSec });
+      const muted = segment.muted ? { muted: true } : {};
+      result.push({ id: segment.id, startSec: segment.startSec, endSec: cutSource, ...muted });
+      result.push({ id: newSegmentId(), startSec: cutSource, endSec: segment.endSec, ...muted });
       split = true;
     } else {
       result.push(segment);

@@ -349,6 +349,28 @@ describe("timelinesEqual", () => {
   });
 });
 
+describe("timelinesEqual avatar clips", () => {
+  it("distinguishes avatar clip placement, trim, and deletion", () => {
+    const clip = { id: "a", sourceStartSec: 5, timelineStartSec: 15, durationSec: 8 };
+    const withClip = makeTimeline({ avatarClips: [clip] } as never);
+    expect(timelinesEqual(withClip, makeTimeline())).toBe(false);
+    expect(
+      timelinesEqual(withClip, makeTimeline({ avatarClips: [{ ...clip }] } as never)),
+    ).toBe(true);
+    expect(
+      timelinesEqual(
+        withClip,
+        makeTimeline({
+          avatarClips: [{ ...clip, timelineStartSec: 16 }],
+        } as never),
+      ),
+    ).toBe(false);
+    expect(
+      timelinesEqual(withClip, makeTimeline({ avatarClips: [] } as never)),
+    ).toBe(false);
+  });
+});
+
 describe("isPositionOnlyChange", () => {
   it("is false for identical timelines", () => {
     const timeline = makeTimeline({ texts: [makeText({ id: "t1" })] });

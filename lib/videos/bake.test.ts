@@ -625,6 +625,174 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     expect(avatar.src).toBe("");
   });
 
+  it("draws the avatar only inside its clip windows at the source offset", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    video.duration = 4;
+    (avatar as unknown as { paused: boolean }).paused = true;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      aspectRatio: "16:9",
+      avatarUrl: "blob:avatar",
+      avatarPlacement: { x: 0.1, y: 0.2, width: 0.5 },
+      originalAudioVolume: 0.25,
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          { id: "a1", sourceStartSec: 1, timelineStartSec: 1, durationSec: 1 },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // t=0.5: before the clip window — avatar neither plays nor draws.
+    video.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(drawImageCalls.some((c) => c[0] === avatar)).toBe(false);
+    expect(avatar.play).not.toHaveBeenCalled();
+    drawImageCalls.length = 0;
+
+    // t=1.5: inside the window — seeked to source 1.5 and drawn.
+    video.currentTime = 1.5;
+    avatar.currentTime = 0;
+    now = 80;
+    frames.shift()?.(80);
+    expect(avatar.currentTime).toBeCloseTo(1.5);
+    expect(avatar.play).toHaveBeenCalled();
+    expect(drawImageCalls).toContainEqual([avatar, 192, 216, 960, 540]);
+    (avatar as unknown as { paused: boolean }).paused = false;
+    drawImageCalls.length = 0;
+
+    // t=2: window ended — avatar paused and not drawn.
+    video.currentTime = 2;
+    now = 120;
+    frames.shift()?.(120);
+    expect(avatar.pause).toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === avatar)).toBe(false);
+
+    video.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("silences only the muted avatar clip portion, then restores it", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    video.duration = 4;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      aspectRatio: "16:9",
+      avatarUrl: "blob:avatar",
+      avatarPlacement: { x: 0.1, y: 0.2, width: 0.5 },
+      originalAudioVolume: 0.25,
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          { id: "a1", muted: true, sourceStartSec: 0, timelineStartSec: 0, durationSec: 2 },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    // gains: [video, video-monitor, avatar, avatar-monitor]
+    const avatarGain = gains[2].gain;
+
+    video.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(avatarGain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.05);
+
+    video.currentTime = 2.5;
+    now = 80;
+    frames.shift()?.(80);
+    expect(avatarGain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.05);
+
+    video.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("silences only the muted A-roll segment portion", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    video.duration = 4;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      aspectRatio: "16:9",
+      timeline: {
+        aRoll: {
+          trim: null,
+          segments: [
+            { id: "s1", startSec: 0, endSec: 1, muted: true },
+            { id: "s2", startSec: 1, endSec: 4 },
+          ],
+        },
+        bRoll: [],
+        texts: [],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    const originalGain = gains[0].gain;
+
+    video.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(originalGain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.05);
+
+    video.currentTime = 1.5;
+    now = 80;
+    frames.shift()?.(80);
+    expect(originalGain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.05);
+
+    video.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("renders an avatar clip placed entirely after the A-roll ends", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    video.duration = 2;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      aspectRatio: "16:9",
+      avatarUrl: "blob:avatar",
+      avatarPlacement: { x: 0.1, y: 0.2, width: 0.5 },
+      originalAudioVolume: 0.25,
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          { id: "tail", sourceStartSec: 0, timelineStartSec: 3, durationSec: 1 },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // A-roll is over (2s); the wall clock carries the tail to 3.5s, inside
+    // the avatar clip window [3,4) at source offset 0.5.
+    video.currentTime = 2;
+    avatar.currentTime = 0;
+    now = 3_500;
+    frames.shift()?.(3_500);
+    expect(avatar.currentTime).toBeCloseTo(0.5);
+    expect(drawImageCalls).toContainEqual([avatar, 192, 216, 960, 540]);
+
+    now = 4_000;
+    frames.shift()?.(4_000);
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("starts the recorder before either element plays and ducks with the avatar", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -1429,6 +1597,67 @@ describe("bakeVideoAnimation multi-source timeline", () => {
 
   // Drive ticks by setting video.currentTime and performance.now() together,
   // mirroring the existing avatar tests.
+
+  it("draws a file-backed avatar clip (cross-lane B-roll piece) only in its window", async () => {
+    aRoll.duration = 4;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const file = new File(["piece"], "piece.mp4", { type: "video/mp4" });
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          {
+            id: "f1",
+            file,
+            previewUrl: "blob:piece",
+            sourceStartSec: 0.25,
+            timelineStartSec: 1,
+            durationSec: 1,
+            x: 0.5,
+            y: 0.5,
+            width: 1,
+            height: 1,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(bRollElements).toHaveLength(1);
+    const pieceEl = bRollElements[0];
+
+    // t=0.5: before the window — piece neither plays nor draws.
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(pieceEl.play).not.toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
+    drawImageCalls.length = 0;
+
+    // t=1.5: inside the window — seeked to source 0.75, playing, drawn.
+    aRoll.currentTime = 1.5;
+    now = 80;
+    frames.shift()?.(80);
+    expect(pieceEl.currentTime).toBeCloseTo(0.75);
+    expect(pieceEl.play).toHaveBeenCalled();
+    expect(drawImageCalls).toContainEqual([pieceEl, 0, 0, 1920, 1080]);
+    drawImageCalls.length = 0;
+
+    // t=2: window ended — paused and not drawn.
+    aRoll.currentTime = 2;
+    now = 120;
+    frames.shift()?.(120);
+    expect(pieceEl.pause).toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
+
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
 
   it("back-compat: no timeline behaves as before — one <video>, no b-roll, no trim seek", async () => {
     let now = 0;

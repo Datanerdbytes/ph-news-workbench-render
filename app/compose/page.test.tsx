@@ -192,6 +192,8 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     frame,
     onFrameChange,
     onExport,
+    onPublishYouTube,
+    onPublishFacebook,
   }: {
     open: boolean;
     onChange: (next: import("@/lib/videos/edits").EditorTimeline) => void;
@@ -199,9 +201,21 @@ vi.mock("@/components/compose/video-editor/video-editor", () => ({
     frame?: import("@/lib/videos/frame").VideoFrame;
     onFrameChange?: (next: import("@/lib/videos/frame").VideoFrame) => void;
     onExport?: () => void;
+    onPublishYouTube?: () => void;
+    onPublishFacebook?: () => void;
   }) =>
     open ? (
       <>
+        {onPublishFacebook ? (
+          <button type="button" onClick={onPublishFacebook}>
+            Publish to Facebook
+          </button>
+        ) : null}
+        {onPublishYouTube ? (
+          <button type="button" onClick={onPublishYouTube}>
+            Publish to YouTube
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() =>
@@ -292,6 +306,16 @@ vi.mock("@/lib/videos/use-video-project-draft", () => ({
       applySavedDraft: applySavedDraftMock,
     };
   },
+}));
+const { youtubeConnMock, instagramConnMock } = vi.hoisted(() => ({
+  youtubeConnMock: vi.fn(),
+  instagramConnMock: vi.fn(),
+}));
+vi.mock("@/components/youtube-connection", () => ({
+  useYouTubeConnection: () => youtubeConnMock(),
+}));
+vi.mock("@/components/instagram-connection", () => ({
+  useInstagramConnection: () => instagramConnMock(),
 }));
 vi.mock("@/lib/stage-client", () => ({
   stageUpload: vi.fn().mockResolvedValue({ url: "https://example.com/narration.mp4" }),
@@ -550,6 +574,8 @@ async function prepareAvatarDownload() {
       ).toBe(true),
     { timeout: GENERATION_TIMEOUT_MS },
   );
+  // The overlay editor lives in the collapsed-by-default Avatar section.
+  fireEvent.click(screen.getByRole("button", { name: /Avatar overlay/ }));
   return screen.findByRole("button", { name: "Download avatar overlay" });
 }
 
@@ -607,6 +633,31 @@ async function openComposer() {
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
+  youtubeConnMock.mockReturnValue({
+    loading: false,
+    connecting: false,
+    refreshing: false,
+    configured: true,
+    connected: false,
+    unreachable: false,
+    account: null,
+    connect: vi.fn(),
+    refresh: vi.fn(),
+  });
+  instagramConnMock.mockReturnValue({
+    loading: false,
+    connecting: false,
+    configured: true,
+    connected: false,
+    unreachable: false,
+    ig: null,
+    scopes: [],
+    pageId: null,
+    reason: null,
+    detail: null,
+    connect: vi.fn(),
+    refresh: vi.fn(),
+  });
   overlayProps.length = 0;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -662,6 +713,13 @@ beforeEach(() => {
     }
     if (url === "/api/schedule") {
       return jsonResponse({ id: 1 });
+    }
+    if (url === "/api/youtube/videos" && init?.method === "POST") {
+      return jsonResponse({
+        id: "yt1",
+        permalink: "https://youtu.be/yt1",
+        account: { id: "UC1", name: "Neural-Verse" },
+      });
     }
     throw new Error(`Unexpected request: ${url} ${init?.method ?? "GET"}`);
   });
@@ -746,6 +804,238 @@ describe("ComposePage mute audio", () => {
         (screen.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value,
       ).toBe("My pasted script survives refresh."),
     );
+  });
+
+  it("publishes the composed video to YouTube from the editor", async () => {
+    youtubeConnMock.mockReturnValue({
+      loading: false,
+      connecting: false,
+      refreshing: false,
+      configured: true,
+      connected: true,
+      unreachable: false,
+      account: { id: "UC1", name: "Neural-Verse" },
+      connect: vi.fn(),
+      refresh: vi.fn(),
+    });
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for YouTube." },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    // The publish action lives in the Video Editor (where the final edited
+    // video is previewed), so open it first — stubbing the preview
+    // duration the editor's open gate needs, as the other editor tests do.
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to YouTube" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/youtube/videos",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/youtube/videos",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body).toMatchObject({
+      privacyStatus: "private",
+      madeForKids: false,
+      description: "A script line for YouTube.",
+    });
+    expect(typeof body.title).toBe("string");
+    expect((body.title as string).length).toBeGreaterThan(0);
+    expect(typeof body.videoUrl).toBe("string");
+  });
+
+  it("collapses the avatar overlay section by default", async () => {
+    await openComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+
+    const toggle = screen.getByRole("button", { name: /Avatar overlay/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(/Generate the avatar video in Script/)).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(/Generate the avatar video in Script/),
+    ).toBeVisible();
+  });
+
+  it("collapses the script section on toggle", async () => {
+    await openComposer();
+    const toggle = screen.getByRole("button", { name: /Script & narration/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("textbox", { name: "Draft" })).toBeNull();
+  });
+
+  it("publishes to YouTube after a draft restore without re-attaching", async () => {
+    synthesesList = [
+      {
+        id: "avatar-1",
+        avatarId: "meg-formal",
+        voiceId: "en-PH-RosaNeural",
+        speed: 1,
+        text: "Restore and publish.",
+        status: "completed",
+        statusMessage: "",
+        progress: 1,
+        videoUrl: "https://example.com/avatar.mp4",
+        outputFormat: "mp4",
+        hasAlpha: true,
+        durationSeconds: 5,
+        error: null,
+        publishState: "ready",
+        createdAt: "2026-12-12T00:00:00.000Z",
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ];
+    youtubeConnMock.mockReturnValue({
+      loading: false,
+      connecting: false,
+      refreshing: false,
+      configured: true,
+      connected: true,
+      unreachable: false,
+      account: { id: "UC1", name: "Neural-Verse" },
+      scopes: ["https://www.googleapis.com/auth/youtube.upload"],
+      hasRefresh: true,
+      tokenExpiresAt: null,
+      connectedAt: null,
+      connect: vi.fn(),
+      refresh: vi.fn(),
+    });
+    await openComposer();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "Restore and publish." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Talking avatar" }));
+    // Wait until the ready job has landed and avatarReady is true.
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("avatar-job-id").textContent,
+      ).toBe("avatar-1"),
+    );
+
+    // Restore a draft carrying a video file — no attach in this session,
+    // so the staged videoUrl state starts null (the refresh case).
+    const call = videoDraftRestoreMock.mock.calls.at(-1)![0] as {
+      onRestore: (draft: unknown) => void;
+    };
+    act(() => {
+      call.onRestore({
+        version: 1,
+        videoFile: new File(["v"], "restored.mp4", { type: "video/mp4" }),
+        timeline: {
+          aRoll: { trim: null, segments: undefined },
+          bRoll: [],
+          texts: [],
+        },
+        savedAt: Date.now(),
+      });
+    });
+    vi.mocked(bakeAndFinalizeVideo).mockResolvedValue(
+      new File(["v"], "avatar.mp4", { type: "video/mp4" }),
+    );
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    // The restore re-stages the video, which briefly disables Edit video.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to YouTube" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/youtube/videos",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
+
+  it("publishes the composed video to Facebook from the editor", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for Facebook." },
+    });
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to Facebook" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/publish",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/publish",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body.message).toBe("A script line for Facebook.");
+    expect(typeof body.videoUrl).toBe("string");
+    expect(body.format).toBe("video");
+  });
+
+  it("publishes a portrait-frame video to Facebook as a Reel", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for a Reel." },
+    });
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose portrait frame" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to Facebook" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/publish",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/publish",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body.format).toBe("reel");
+    expect(body.message).toBe("A script line for a Reel.");
+    expect(typeof body.videoUrl).toBe("string");
   });
 
   async function publishDraft() {

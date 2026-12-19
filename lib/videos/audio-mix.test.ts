@@ -282,6 +282,27 @@ describe("createAudioMix", () => {
     mix.stop();
   });
 
+  it("ramps original and avatar gains independently for per-portion mute", async () => {
+    const { context, gains } = makeContext();
+    const mix = await createAudioMix(context, {
+      video: makeVideo(),
+      avatar: makeVideo(),
+      originalVolume: 0.25,
+    });
+
+    mix.setOriginalGain(0);
+    expect(gains[0].gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 10.05);
+    mix.setOriginalGain(0.25);
+    expect(gains[0].gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.25, 10.05);
+
+    // gains: [video, video-monitor, avatar, avatar-monitor]
+    mix.setAvatarGain(0);
+    expect(gains[2].gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 10.05);
+    mix.setAvatarGain(1);
+    expect(gains[2].gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 10.05);
+    mix.stop();
+  });
+
   it("keeps explicitly muted footage silent after the avatar ends", async () => {
     const { context, gains } = makeContext();
     const mix = await createAudioMix(context, {
