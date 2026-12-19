@@ -135,6 +135,9 @@ function avatarClipsEqual(
     if (!numbersEqual(a[i].sourceStartSec, b[i].sourceStartSec)) return false;
     if (!numbersEqual(a[i].timelineStartSec, b[i].timelineStartSec)) return false;
     if (!numbersEqual(a[i].durationSec, b[i].durationSec)) return false;
+    // File-backed (cross-lane) clips: preview identity like B-roll.
+    if (a[i].previewUrl !== b[i].previewUrl) return false;
+    if (Boolean(a[i].muted) !== Boolean(b[i].muted)) return false;
   }
   return true;
 }
@@ -191,6 +194,11 @@ export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
   for (let i = 0; i < aImages.length; i += 1) {
     if (!placementEqual(aImages[i], bImages[i])) return false;
   }
+  const aAvatarClips = a.avatarClips ?? [];
+  const bAvatarClips = b.avatarClips ?? [];
+  for (let i = 0; i < aAvatarClips.length; i += 1) {
+    if (!placementEqual(aAvatarClips[i], bAvatarClips[i])) return false;
+  }
 
   for (let i = 0; i < a.texts.length; i += 1) {
     if (!numbersEqual(a.texts[i].x, b.texts[i].x)) return false;
@@ -227,6 +235,11 @@ export function isPositionOnlyChange(previous: EditorTimeline, next: EditorTimel
   const nextImages = next.images ?? [];
   for (let i = 0; i < previousImages.length; i += 1) {
     if (!placementEqual(previousImages[i], nextImages[i])) return true;
+  }
+  const previousAvatarClips = previous.avatarClips ?? [];
+  const nextAvatarClips = next.avatarClips ?? [];
+  for (let i = 0; i < previousAvatarClips.length; i += 1) {
+    if (!placementEqual(previousAvatarClips[i], nextAvatarClips[i])) return true;
   }
 
   // Something must actually have moved; identical anchors are no change at all.

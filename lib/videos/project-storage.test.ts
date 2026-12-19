@@ -207,6 +207,47 @@ describe("serializeTimeline", () => {
     expect(legacy?.avatarClips).toBeUndefined();
   });
 
+  it("round-trips file-backed avatar clips (File kept, previewUrl regenerated)", () => {
+    const file = new File(["piece"], "piece.mp4", { type: "video/mp4" });
+    const timeline: EditorTimeline = {
+      ...makeTimeline(),
+      avatarClips: [
+        {
+          id: "f1",
+          file,
+          previewUrl: "blob:stale-session-url",
+          sourceStartSec: 2,
+          timelineStartSec: 7,
+          durationSec: 4,
+          muted: true,
+          x: 0.3,
+          y: 0.4,
+          width: 0.5,
+          height: 0.4,
+        },
+      ],
+    };
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(timeline),
+    });
+    expect(parsed?.avatarClips).toHaveLength(1);
+    const restored = parsed!.avatarClips![0];
+    expect(restored.file).toBe(file);
+    expect(restored.previewUrl).not.toBe("blob:stale-session-url");
+    expect(restored).toMatchObject({
+      id: "f1",
+      sourceStartSec: 2,
+      timelineStartSec: 7,
+      durationSec: 4,
+      muted: true,
+      x: 0.3,
+      y: 0.4,
+      width: 0.5,
+      height: 0.4,
+    });
+  });
+
   it("serializes the empty timeline to an empty snapshot", () => {
     const snap = serializeTimeline(emptyTimeline);
     expect(snap.aRoll.trim).toBeNull();

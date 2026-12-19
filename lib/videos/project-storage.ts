@@ -78,16 +78,21 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
       const { previewUrl: _previewUrl, ...rest } = clip;
       return rest;
     }),
+    // Absent (legacy drafts) stays absent; an explicit [] (all clips deleted)
+    // round-trips as [] so the avatar doesn't resurrect full-length.
+    // File-backed avatar clips (cross-lane B-roll pieces) persist their
+    // File like B-roll; previewUrl is session-scoped and stripped.
+    avatarClips: timeline.avatarClips
+      ? timeline.avatarClips.map((clip) => {
+          const { previewUrl: _previewUrl, ...rest } = clip;
+          return rest;
+        })
+      : undefined,
     trackOrder: timeline.trackOrder
       ? resolveTrackOrder(timeline)
       : undefined,
     texts: timeline.texts.map((overlay) => ({ ...overlay })),
     avatarPlacement: timeline.avatarPlacement,
-    // Absent (legacy drafts) stays absent; an explicit [] (all clips deleted)
-    // round-trips as [] so the avatar doesn't resurrect full-length.
-    avatarClips: timeline.avatarClips
-      ? timeline.avatarClips.map((clip) => ({ ...clip }))
-      : undefined,
   };
 }
 
@@ -107,11 +112,32 @@ function dimension(value: unknown, fallback: number): number {
 function parseAvatarClip(raw: unknown): AvatarClip | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Record<string, unknown>;
+  const placement =
+    record.x !== undefined || record.y !== undefined || record.width !== undefined || record.height !== undefined;
+  // File-backed clips (cross-lane B-roll pieces) restore their File and
+  // regenerate the session-scoped preview URL, like B-roll. Without a
+  // surviving File the clip falls back to the shared avatar source.
+  const fileBacked = record.file instanceof File;
   return {
     id: typeof record.id === "string" ? record.id : `restored-${Math.random().toString(36).slice(2, 8)}`,
     sourceStartSec: Math.max(0, finiteOr(record.sourceStartSec, 0)),
     timelineStartSec: Math.max(0, finiteOr(record.timelineStartSec, 0)),
     durationSec: Math.max(0.1, finiteOr(record.durationSec, 1)),
+    ...(fileBacked
+      ? {
+          file: record.file as File,
+          previewUrl: URL.createObjectURL(record.file as File),
+          ...(record.muted === true ? { muted: true } : {}),
+        }
+      : {}),
+    ...(placement
+      ? {
+          x: clamp01(record.x, 0.5),
+          y: clamp01(record.y, 0.5),
+          width: dimension(record.width, 1),
+          height: dimension(record.height, 1),
+        }
+      : {}),
   };
 }
 

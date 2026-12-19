@@ -157,7 +157,9 @@ export function drawPlacedVideo(
 export function drawPlacedBRoll(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
-  clip: BRollClip,
+  // Only the placement fields are read, so file-backed avatar clips (which
+  // carry B-roll placement) draw through the same helper.
+  clip: Pick<BRollClip, 'x' | 'y' | 'width' | 'height'>,
   box: AnimationBox,
 ): void {
   const placement = bRollPlacement(clip);
@@ -531,6 +533,74 @@ export async function bakeVideoAnimation(
     }
   }
   const avatar = loadedAvatar?.video;
+  const avatarDuration =
+    avatar && Number.isFinite(avatar.duration) && avatar.duration > 0
+      ? avatar.duration
+      : 0;
+  // Placed avatar clips (drag/trim/split in the editor): resolved against
+  // the avatar source so playback below can seek/pause per clip window.
+  // No stored clips = the legacy implicit full-length clip. File-backed
+  // clips keep their own media and are never clamped to this duration.
+  // Resolved even without an avatar element: file-backed clips carry their
+  // own media and bake like B-roll, while shared-source clips clamp away
+  // when there is no avatar source to play them from.
+  const avatarClips: AvatarClip[] = resolveAvatarClips(
+    timeline ?? {},
+    avatarDuration,
+  );
+  // Legacy bakes (no stored clips) wait for the avatar's ended event; only
+  // explicitly placed clips may finish by timeline position, because an
+  // element paused in a trailing gap never fires ended.
+  const avatarClipsExplicit = timeline?.avatarClips !== undefined;
+  const avatarTail = avatarClips.reduce(
+    (max, clip) => Math.max(max, clip.timelineStartSec + clip.durationSec),
+    0,
+  );
+  // Clips playing the shared avatar element vs. cross-lane file-backed
+  // clips playing their own media (loaded like B-roll below).
+  const sharedAvatarClips = avatarClips.filter((clip) => !clip.file);
+  const fileAvatarClips = avatarClips.filter((clip) => clip.file && clip.previewUrl);
+  // The avatar only starts at take-off when a clip covers timeline 0;
+  // otherwise the tick loop starts it when its first window opens.
+  const avatarActiveAtStart = Boolean(
+    avatar && activeAvatarClipAt(sharedAvatarClips, 0),
+  );
+  // Preload one hidden <video> per file-backed avatar clip (cross-lane
+  // B-roll pieces on the Avatar lane), with bake-owned object URLs from
+  // clip.file — same ownership rules as B-roll below.
+  const avatarFileVideos = new Map<AvatarClip, HTMLVideoElement>();
+  const avatarFileOwnedUrls = new Map<AvatarClip, string>();
+  const releaseAvatarFileVideos = () => {
+    for (const [clip, el] of avatarFileVideos) {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      const owned = avatarFileOwnedUrls.get(clip);
+      if (owned) URL.revokeObjectURL(owned);
+    }
+    avatarFileVideos.clear();
+    avatarFileOwnedUrls.clear();
+  };
+  if (fileAvatarClips.length) {
+    try {
+      for (const clip of fileAvatarClips) {
+        const { element, ownedUrl } = await loadBRollVideo({
+          ...clip,
+          file: clip.file!,
+          previewUrl: clip.previewUrl!,
+        });
+        avatarFileVideos.set(clip, element);
+        avatarFileOwnedUrls.set(clip, ownedUrl);
+      }
+    } catch (error) {
+      releaseAvatarFileVideos();
+      video.src = '';
+      releaseAvatarFileVideos(); loadedAvatar?.release();
+      throw error;
+    }
+  }
   // Preload one hidden <video> per b-roll clip. Unmuted clips feed the
   // audio mix below; muted clips stay visual-only.
   // Each clip gets a bake-owned object URL from clip.file (NOT the editor-
@@ -608,7 +678,7 @@ export async function bakeVideoAnimation(
   canvas.height = box.h;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    loadedAvatar?.release();
+    releaseAvatarFileVideos(); loadedAvatar?.release();
     video.src = '';
     throw new Error('Canvas is unavailable.');
   }
@@ -626,43 +696,28 @@ export async function bakeVideoAnimation(
     audioMix = await createAudioMix(audioCtx, {
       video,
       avatar,
-      bRoll: [...bRollVideos]
-        .filter(([clip]) => !clip.muted)
-        .map(([, element]) => element),
+      bRoll: [
+        ...[...bRollVideos]
+          .filter(([clip]) => !clip.muted)
+          .map(([, element]) => element),
+        // File-backed avatar clips mix like B-roll audio while they play.
+        ...[...avatarFileVideos]
+          .filter(([clip]) => !clip.muted)
+          .map(([, element]) => element),
+      ],
       narration,
       originalVolume: effectiveOriginalVolume,
     });
   } catch (error) {
-    loadedAvatar?.release();
+    releaseAvatarFileVideos(); loadedAvatar?.release();
     video.src = '';
     await audioCtx.close().catch(() => {});
     throw error;
   }
   const videoDuration =
     Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-  const avatarDuration =
-    avatar && Number.isFinite(avatar.duration) && avatar.duration > 0
-      ? avatar.duration
-      : 0;
-  // Placed avatar clips (drag/trim/split in the editor): resolved against
-  // the avatar source so playback below can seek/pause per clip window.
-  // No stored clips = the legacy implicit full-length clip.
-  const avatarClips: AvatarClip[] = avatar
-    ? resolveAvatarClips(timeline ?? {}, avatarDuration)
-    : [];
-  // Legacy bakes (no stored clips) wait for the avatar's ended event; only
-  // explicitly placed clips may finish by timeline position, because an
-  // element paused in a trailing gap never fires ended.
-  const avatarClipsExplicit = timeline?.avatarClips !== undefined;
-  const avatarTail = avatarClips.reduce(
-    (max, clip) => Math.max(max, clip.timelineStartSec + clip.durationSec),
-    0,
-  );
-  // The avatar only starts at take-off when a clip covers timeline 0;
-  // otherwise the tick loop starts it when its first window opens.
-  const avatarActiveAtStart = Boolean(
-    avatar && activeAvatarClipAt(avatarClips, 0),
-  );
+  // (Avatar clips/duration are resolved right after the avatar element
+  // loads, above, so file-backed clips can preload before the audio mix.)
   // Canonical ordered A-roll segments: a legacy single trim resolves to one
   // segment, an untouched clip to the full source. All playback below maps
   // through these so split/reordered segments bake correctly.
@@ -690,7 +745,7 @@ export async function bakeVideoAnimation(
   );
   if ((hasNarration || hasAvatar) && renderDuration > MAX_NARRATED_SECONDS) {
     audioMix.stop();
-    loadedAvatar?.release();
+    releaseAvatarFileVideos(); loadedAvatar?.release();
     video.src = '';
     await audioCtx.close().catch(() => {});
     throw new Error(
@@ -708,7 +763,7 @@ export async function bakeVideoAnimation(
     }
   } catch (error) {
     audioMix.stop();
-    loadedAvatar?.release();
+    releaseAvatarFileVideos(); loadedAvatar?.release();
     video.src = '';
     await audioCtx.close().catch(() => {});
     throw error;
@@ -745,7 +800,11 @@ export async function bakeVideoAnimation(
       el.currentTime = clip.sourceStartSec;
       el.pause();
     }
-    if (avatar) avatar.currentTime = avatarClips[0]?.sourceStartSec ?? 0;
+    if (avatar) avatar.currentTime = sharedAvatarClips[0]?.sourceStartSec ?? 0;
+    for (const [clip, el] of avatarFileVideos) {
+      el.currentTime = clip.sourceStartSec;
+      el.pause();
+    }
     // Check before attaching playback handlers: the tab can already be hidden
     // when the take starts, and no visibilitychange event will fire for it.
     if (document.hidden) {
@@ -919,7 +978,7 @@ export async function bakeVideoAnimation(
         // the last clip). Drives playback control, drawing, and the stall
         // guard below, so a paused avatar in a gap is never a "stall".
         const rawAvatarActiveClip = avatar
-          ? activeAvatarClipAt(avatarClips, timelineTime)
+          ? activeAvatarClipAt(sharedAvatarClips, timelineTime)
           : null;
         // A clip whose source already ended stays inactive until a
         // different clip window opens (handled by the re-arm below).
@@ -928,7 +987,7 @@ export async function bakeVideoAnimation(
             ? null
             : rawAvatarActiveClip;
         const avatarSourceTime = avatar
-          ? avatarSourceTimeAt(avatarClips, timelineTime)
+          ? avatarSourceTimeAt(sharedAvatarClips, timelineTime)
           : null;
         // Boundary seek: during real playback, when the element's source clock
         // runs into a cut (past the current segment's end), jump it to the next
@@ -1005,6 +1064,26 @@ export async function bakeVideoAnimation(
             } else if (!avatar.paused) {
               avatar.pause();
               audioMix.restoreOriginalAudio();
+            }
+          }
+          // File-backed avatar clips play their own elements like B-roll:
+          // seek+play inside their window, pause+park outside it.
+          for (const [clip, el] of avatarFileVideos) {
+            const inWindow =
+              timelineTime >= clip.timelineStartSec &&
+              timelineTime < clip.timelineStartSec + clip.durationSec;
+            if (inWindow) {
+              const sourceTime =
+                clip.sourceStartSec + (timelineTime - clip.timelineStartSec);
+              if (el.paused) {
+                el.currentTime = sourceTime;
+                void el.play().catch(() => {});
+              } else if (Math.abs(el.currentTime - sourceTime) > 0.25) {
+                el.currentTime = sourceTime;
+              }
+            } else if (!el.paused) {
+              el.pause();
+              el.currentTime = clip.sourceStartSec;
             }
           }
           // Background images always sit under the A-roll.
@@ -1085,8 +1164,29 @@ export async function bakeVideoAnimation(
                   drawText(ctx, overlay, box);
                 }
               }
-            } else if (avatar && avatarActiveClip && !avatarEnded) {
-              drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
+            } else if (avatarClips.length) {
+              // Avatar group in clip order: shared-source clips draw the
+              // avatar element at the avatar placement; file-backed clips
+              // draw their own element at their B-roll placement.
+              for (const clip of avatarClips) {
+                if (clip.file) {
+                  const el = avatarFileVideos.get(clip);
+                  if (
+                    el &&
+                    timelineTime >= clip.timelineStartSec &&
+                    timelineTime < clip.timelineStartSec + clip.durationSec
+                  ) {
+                    drawPlacedBRoll(ctx, el, clip, box);
+                  }
+                } else if (
+                  avatar &&
+                  avatarActiveClip &&
+                  clip.id === avatarActiveClip.id &&
+                  !avatarEnded
+                ) {
+                  drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
+                }
+              }
             }
           }
           if (renderDuration) {
@@ -1157,7 +1257,7 @@ export async function bakeVideoAnimation(
         avatar.onended = () => {
           avatarEnded = true;
           avatarEndedClipId =
-            activeAvatarClipAt(avatarClips, lastTimelineTime)?.id ?? null;
+            activeAvatarClipAt(sharedAvatarClips, lastTimelineTime)?.id ?? null;
           // Restore the footage volume when the avatar actually ends rather
           // than at a wall-clock estimate from when play() was requested.
           audioMix.restoreOriginalAudio();
@@ -1237,7 +1337,7 @@ export async function bakeVideoAnimation(
     video.pause();
     stream.getTracks().forEach((track) => track.stop());
     audioMix.stop();
-    loadedAvatar?.release();
+    releaseAvatarFileVideos(); loadedAvatar?.release();
     // Release b-roll elements with the same pause + removeAttribute + load
     // idiom used by avatar-video, so the browser drops the decode buffers,
     // and revoke exactly the object URLs the bake created from clip.file.

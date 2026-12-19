@@ -27,6 +27,8 @@ import { Button } from "@/components/ui/button";
 import {
   adjustSegmentEnd,
   adjustSegmentStart,
+  avatarClipToBRollClip,
+  bRollClipToAvatarClip,
   moveSegment,
   removeSegment,
   resolveAvatarClips,
@@ -34,7 +36,10 @@ import {
   resolveTrackOrder,
   sourceToTimeline,
   splitAvatarClipsAt,
+  splitBRollClipsAt,
+  splitImageClipsAt,
   splitSegmentAt,
+  splitTextOverlaysAt,
   timelineDuration,
   timelineToSource,
   type ARollSegment,
@@ -59,6 +64,17 @@ export type TimelineHandle = {
   seekTo: (timelineTime: number) => void;
 };
 
+/** Lanes the Split button can target (the last lane the user worked in). */
+type SplitLane = "aRoll" | "broll" | "image" | "text" | "avatar";
+
+type SegmentSnapshot = {
+  id: string;
+  startSec: number;
+  endSec: number;
+  timelineStartSec: number;
+  timelineEndSec: number;
+};
+
 type DragState =
   | { kind: "scrub"; pointerId: number }
   | {
@@ -70,10 +86,22 @@ type DragState =
       originalEndSec: number;
     }
   | {
+      kind: "segment-move";
+      pointerId: number;
+      id: string;
+      grabOffsetSec: number;
+      originalIndex: number;
+      /** Mutable: insertion index under the pointer during the drag. */
+      previewIndex: number;
+      snapshot: SegmentSnapshot[];
+    }
+  | {
       kind: "broll-move" | "broll-start" | "broll-end";
       pointerId: number;
       clip: BRollClip;
       grabOffsetSec: number;
+      /** Mutable: clip as last committed during a move (cross-lane drops). */
+      latest?: BRollClip;
     }
   | {
       kind: "text-move" | "text-start" | "text-end";
@@ -92,6 +120,8 @@ type DragState =
       pointerId: number;
       clip: AvatarClip;
       grabOffsetSec: number;
+      /** Mutable: clip as last committed during a move (cross-lane drops). */
+      latest?: AvatarClip;
     }
   | {
       kind: "lane-reorder";
@@ -164,6 +194,13 @@ export function VideoTimeline({
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [laneDragOrder, setLaneDragOrder] = useState<TimelineLayerKind[] | null>(null);
+  // The lane Split currently targets: whichever lane the user last clicked,
+  // focused, or dragged in (A-roll by default). Split cuts only that lane.
+  const [splitLane, setSplitLane] = useState<SplitLane>("aRoll");
+  // Lane a dragged video clip is hovering (cross-lane move target).
+  const [hoverLane, setHoverLane] = useState<SplitLane | null>(null);
+  // Segment id order previewed during a segment body drag-reorder.
+  const [segmentDragOrder, setSegmentDragOrder] = useState<string[] | null>(null);
   const [pixelsPerSecond, setPixelsPerSecond] = useState(() =>
     clamp(
       initialPixelsPerSecond,
@@ -206,6 +243,15 @@ export function VideoTimeline({
           )
         : totalDuration;
   const avatarClips = resolveAvatarClips(timeline, avatarSourceDuration);
+  // During a segment body drag the lane previews the reordered sequence;
+  // playback mapping (segmentsRef) always uses the canonical order.
+  const orderedSegments = segmentDragOrder
+    ? segmentDragOrder
+        .map((id) => segments.find((segment) => segment.id === id))
+        .filter((segment): segment is ARollSegment => Boolean(segment))
+    : segments;
+  const displaySegments =
+    orderedSegments.length === segments.length ? orderedSegments : segments;
   // Outer bounds are no longer a separate concept: per-segment edge handles
   // trim the first segment's start / last segment's end in place.
   const segmentsRef = useRef(segments);
@@ -375,10 +421,30 @@ export function VideoTimeline({
     );
   }
 
+  /** Lane under a pointer Y (cross-lane drag targeting), else null. */
+  function laneAtClientY(clientY: number): SplitLane | null {
+    const lane = laneRef.current;
+    if (!lane) return null;
+    for (const el of lane.querySelectorAll<HTMLElement>("[data-lane]")) {
+      const rect = el.getBoundingClientRect();
+      if (clientY >= rect.top && clientY < rect.bottom) {
+        return el.dataset.lane as SplitLane;
+      }
+    }
+    return null;
+  }
+
   function beginDrag(event: ReactPointerEvent<HTMLElement>, state: DragState) {
     if (disabled || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    // Working in a lane makes it the Split target (scrubbing/reordering
+    // the lane stack itself does not).
+    if (state.kind.startsWith("segment-")) setSplitLane("aRoll");
+    else if (state.kind.startsWith("broll-")) setSplitLane("broll");
+    else if (state.kind.startsWith("image-")) setSplitLane("image");
+    else if (state.kind.startsWith("text-")) setSplitLane("text");
+    else if (state.kind.startsWith("avatar-")) setSplitLane("avatar");
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = { ...state, pointerId: event.pointerId };
   }
@@ -392,6 +458,24 @@ export function VideoTimeline({
 
     if (drag.kind === "scrub") {
       seekTo(t);
+      return;
+    }
+    if (drag.kind === "segment-move") {
+      // Body drag reorders the segment in the compacted sequence: preview
+      // the new order live (committed once on drop, like lane reordering).
+      const dragged = drag.snapshot.find((s) => s.id === drag.id);
+      if (!dragged) return;
+      const lengthSec = dragged.timelineEndSec - dragged.timelineStartSec;
+      const center = t - drag.grabOffsetSec + lengthSec / 2;
+      const remaining = drag.snapshot.filter((s) => s.id !== drag.id);
+      let insertAt = 0;
+      for (const s of remaining) {
+        if (center >= (s.timelineStartSec + s.timelineEndSec) / 2) insertAt += 1;
+      }
+      drag.previewIndex = insertAt;
+      const order = remaining.map((s) => s.id);
+      order.splice(insertAt, 0, drag.id);
+      setSegmentDragOrder(order);
       return;
     }
     if (drag.kind === "segment-start" || drag.kind === "segment-end") {
@@ -436,6 +520,10 @@ export function VideoTimeline({
       } else {
         const end = clamp(t, clip.timelineStartSec + MIN_CLIP_SECONDS, totalDuration);
         next = { ...clip, durationSec: end - clip.timelineStartSec };
+      }
+      if (drag.kind === "broll-move") {
+        drag.latest = next;
+        setHoverLane(laneAtClientY(event.clientY) === "avatar" && avatarUrl ? "avatar" : null);
       }
       onChange(
         {
@@ -493,6 +581,10 @@ export function VideoTimeline({
           ...clip,
           durationSec: Math.min(end - clip.timelineStartSec, maxDuration),
         };
+      }
+      if (drag.kind === "avatar-move") {
+        drag.latest = next;
+        setHoverLane(laneAtClientY(event.clientY) === "broll" ? "broll" : null);
       }
       onChange(
         {
@@ -582,10 +674,82 @@ export function VideoTimeline({
     );
   }
 
+  /**
+   * Cross-lane drop: an avatar clip released over the B-roll lane becomes
+   * a B-roll clip sourced from the avatar video. File-backed clips reuse
+   * their file; shared-source clips fetch the avatar media once. A failed
+   * fetch leaves the clip on the Avatar lane at its dropped position
+   * (already committed by the move drag).
+   */
+  async function convertAvatarDropToBRoll(clip: AvatarClip) {
+    let file = clip.file;
+    let previewUrl = clip.previewUrl;
+    if (!file || !previewUrl) {
+      if (!avatarUrl) return;
+      try {
+        const { fetchValidatedAvatarBlob } = await import("@/lib/videos/avatar-video");
+        const blob = await fetchValidatedAvatarBlob(avatarUrl);
+        file = new File([blob], "avatar-clip.mp4", {
+          type: blob.type || "video/mp4",
+        });
+        previewUrl = URL.createObjectURL(file);
+      } catch {
+        return;
+      }
+    }
+    const converted = avatarClipToBRollClip(
+      clip,
+      file,
+      previewUrl,
+      timeline.avatarPlacement,
+    );
+    onChange(
+      {
+        ...timeline,
+        avatarClips: avatarClips.filter((c) => c.id !== clip.id),
+        bRoll: [...timeline.bRoll, converted],
+      },
+      { kind: "bRoll", id: converted.id },
+    );
+  }
+
   function endDrag(event: ReactPointerEvent<HTMLElement>) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    if (drag.kind === "segment-move") {
+      if (drag.previewIndex !== drag.originalIndex) {
+        onChange({
+          ...timeline,
+          aRoll: moveSegment(timeline.aRoll, drag.id, drag.previewIndex, aRollDuration),
+        });
+      }
+      setSegmentDragOrder(null);
+      return;
+    }
+    if (drag.kind === "avatar-move") {
+      setHoverLane(null);
+      if (laneAtClientY(event.clientY) === "broll") {
+        void convertAvatarDropToBRoll(drag.latest ?? drag.clip);
+      }
+      return;
+    }
+    if (drag.kind === "broll-move") {
+      setHoverLane(null);
+      if (avatarUrl && laneAtClientY(event.clientY) === "avatar") {
+        const clip = drag.latest ?? drag.clip;
+        const converted = bRollClipToAvatarClip(clip);
+        onChange(
+          {
+            ...timeline,
+            bRoll: timeline.bRoll.filter((c) => c.id !== clip.id),
+            avatarClips: [...avatarClips, converted],
+          },
+          { kind: "avatar", id: converted.id },
+        );
+      }
+      return;
+    }
     if (drag.kind === "lane-reorder") {
       if (
         laneDragOrder &&
@@ -635,7 +799,7 @@ export function VideoTimeline({
   const playheadStyle: CSSProperties = {
     left: `${time * pixelsPerSecond}px`,
   };
-  const segmentLayouts = computeSegmentLayouts(segments, pixelsPerSecond);
+  const segmentLayouts = computeSegmentLayouts(displaySegments, pixelsPerSecond);
   // Tick density adapts to zoom so second labels never overlap when zoomed out.
   const rulerStepSeconds =
     pixelsPerSecond >= 40 ? 1 : pixelsPerSecond >= 22 ? 2 : pixelsPerSecond >= 12 ? 5 : pixelsPerSecond >= 7 ? 10 : 15;
@@ -748,22 +912,48 @@ export function VideoTimeline({
           size="sm"
           disabled={disabled}
           aria-label="Split at playhead"
-          title="Split the segment and avatar clip at the playhead"
+          title={`Split the ${splitLane === "aRoll" ? "A-roll" : splitLane === "avatar" ? "avatar clip" : splitLane === "broll" ? "B-roll clip" : splitLane === "image" ? "image clip" : "text overlay"} at the playhead`}
           onClick={() => {
-            // One cut, both tracks: the A-roll segment under the playhead
-            // splits, and so does the avatar clip covering it, leaving two
-            // independently draggable pieces. Avatar splits only materialize
-            // when the playhead actually lands inside a clip.
-            const nextAvatarClips = avatarUrl
-              ? splitAvatarClipsAt(avatarClips, time)
-              : undefined;
-            onChange({
-              ...timeline,
-              aRoll: splitSegmentAt(timeline.aRoll, time, aRollDuration),
-              ...(nextAvatarClips && nextAvatarClips !== avatarClips
-                ? { avatarClips: nextAvatarClips }
-                : {}),
-            });
+            // Split cuts only the selected lane (the last lane clicked,
+            // focused, or dragged in; A-roll by default) — never every
+            // track at once.
+            switch (splitLane) {
+              case "avatar": {
+                if (!avatarUrl) return;
+                const nextAvatarClips = splitAvatarClipsAt(avatarClips, time);
+                if (nextAvatarClips !== avatarClips) {
+                  onChange({ ...timeline, avatarClips: nextAvatarClips });
+                }
+                return;
+              }
+              case "broll": {
+                const nextBRoll = splitBRollClipsAt(timeline.bRoll, time);
+                if (nextBRoll !== timeline.bRoll) {
+                  onChange({ ...timeline, bRoll: nextBRoll });
+                }
+                return;
+              }
+              case "image": {
+                const current = timeline.images ?? [];
+                const nextImages = splitImageClipsAt(current, time);
+                if (nextImages !== current) {
+                  onChange({ ...timeline, images: nextImages });
+                }
+                return;
+              }
+              case "text": {
+                const nextTexts = splitTextOverlaysAt(timeline.texts, time);
+                if (nextTexts !== timeline.texts) {
+                  onChange({ ...timeline, texts: nextTexts });
+                }
+                return;
+              }
+              default:
+                onChange({
+                  ...timeline,
+                  aRoll: splitSegmentAt(timeline.aRoll, time, aRollDuration),
+                });
+            }
           }}
         >
           <Scissors aria-hidden="true" />
@@ -882,19 +1072,28 @@ export function VideoTimeline({
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
+            onPointerDownCapture={(e) => {
+              const laneEl = (e.target as HTMLElement).closest<HTMLElement>("[data-lane]");
+              if (laneEl?.dataset.lane) setSplitLane(laneEl.dataset.lane as SplitLane);
+            }}
+            onFocusCapture={(e) => {
+              const laneEl = (e.target as HTMLElement).closest<HTMLElement>("[data-lane]");
+              if (laneEl?.dataset.lane) setSplitLane(laneEl.dataset.lane as SplitLane);
+            }}
             className="relative flex flex-col"
           >
             {/* A-roll segments laid end-to-end in playback (compacted
                 timeline) order. Removed source simply does not appear; each
                 segment's edges drag its own source bounds. */}
             <div
+              data-lane="aRoll"
               className="relative h-9 border-b border-border/60 bg-card/40"
               style={{ order: 0 }}
             >
               <span className="pointer-events-none absolute left-1 top-1 z-10 text-[9px] font-medium text-muted-foreground">
                 A-roll
               </span>
-              {segments.map((segment, index) => {
+              {displaySegments.map((segment, index) => {
                 const left = segmentLayouts[index].left;
                 const width = Math.max(
                   segmentLayouts[index].length * pixelsPerSecond,
@@ -907,7 +1106,30 @@ export function VideoTimeline({
                     data-testid={`a-roll-segment-${segment.id}`}
                     role="group"
                     aria-label={label}
-                    className="absolute top-[18px] z-10 flex h-[18px] items-center gap-0.5 rounded bg-primary/40 px-0.5"
+                    title="Drag to reorder this segment"
+                    onPointerDown={(e) => {
+                      const canonicalLayouts = computeSegmentLayouts(segments, pixelsPerSecond);
+                      const canonicalIndex = segments.findIndex((s) => s.id === segment.id);
+                      const startSec = canonicalLayouts[canonicalIndex].left / pixelsPerSecond;
+                      beginDrag(e, {
+                        kind: "segment-move",
+                        pointerId: e.pointerId,
+                        id: segment.id,
+                        grabOffsetSec: timeAtClientX(e.clientX) - startSec,
+                        originalIndex: canonicalIndex,
+                        previewIndex: canonicalIndex,
+                        snapshot: segments.map((s, i) => ({
+                          id: s.id,
+                          startSec: s.startSec,
+                          endSec: s.endSec,
+                          timelineStartSec: canonicalLayouts[i].left / pixelsPerSecond,
+                          timelineEndSec:
+                            canonicalLayouts[i].left / pixelsPerSecond +
+                            canonicalLayouts[i].length,
+                        })),
+                      });
+                    }}
+                    className="absolute top-[18px] z-10 flex h-[18px] cursor-move touch-none items-center gap-0.5 rounded bg-primary/40 px-0.5"
                     style={{ left, width }}
                   >
                     {(["start", "end"] as const).map((edge) => (
@@ -975,6 +1197,7 @@ export function VideoTimeline({
                         disabled={disabled}
                         aria-label={`Move segment ${segment.id} left`}
                         title="Move earlier"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={() =>
                           onChange(
                             {
@@ -995,6 +1218,7 @@ export function VideoTimeline({
                         disabled={disabled}
                         aria-label={`Move segment ${segment.id} right`}
                         title="Move later"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={() =>
                           onChange(
                             {
@@ -1015,6 +1239,7 @@ export function VideoTimeline({
                         disabled={disabled}
                         aria-label={`Delete segment ${segment.id}`}
                         title="Remove this segment"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={() =>
                           onChange(
                             {
@@ -1034,7 +1259,11 @@ export function VideoTimeline({
 
             {/* B-roll track */}
             <div
-              className="relative h-9 border-b border-border/60 bg-card/20"
+              data-lane="broll"
+              className={cn(
+                "relative h-9 border-b border-border/60 bg-card/20",
+                hoverLane === "broll" && "bg-primary/10 ring-2 ring-inset ring-primary/60",
+              )}
               style={{ order: 1 + laneIndex("broll") }}
             >
               {renderLaneHeader("broll", "B-roll")}
@@ -1161,6 +1390,7 @@ export function VideoTimeline({
 
             {/* Text track */}
             <div
+              data-lane="text"
               className="relative h-9 border-b border-border/60 bg-card/20"
               style={{ order: 1 + laneIndex("text") }}
             >
@@ -1282,6 +1512,7 @@ export function VideoTimeline({
 
             {/* Images track */}
             <div
+              data-lane="image"
               className="relative h-9 border-b border-border/60 bg-card/20"
               style={{ order: 1 + laneIndex("image") }}
             >
@@ -1411,7 +1642,11 @@ export function VideoTimeline({
                 clip at the playhead, and gaps hide the avatar. */}
             {avatarUrl ? (
               <div
-                className="relative h-9 bg-card/20"
+                data-lane="avatar"
+                className={cn(
+                  "relative h-9 bg-card/20",
+                  hoverLane === "avatar" && "bg-primary/10 ring-2 ring-inset ring-primary/60",
+                )}
                 style={{ order: 1 + laneIndex("avatar") }}
               >
                 {renderLaneHeader("avatar", "Avatar")}

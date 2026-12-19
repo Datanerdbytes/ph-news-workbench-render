@@ -9,6 +9,11 @@ import {
 } from "@/lib/videos/edits";
 import { VideoTimeline, type TimelineHandle } from "./video-timeline";
 
+vi.mock("@/lib/videos/avatar-video", () => ({
+  fetchValidatedAvatarBlob: async () =>
+    new Blob(["avatar-bytes"], { type: "video/mp4" }),
+}));
+
 const PIXELS_PER_SECOND = 100;
 
 function makeFile(name: string): File {
@@ -401,7 +406,42 @@ describe("VideoTimeline", () => {
     expect(next.avatarClips![0].timelineStartSec).toBeCloseTo(0, 5);
   });
 
-  it("splits the avatar clip at the playhead with the Split button", () => {
+  it("splits only the selected lane: avatar when the avatar lane was last used", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    // Selecting the avatar lane (pointer down on its clip) makes it the
+    // Split target.
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /Avatar clip starting at 0\.0 seconds/ }),
+      { button: 0, pointerId: 63, clientX: 100 },
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("slider", { name: "Timeline playhead" }),
+      { button: 0, pointerId: 64, clientX: 600 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Split at playhead" }));
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips).toHaveLength(2);
+    expect(next.avatarClips![0].durationSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].timelineStartSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].sourceStartSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].durationSec).toBeCloseTo(4, 5);
+    // The A-roll was not cut.
+    expect(next.aRoll).toBe(timeline.aRoll);
+    expect(
+      screen.getByRole("button", { name: "Split at playhead" }).title,
+    ).toMatch(/avatar/);
+  });
+
+  it("splits only the A-roll by default, leaving the avatar untouched", () => {
     const timeline = timelineWith({
       avatarClips: [
         { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
@@ -413,16 +453,143 @@ describe("VideoTimeline", () => {
 
     fireEvent.pointerDown(
       screen.getByRole("slider", { name: "Timeline playhead" }),
-      { button: 0, pointerId: 63, clientX: 600 },
+      { button: 0, pointerId: 65, clientX: 600 },
     );
     fireEvent.click(screen.getByRole("button", { name: "Split at playhead" }));
 
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
-    expect(next.avatarClips).toHaveLength(2);
-    expect(next.avatarClips![0].durationSec).toBeCloseTo(6, 5);
-    expect(next.avatarClips![1].timelineStartSec).toBeCloseTo(6, 5);
-    expect(next.avatarClips![1].sourceStartSec).toBeCloseTo(6, 5);
-    expect(next.avatarClips![1].durationSec).toBeCloseTo(4, 5);
+    expect(next.aRoll.segments).toHaveLength(2);
+    expect(next.avatarClips).toEqual(timeline.avatarClips);
+  });
+
+  it("splits a B-roll clip when the B-roll lane was last used", () => {
+    const timeline = timelineWith({ bRoll: [makeClip()] }); // 2s..6s
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /B-roll clip drone\.mp4/ }),
+      { button: 0, pointerId: 66, clientX: 300 },
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("slider", { name: "Timeline playhead" }),
+      { button: 0, pointerId: 67, clientX: 400 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Split at playhead" }));
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll).toHaveLength(2);
+    expect(next.bRoll[0].durationSec).toBeCloseTo(2, 5);
+    expect(next.bRoll[1].timelineStartSec).toBeCloseTo(4, 5);
+    expect(next.bRoll[1].sourceStartSec).toBeCloseTo(2, 5);
+    expect(next.bRoll[1].durationSec).toBeCloseTo(2, 5);
+    expect(next.aRoll).toBe(timeline.aRoll);
+  });
+
+  it("reorders an A-roll segment by dragging its body along the timeline", () => {
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "s1", startSec: 0, endSec: 10 },
+          { id: "s2", startSec: 10, endSec: 20 },
+        ],
+      },
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    fireEvent.pointerDown(screen.getByTestId("a-roll-segment-s1"), {
+      button: 0,
+      pointerId: 68,
+      clientX: 500,
+    });
+    fireEvent.pointerMove(lane, { pointerId: 68, clientX: 1600 });
+    fireEvent.pointerUp(lane, { pointerId: 68, clientX: 1600 });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.segments?.map((s) => s.id)).toEqual(["s2", "s1"]);
+  });
+
+  /** Give every lane a distinct vertical band for cross-lane drop tests. */
+  function mockLaneBands(container: HTMLElement) {
+    const bands: Record<string, [number, number]> = {
+      aRoll: [0, 36],
+      broll: [36, 72],
+      text: [72, 108],
+      image: [108, 144],
+      avatar: [144, 180],
+    };
+    for (const [lane, [top, bottom]] of Object.entries(bands)) {
+      const el = container.querySelector(`[data-lane="${lane}"]`);
+      if (!el) throw new Error(`lane ${lane} not rendered`);
+      vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: top,
+        top,
+        left: 0,
+        right: 3000,
+        bottom,
+        width: 3000,
+        height: bottom - top,
+        toJSON: () => ({}),
+      } as DOMRect);
+    }
+  }
+
+  it("moves an avatar clip to the B-roll lane on a cross-lane drop", async () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    const { container } = render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+    mockLaneBands(container);
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /Avatar clip starting at 0\.0 seconds/ }),
+      { button: 0, pointerId: 69, clientX: 100, clientY: 150 },
+    );
+    fireEvent.pointerMove(lane, { pointerId: 69, clientX: 600, clientY: 50 });
+    fireEvent.pointerUp(lane, { pointerId: 69, clientX: 600, clientY: 50 });
+
+    await vi.waitFor(() => {
+      const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+      expect(next.bRoll).toHaveLength(1);
+    });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips).toEqual([]);
+    expect(next.bRoll[0].file).toBeInstanceOf(File);
+    expect(next.bRoll[0].timelineStartSec).toBeCloseTo(5, 5);
+    expect(next.bRoll[0].durationSec).toBeCloseTo(10, 5);
+  });
+
+  it("moves a B-roll clip to the Avatar lane on a cross-lane drop", () => {
+    const clip = makeClip({ id: "b1", timelineStartSec: 2, durationSec: 4 });
+    const timeline = timelineWith({ bRoll: [clip] });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    const { container } = render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+    mockLaneBands(container);
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /B-roll clip drone\.mp4/ }),
+      { button: 0, pointerId: 70, clientX: 300, clientY: 50 },
+    );
+    fireEvent.pointerMove(lane, { pointerId: 70, clientX: 300, clientY: 160 });
+    fireEvent.pointerUp(lane, { pointerId: 70, clientX: 300, clientY: 160 });
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll).toEqual([]);
+    expect(next.avatarClips).toHaveLength(2); // implicit avatar-full + converted
+    const converted = next.avatarClips!.at(-1)!;
+    expect(converted.file).toBe(clip.file);
+    expect(converted.timelineStartSec).toBeCloseTo(2, 5);
+    expect(converted.durationSec).toBeCloseTo(4, 5);
   });
 
   it("deletes an avatar clip with its delete button", () => {

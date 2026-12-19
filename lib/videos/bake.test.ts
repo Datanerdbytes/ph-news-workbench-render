@@ -1484,6 +1484,67 @@ describe("bakeVideoAnimation multi-source timeline", () => {
   // Drive ticks by setting video.currentTime and performance.now() together,
   // mirroring the existing avatar tests.
 
+  it("draws a file-backed avatar clip (cross-lane B-roll piece) only in its window", async () => {
+    aRoll.duration = 4;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const file = new File(["piece"], "piece.mp4", { type: "video/mp4" });
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:a-roll",
+      attachments: [],
+      values: {},
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          {
+            id: "f1",
+            file,
+            previewUrl: "blob:piece",
+            sourceStartSec: 0.25,
+            timelineStartSec: 1,
+            durationSec: 1,
+            x: 0.5,
+            y: 0.5,
+            width: 1,
+            height: 1,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+    expect(bRollElements).toHaveLength(1);
+    const pieceEl = bRollElements[0];
+
+    // t=0.5: before the window — piece neither plays nor draws.
+    aRoll.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(pieceEl.play).not.toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
+    drawImageCalls.length = 0;
+
+    // t=1.5: inside the window — seeked to source 0.75, playing, drawn.
+    aRoll.currentTime = 1.5;
+    now = 80;
+    frames.shift()?.(80);
+    expect(pieceEl.currentTime).toBeCloseTo(0.75);
+    expect(pieceEl.play).toHaveBeenCalled();
+    expect(drawImageCalls).toContainEqual([pieceEl, 0, 0, 1920, 1080]);
+    drawImageCalls.length = 0;
+
+    // t=2: window ended — paused and not drawn.
+    aRoll.currentTime = 2;
+    now = 120;
+    frames.shift()?.(120);
+    expect(pieceEl.pause).toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
+
+    aRoll.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("back-compat: no timeline behaves as before — one <video>, no b-roll, no trim seek", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);

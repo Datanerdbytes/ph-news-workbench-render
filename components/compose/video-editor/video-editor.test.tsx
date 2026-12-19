@@ -736,6 +736,34 @@ describe("VideoEditor", () => {
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();
   });
 
+  it("previews a file-backed avatar clip inside its window", () => {
+    render(
+      <VideoEditor
+        {...props({
+          avatarUrl: "blob:avatar",
+          avatarPlacement: { x: 0.63, y: 0.63, width: 0.34 },
+          timeline: timelineWith({
+            avatarClips: [
+              {
+                id: "f1",
+                file: new File(["piece"], "piece.mp4", { type: "video/mp4" }),
+                previewUrl: "blob:piece",
+                sourceStartSec: 0,
+                timelineStartSec: 0,
+                durationSec: 10,
+                x: 0.5,
+                y: 0.5,
+                width: 1,
+                height: 1,
+              },
+            ],
+          }),
+        })}
+      />,
+    );
+    expect(screen.getByTestId("avatar-file-layer-f1")).toBeTruthy();
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();

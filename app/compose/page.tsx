@@ -328,7 +328,12 @@ function ComposeWorkspace() {
     timeline.aRoll.segments?.length ||
     timeline.bRoll.length ||
     timeline.texts.length ||
-    timeline.aRoll.width !== undefined
+    timeline.aRoll.width !== undefined ||
+    // Image clips and placed avatar clips are bake-only edits: without
+    // counting them here, avatar/image-only edits would silently drop out
+    // of the publish/export bake (timeline is only passed when hasEdits).
+    (timeline.images?.length ?? 0) > 0 ||
+    timeline.avatarClips !== undefined
   );
 
   const [animSlots, setAnimSlots] = useState<VideoSlotSelection>({
