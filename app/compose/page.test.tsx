@@ -1000,6 +1000,42 @@ describe("ComposePage mute audio", () => {
     >;
     expect(body.message).toBe("A script line for Facebook.");
     expect(typeof body.videoUrl).toBe("string");
+    expect(body.format).toBe("video");
+  });
+
+  it("publishes a portrait-frame video to Facebook as a Reel", async () => {
+    await openComposer();
+    await attachVideo();
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), {
+      target: { value: "A script line for a Reel." },
+    });
+
+    const previewVideo = document.querySelector("video")!;
+    Object.defineProperty(previewVideo, "duration", { value: 10, configurable: true });
+    fireEvent.loadedMetadata(previewVideo);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit video/ })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit video/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose portrait frame" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to Facebook" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/publish",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      ([url]) => String(url) === "/api/publish",
+    )!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body.format).toBe("reel");
+    expect(body.message).toBe("A script line for a Reel.");
+    expect(typeof body.videoUrl).toBe("string");
   });
 
   async function publishDraft() {

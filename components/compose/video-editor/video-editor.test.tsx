@@ -688,6 +688,37 @@ describe("VideoEditor", () => {
     expect(onPublishFacebook).toHaveBeenCalledTimes(1);
   });
 
+  it("labels the Facebook header icon as a Reel for a portrait frame", async () => {
+    const connection = {
+      connected: true,
+      loading: false,
+      connecting: false,
+      configured: true,
+      accountName: "The Daily Buzz",
+      onConnect: vi.fn(),
+    };
+    render(
+      <VideoEditor
+        {...props({
+          frame: { presetId: "9:16", fit: "fit" },
+          publishDraft: "Opening line of the script.",
+          publishStoryTitle: "Headline",
+          youtubeConnection: connection,
+          instagramConnection: connection,
+          facebookConnection: connection,
+          onPublishYouTube: vi.fn(),
+          onPublishInstagram: vi.fn(),
+          onPublishFacebook: vi.fn(),
+        })}
+      />,
+    );
+
+    const button = await screen.findByRole("button", {
+      name: "Publish to Facebook",
+    });
+    expect(button.title).toMatch(/Reel/);
+  });
+
   it("renders no avatar layer without avatar props", () => {
     render(<VideoEditor {...props()} />);
     expect(screen.queryByTestId("editor-avatar-layer")).toBeNull();

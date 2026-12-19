@@ -6,8 +6,13 @@ import { stripMarkdown } from '@/lib/format';
 import {
   FacebookApiError,
   publishPagePost,
+  publishPageReel,
   redactTokens,
 } from '@/lib/facebook';
+import {
+  facebookReelDurationError,
+  parseFacebookVideoFormat,
+} from '@/lib/publishing/facebook-format';
 import { resolvePublishImages } from '@/lib/publishing/images';
 import {
   downloadVideoFromUrl,
@@ -104,6 +109,18 @@ export async function POST(request: Request) {
   ) {
     return NextResponse.json(
       { error: 'An avatar video URL is required.' },
+      { status: 400 }
+    );
+  }
+
+  // Optional delivery format for video publishes, derived by the Compose
+  // editor (see lib/publishing/facebook-format). Absent means the historic
+  // feed-video path; an explicit Reel is re-validated from the file itself
+  // below, before Graph is touched.
+  const format = parseFacebookVideoFormat(body?.format);
+  if (!format) {
+    return NextResponse.json(
+      { error: 'format must be "reel" or "video".' },
       { status: 400 }
     );
   }
@@ -210,7 +227,7 @@ export async function POST(request: Request) {
     }
 
     let published: { id: string; permalink: string | null };
-    let kind: 'post' | 'video' = 'post';
+    let kind: 'post' | 'video' | 'reel' = 'post';
     if (videoUrl) {
       // Without a claimed avatar (whose URL is fenced by the claim above),
       // the video URL is whatever the client sent. Prove it is a blob this
@@ -246,6 +263,29 @@ export async function POST(request: Request) {
         const duration = await readMp4DurationSecondsFromFile(
           downloaded.upload.path
         );
+        if (format === 'reel') {
+          // A native Reel must fit the 3–90s window Meta's endpoint accepts;
+          // prove it from the downloaded file (as /api/reels does) and fail
+          // before Graph so a claimed avatar is released cleanly.
+          const reelError = facebookReelDurationError(duration);
+          if (reelError) {
+            await releasePreGraphAvatar();
+            return NextResponse.json(
+              { error: reelError, code: MEDIA_REJECTED_BEFORE_GRAPH },
+              { status: 400 }
+            );
+          }
+          if (downloaded.upload.size > MAX_VIDEO_BYTES) {
+            await releasePreGraphAvatar();
+            return NextResponse.json(
+              {
+                error: 'Reels must be 1 GB or smaller.',
+                code: MEDIA_REJECTED_BEFORE_GRAPH,
+              },
+              { status: 400 }
+            );
+          }
+        }
         if (duration !== null && duration > 45 * 60) {
           await releasePreGraphAvatar();
           return NextResponse.json(
@@ -269,15 +309,27 @@ export async function POST(request: Request) {
         // From here on a failure is ambiguous: Graph may have accepted the
         // upload before the connection failed. Keep the ownership claim.
         graphStarted = true;
-        const video = await publishPageVideo({
-          pageId: target.id,
-          accessToken: target.accessToken,
-          description: message,
-          video: downloaded.upload,
-        });
-        published = video;
-        completedPublish = video;
-        kind = 'video';
+        if (format === 'reel') {
+          const reel = await publishPageReel({
+            pageId: target.id,
+            accessToken: target.accessToken,
+            caption: message,
+            video: downloaded.upload,
+          });
+          published = reel;
+          completedPublish = reel;
+          kind = 'reel';
+        } else {
+          const video = await publishPageVideo({
+            pageId: target.id,
+            accessToken: target.accessToken,
+            description: message,
+            video: downloaded.upload,
+          });
+          published = video;
+          completedPublish = video;
+          kind = 'video';
+        }
       } finally {
         await downloaded.cleanup();
       }

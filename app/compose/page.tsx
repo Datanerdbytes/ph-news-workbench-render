@@ -107,6 +107,7 @@ import {
 } from '@/lib/avatar/jobs';
 import { useAvatarJobPolling } from '@/lib/avatar/use-avatar-job-polling';
 import { shouldDeleteAvatarCompositeAfterPublishFailure } from '@/lib/avatar/publish-cleanup';
+import { deriveFacebookVideoFormat } from '@/lib/publishing/facebook-format';
 import { supportsTransparentAvatarPreview } from '@/lib/avatar/output';
 import { normalizeSpeechText } from '@/lib/tts/text';
 import {
@@ -2460,13 +2461,22 @@ function ComposeWorkspace() {
     setEditorLocked(true);
     try {
       const finalVideoUrl = await postMediaUrl();
+      const facebookFormat = finalVideoUrl
+        ? deriveFacebookVideoFormat({
+            frameWidth: aspectPreset(videoFrame.presetId).width,
+            frameHeight: aspectPreset(videoFrame.presetId).height,
+            durationSeconds: timelineDuration(timeline, aRollDuration),
+          })
+        : undefined;
       const res = await fetch('/api/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           newsItemId: selected.id,
           message: draft,
-          ...(finalVideoUrl ? { videoUrl: finalVideoUrl } : { imageUrls: images }),
+          ...(finalVideoUrl
+            ? { videoUrl: finalVideoUrl, format: facebookFormat }
+            : { imageUrls: images }),
           ...(avatarReady && avatarJob ? { avatarJobId: avatarJob.id } : {}),
           pageId: pages.selected[0],
         }),

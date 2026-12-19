@@ -7,6 +7,7 @@ import { PlatformMark } from "@/components/platform-mark";
 import { GATE_HINTS } from "@/components/publishing/gate-hints";
 import { Button } from "@/components/ui/button";
 import {
+  buildFacebookEditorPayload,
   buildInstagramEditorPayload,
   buildYouTubeEditorPayload,
   type EditorTargetEligibility,
@@ -44,6 +45,9 @@ export function EditorPublishTargets({
   onPublishFacebook,
   onPublishYouTube,
   onPublishInstagram,
+  frameWidth,
+  frameHeight,
+  durationSeconds,
 }: {
   /** "full" = labeled rows; "header" = compact icon buttons (editor header). */
   layout?: "full" | "header";
@@ -61,6 +65,10 @@ export function EditorPublishTargets({
   onPublishFacebook?: () => void;
   onPublishYouTube: () => void;
   onPublishInstagram: () => void;
+  /** Output frame + edited duration; derives the Facebook Reel/video format. */
+  frameWidth?: number;
+  frameHeight?: number;
+  durationSeconds?: number;
 }) {
   // The hook rebuilds this payload with the resolved final URL at click
   // time; the sentinel here only drives the eligibility preview.
@@ -79,6 +87,18 @@ export function EditorPublishTargets({
     ? `Title: “${youtubeBuilt.payload.title}” · Private`
     : null;
   const instagramNote = instagramBuilt.eligible ? "First attached photo" : null;
+  const facebookBuilt = buildFacebookEditorPayload({
+    draft,
+    videoUrl: youtubeVideoPresent ? "staged:final-video" : null,
+    frameWidth,
+    frameHeight,
+    durationSeconds,
+  });
+  const facebookNote = facebookBuilt.eligible
+    ? `${facebookBuilt.payload.format === "reel" ? "Reel" : "Video"}${
+        facebook?.accountName ? ` · ${facebook.accountName}` : ""
+      }`
+    : null;
 
   if (layout === "header") {
     return (
@@ -94,8 +114,8 @@ export function EditorPublishTargets({
             connection={facebook}
             busy={false}
             disabled={disabled}
-            eligibility={FACEBOOK_ELIGIBLE}
-            eligibleNote={facebook.accountName}
+            eligibility={facebookBuilt}
+            eligibleNote={facebookNote}
             onPublish={onPublishFacebook}
           />
         ) : null}
@@ -156,11 +176,6 @@ export function EditorPublishTargets({
     </section>
   );
 }
-
-const FACEBOOK_ELIGIBLE: EditorTargetEligibility<unknown> = {
-  eligible: true,
-  payload: {},
-};
 
 /**
  * Header icon variant: one button per platform beside the frame controls.

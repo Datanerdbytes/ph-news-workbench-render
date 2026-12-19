@@ -598,6 +598,9 @@ export default function VideoEditor({
                 youtube={youtubeConnection}
                 instagram={instagramConnection}
                 facebook={facebookConnection}
+                frameWidth={framePreset.width}
+                frameHeight={framePreset.height}
+                durationSeconds={totalDuration}
                 onPublishFacebook={onPublishFacebook}
                 busyPlatform={publishBusyPlatform}
                 disabled={editingDisabled || publishDisabled}

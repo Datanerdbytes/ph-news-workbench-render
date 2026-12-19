@@ -165,6 +165,64 @@ describe("EditorPublishTargets", () => {
     expect(onConnect).toHaveBeenCalledTimes(1);
   });
 
+  it("labels the Facebook header icon as a Reel for vertical short clips", () => {
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          facebook: connection({ accountName: "The Daily Buzz" }),
+          onPublishFacebook: vi.fn(),
+          frameWidth: 1080,
+          frameHeight: 1920,
+          durationSeconds: 45,
+        })}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "Publish to Facebook" });
+    expect(button.title).toMatch(/Reel/);
+    expect(button.title).toMatch(/The Daily Buzz/);
+  });
+
+  it("labels the Facebook header icon as a feed video for horizontal clips", () => {
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          facebook: connection({ accountName: "The Daily Buzz" }),
+          onPublishFacebook: vi.fn(),
+          frameWidth: 1920,
+          frameHeight: 1080,
+          durationSeconds: 45,
+        })}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "Publish to Facebook" });
+    expect(button.title).toMatch(/Video/);
+    expect(button.title).not.toMatch(/Reel/);
+  });
+
+  it("marks the Facebook header icon aria-disabled when a Reel caption is too long", () => {
+    render(
+      <EditorPublishTargets
+        {...props({
+          layout: "header",
+          draft: "c".repeat(2201),
+          facebook: connection(),
+          onPublishFacebook: vi.fn(),
+          frameWidth: 1080,
+          frameHeight: 1920,
+          durationSeconds: 45,
+        })}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "Publish to Facebook" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.title).toMatch(/2,200/);
+  });
+
   it("disables the platform button while that platform is publishing", () => {
     render(<EditorPublishTargets {...props({ busyPlatform: "youtube" })} />);
 

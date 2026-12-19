@@ -1,3 +1,8 @@
+import {
+  deriveFacebookVideoFormat,
+  FACEBOOK_REEL_CAPTION_MAX,
+  type FacebookVideoFormat,
+} from "@/lib/publishing/facebook-format";
 import { stripMarkdown } from "@/lib/format";
 import { YOUTUBE_SHORT_MAX_SECONDS } from "@/lib/youtube-shorts";
 
@@ -27,6 +32,13 @@ export type YouTubeEditorPayload = {
 export type InstagramEditorPayload = {
   message: string;
   imageUrl: string;
+};
+
+export type FacebookEditorPayload = {
+  message: string;
+  /** Derived from frame dimensions + duration (see facebook-format). */
+  format: FacebookVideoFormat;
+  videoUrl: string;
 };
 
 const YOUTUBE_TITLE_MAX = 100;
@@ -152,5 +164,47 @@ export function buildInstagramEditorPayload(input: {
   return {
     eligible: true,
     payload: { message, imageUrl: input.imageUrl },
+  };
+}
+
+/**
+ * Facebook publishing from the editor derives its delivery format the same
+ * way YouTube does: vertical/square frames inside the native-Reels window
+ * (3–90s) go to `/api/publish` as a Reel, everything else as a feed video.
+ * The caption is the draft with markdown stripped — the same text the
+ * route derives — and a Reel caption over the Reels limit fails explicitly
+ * instead of truncating, matching the sibling builders. Feed videos keep
+ * the route's existing (uncapped) message behavior.
+ */
+export function buildFacebookEditorPayload(input: {
+  draft: string;
+  videoUrl: string | null;
+  frameWidth?: number;
+  frameHeight?: number;
+  durationSeconds?: number;
+}): EditorTargetEligibility<FacebookEditorPayload> {
+  if (!input.videoUrl) {
+    return {
+      eligible: false,
+      reason: "Attach a video first — Facebook video posts need a video file.",
+    };
+  }
+
+  const format = deriveFacebookVideoFormat({
+    frameWidth: input.frameWidth,
+    frameHeight: input.frameHeight,
+    durationSeconds: input.durationSeconds,
+  });
+  const message = stripMarkdown(input.draft).trim();
+  if (format === "reel" && message.length > FACEBOOK_REEL_CAPTION_MAX) {
+    return {
+      eligible: false,
+      reason: `The caption is ${message.length.toLocaleString()} characters — over the 2,200-character Reel limit. Shorten it, or use the Reels composer.`,
+    };
+  }
+
+  return {
+    eligible: true,
+    payload: { message, format, videoUrl: input.videoUrl },
   };
 }

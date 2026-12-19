@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildFacebookEditorPayload,
   buildInstagramEditorPayload,
   buildYouTubeEditorPayload,
 } from "./editor-targets";
@@ -175,6 +176,101 @@ describe("buildInstagramEditorPayload", () => {
       draft: "   ",
       imageUrl: "local-staged://compose/photo.jpg-abc",
       hasVideo: false,
+    });
+
+    expect(result.eligible).toBe(true);
+  });
+});
+
+describe("buildFacebookEditorPayload", () => {
+  it("derives a native Reel for vertical clips inside the Reels window", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "Read [the story](https://example.com/a) today.",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 45,
+    });
+
+    expect(result).toEqual({
+      eligible: true,
+      payload: {
+        message: "Read the story (https://example.com/a) today.",
+        format: "reel",
+        videoUrl: "local-staged://compose/clip.mp4-abc",
+      },
+    });
+  });
+
+  it("derives a feed video for horizontal clips", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "Wide clip.",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1920,
+      frameHeight: 1080,
+      durationSeconds: 45,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("video");
+  });
+
+  it("derives a feed video for vertical clips over the Reels window", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "Long vertical clip.",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 300,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("video");
+  });
+
+  it("is ineligible without a video", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "Some text.",
+      videoUrl: null,
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 45,
+    });
+
+    expect(result.eligible).toBe(false);
+    if (!result.eligible) expect(result.reason).toMatch(/video/i);
+  });
+
+  it("is ineligible when a Reel caption exceeds the Reel limit", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "c".repeat(2201),
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 45,
+    });
+
+    expect(result.eligible).toBe(false);
+    if (!result.eligible) expect(result.reason).toMatch(/2,200/);
+  });
+
+  it("allows the same long caption as a feed video", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "c".repeat(3000),
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1920,
+      frameHeight: 1080,
+      durationSeconds: 45,
+    });
+
+    expect(result.eligible && result.payload.format).toBe("video");
+  });
+
+  it("allows an empty caption (the publish route rejects it with its own guard)", () => {
+    const result = buildFacebookEditorPayload({
+      draft: "   ",
+      videoUrl: "local-staged://compose/clip.mp4-abc",
+      frameWidth: 1080,
+      frameHeight: 1920,
+      durationSeconds: 45,
     });
 
     expect(result.eligible).toBe(true);

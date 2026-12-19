@@ -10,6 +10,7 @@ vi.mock("@/lib/publishing/connection", () => ({
 }));
 vi.mock("@/lib/facebook", () => ({
   publishPagePost: vi.fn(),
+  publishPageReel: vi.fn(),
   parseImages: vi.fn(() => []),
   redactTokens: (value: string) => value,
   FacebookApiError: class FacebookApiError extends Error {},
@@ -48,7 +49,7 @@ vi.mock("@/lib/avatar/media", () => ({
 import { sql } from "@/lib/db";
 import { requireWorkspace } from "@/lib/session";
 import { resolvePageTargets } from "@/lib/publishing/connection";
-import { publishPagePost } from "@/lib/facebook";
+import { publishPagePost, publishPageReel } from "@/lib/facebook";
 import { recordNativeSchedule } from "@/lib/schedule-mirror";
 import {
   claimAvatarForPublish,
@@ -78,6 +79,7 @@ const releaseMock = releaseAvatarPublish as unknown as Mock;
 const finishMock = finishAvatarPublish as unknown as Mock;
 const downloadMock = downloadVideoFromUrl as unknown as Mock;
 const videoMock = publishPageVideo as unknown as Mock;
+const reelMock = publishPageReel as unknown as Mock;
 const durationMock = readMp4DurationSecondsFromFile as unknown as Mock;
 const deleteMock = deleteStagedBlobs as unknown as Mock;
 const compositeMock = isAvatarCompositeUrl as unknown as Mock;
@@ -123,6 +125,10 @@ beforeEach(() => {
   downloadMock.mockResolvedValue({ upload, cleanup: vi.fn().mockResolvedValue(undefined) });
   durationMock.mockResolvedValue(null);
   videoMock.mockResolvedValue({ id: "fb_avatar", permalink: null });
+  reelMock.mockResolvedValue({
+    id: "fb_reel_1",
+    permalink: "https://www.facebook.com/reel/fb_reel_1",
+  });
   deleteMock.mockResolvedValue(undefined);
   compositeMock.mockReturnValue(false);
   assertCompositeMock.mockResolvedValue(undefined);
@@ -507,5 +513,150 @@ describe("POST /api/publish", () => {
     expect(response.status).toBe(200);
     expect(deleteMock).not.toHaveBeenCalled();
     expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it("publishes an explicit Reel through the native Reels endpoint and mirrors kind reel", async () => {
+    durationMock.mockResolvedValue(30);
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Vertical cut",
+        videoUrl: "local-staged://compose/clip.mp4-abc",
+        format: "reel",
+        pageId: "page_1",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.id).toBe("fb_reel_1");
+    expect(data.permalink).toBe("https://www.facebook.com/reel/fb_reel_1");
+    expect(reelMock).toHaveBeenCalledWith({
+      pageId: "page_1",
+      accessToken: "page-token",
+      caption: "Vertical cut",
+      video: upload,
+    });
+    expect(videoMock).not.toHaveBeenCalled();
+    expect(mirrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "reel", text: "Vertical cut" })
+    );
+  });
+
+  it("keeps the chunked feed-video path for an explicit video format", async () => {
+    durationMock.mockResolvedValue(30);
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Wide cut",
+        videoUrl: "local-staged://compose/clip.mp4-abc",
+        format: "video",
+        pageId: "page_1",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(reelMock).not.toHaveBeenCalled();
+    expect(videoMock).toHaveBeenCalledWith(
+      expect.objectContaining({ video: upload, description: "Wide cut" })
+    );
+    expect(mirrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "video" })
+    );
+  });
+
+  it("rejects a Reel over the 90s cap before Graph", async () => {
+    durationMock.mockResolvedValue(120);
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Too long for a Reel",
+        videoUrl: "local-staged://compose/clip.mp4-abc",
+        format: "reel",
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ code: "media_rejected_before_graph" })
+    );
+    expect(reelMock).not.toHaveBeenCalled();
+    expect(videoMock).not.toHaveBeenCalled();
+    expect(mirrorMock).not.toHaveBeenCalled();
+  });
+
+  it("releases the avatar claim when a Reel's duration cannot be read", async () => {
+    durationMock.mockResolvedValue(null);
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Avatar Reel",
+        avatarJobId: "avatar-1",
+        videoUrl: avatarDbUrl,
+        format: "reel",
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ code: "media_rejected_before_graph" })
+    );
+    expect(releaseMock).toHaveBeenCalledWith("avatar-1", "ws_1");
+    expect(reelMock).not.toHaveBeenCalled();
+    expect(videoMock).not.toHaveBeenCalled();
+    expect(mirrorMock).not.toHaveBeenCalled();
+    expect(deleteMock).not.toHaveBeenCalled();
+  });
+
+  it("publishes an avatar Reel through the claim, mirror, and finish flow", async () => {
+    durationMock.mockResolvedValue(30);
+
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Avatar Reel",
+        avatarJobId: "avatar-1",
+        videoUrl: avatarDbUrl,
+        format: "reel",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(claimMock).toHaveBeenCalledWith("avatar-1", "ws_1", avatarDbUrl, false);
+    expect(reelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ caption: "Avatar Reel", video: upload })
+    );
+    expect(videoMock).not.toHaveBeenCalled();
+    expect(mirrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "reel",
+        avatarJobId: "avatar-1",
+        mediaUrl: avatarDbUrl,
+      })
+    );
+    expect(finishMock).toHaveBeenCalledWith("avatar-1", "ws_1", 77);
+    expect(deleteMock).toHaveBeenCalledWith([avatarDbUrl]);
+  });
+
+  it("rejects an unrecognized format before claiming or downloading", async () => {
+    const response = await POST(
+      post({
+        newsItemId: 7,
+        message: "Avatar update",
+        avatarJobId: "avatar-1",
+        videoUrl: avatarDbUrl,
+        format: "short",
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(reelMock).not.toHaveBeenCalled();
+    expect(videoMock).not.toHaveBeenCalled();
   });
 });
