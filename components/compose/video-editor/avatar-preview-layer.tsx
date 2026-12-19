@@ -22,6 +22,7 @@ export function AvatarPreviewLayer({
   transparent,
   time,
   sourceTime,
+  muted = false,
   playing,
   onAspectChange,
   onDurationChange,
@@ -30,6 +31,8 @@ export function AvatarPreviewLayer({
   transparent: boolean;
   /** Timeline time; used as the direct source target when sourceTime is absent. */
   time: number;
+  /** Per-clip mute: silence the avatar only inside a muted clip window. */
+  muted?: boolean;
   /**
    * Avatar-source time for the current playhead, or null when the playhead
    * is outside every avatar clip window (gap / deleted clips): the layer
@@ -68,6 +71,7 @@ export function AvatarPreviewLayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !preview.url) return;
+    video.muted = muted;
     if (pastEnd || target === null) {
       if (!video.paused) video.pause();
       return;
@@ -81,7 +85,7 @@ export function AvatarPreviewLayer({
     } else if (!video.paused) {
       video.pause();
     }
-  }, [preview.url, time, sourceTime, target, playing, pastEnd, duration]);
+  }, [preview.url, time, sourceTime, target, muted, playing, pastEnd, duration]);
 
   if (preview.error || !preview.url || pastEnd) return null;
 

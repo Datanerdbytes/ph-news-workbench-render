@@ -46,6 +46,7 @@ import {
   resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
+  segmentAtTimelineTime,
   sourceToTimeline,
   timelineToSource,
   type ARollSegment,
@@ -869,6 +870,14 @@ export async function bakeVideoAnimation(
       // called from element ended handlers) reads it to tell whether every
       // avatar clip window has been rendered yet.
       let lastTimelineTime = 0;
+      // Per-portion mute automation is only engaged when a segment or a
+      // shared-source avatar clip is muted; otherwise the legacy
+      // duck/restore ramps run untouched.
+      const dynamicGain =
+        segments.some((segment) => segment.muted) ||
+        sharedAvatarClips.some((clip) => clip.muted);
+      let lastDesiredOriginal: number | null = null;
+      let lastDesiredAvatar: number | null = null;
       let videoEnded = false;
       // The avatar can finish before its listener is installed when the
       // footage's play() resolves later.
@@ -989,6 +998,34 @@ export async function bakeVideoAnimation(
         const avatarSourceTime = avatar
           ? avatarSourceTimeAt(sharedAvatarClips, timelineTime)
           : null;
+        // Per-portion mute: muted A-roll segments silence the footage and
+        // muted avatar clips silence the avatar, only while their window
+        // is active. Desired gains are pushed only when they change.
+        if (dynamicGain) {
+          const baseVolume = effectiveOriginalVolume ?? 1;
+          let desiredOriginal = baseVolume;
+          if (baseVolume > 0) {
+            const segment = segmentAtTimelineTime(segments, timelineTime);
+            if (segment?.muted) {
+              desiredOriginal = 0;
+            } else if (avatar && avatarActiveClip && !avatarActiveClip.muted) {
+              desiredOriginal = baseVolume;
+            } else if (avatar) {
+              desiredOriginal = 1;
+            }
+          }
+          if (desiredOriginal !== lastDesiredOriginal) {
+            audioMix.setOriginalGain(desiredOriginal);
+            lastDesiredOriginal = desiredOriginal;
+          }
+          if (avatar) {
+            const desiredAvatar = avatarActiveClip?.muted ? 0 : 1;
+            if (desiredAvatar !== lastDesiredAvatar) {
+              audioMix.setAvatarGain(desiredAvatar);
+              lastDesiredAvatar = desiredAvatar;
+            }
+          }
+        }
         // Boundary seek: during real playback, when the element's source clock
         // runs into a cut (past the current segment's end), jump it to the next
         // kept segment's source start so removed footage is never baked.

@@ -55,6 +55,7 @@ function segmentsEqual(
     if (a[i].id !== b[i].id) return false;
     if (!numbersEqual(a[i].startSec, b[i].startSec)) return false;
     if (!numbersEqual(a[i].endSec, b[i].endSec)) return false;
+    if (Boolean(a[i].muted) !== Boolean(b[i].muted)) return false;
   }
   return true;
 }

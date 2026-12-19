@@ -107,8 +107,8 @@ describe("VideoTimeline", () => {
       texts: [makeText(), makeText({ id: "t2", text: "Second" })],
     });
     render(<VideoTimeline {...props({ timeline })} />);
-    expect(screen.getByRole("button", { name: /B-roll clip drone.mp4/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /B-roll clip street.mp4/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^B-roll clip drone.mp4/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^B-roll clip street.mp4/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Text overlay Hello/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Text overlay Second/ })).toBeTruthy();
   });
@@ -137,7 +137,7 @@ describe("VideoTimeline", () => {
     render(<VideoTimeline {...p} />);
     const lane = mockLaneGeometry();
 
-    const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
+    const block = screen.getByRole("button", { name: /^B-roll clip drone.mp4/ });
     // pointerDown at x = 250 → t = 2.5s; grabOffset = 2.5 - 2 = 0.5
     fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 250 });
     // drag to x = 550 → t = 5.5; new start = 5.5 - 0.5 = 5.0
@@ -165,7 +165,7 @@ describe("VideoTimeline", () => {
     render(<VideoTimeline {...p} />);
     const lane = mockLaneGeometry();
 
-    const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
+    const block = screen.getByRole("button", { name: /^B-roll clip drone.mp4/ });
     expect(block.style.left).toBe("100px");
     // Compacted lane: pointer x=600 is timeline 6s. The clip is grabbed at
     // its left edge (timeline 1s), so its next timeline start is exactly 6s.
@@ -284,7 +284,7 @@ describe("VideoTimeline", () => {
     const p = props({ timeline });
     render(<VideoTimeline {...p} />);
 
-    const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
+    const block = screen.getByRole("button", { name: /^B-roll clip drone.mp4/ });
     fireEvent.keyDown(block, { key: "ArrowRight" });
     let next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
     expect(next.bRoll[0].timelineStartSec).toBeCloseTo(2.1, 1);
@@ -469,7 +469,7 @@ describe("VideoTimeline", () => {
     mockLaneGeometry();
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: /B-roll clip drone\.mp4/ }),
+      screen.getByRole("button", { name: /^B-roll clip drone\.mp4/ }),
       { button: 0, pointerId: 66, clientX: 300 },
     );
     fireEvent.pointerDown(
@@ -577,7 +577,7 @@ describe("VideoTimeline", () => {
     mockLaneBands(container);
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: /B-roll clip drone\.mp4/ }),
+      screen.getByRole("button", { name: /^B-roll clip drone\.mp4/ }),
       { button: 0, pointerId: 70, clientX: 300, clientY: 50 },
     );
     fireEvent.pointerMove(lane, { pointerId: 70, clientX: 300, clientY: 160 });
@@ -607,6 +607,81 @@ describe("VideoTimeline", () => {
     );
     const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
     expect(next.avatarClips?.map((c) => c.id)).toEqual(["a2"]);
+  });
+
+  it("drags a B-roll clip past the A-roll end, extending the timeline", () => {
+    const timeline = timelineWith({
+      bRoll: [makeClip({ timelineStartSec: 2, durationSec: 4 })],
+    });
+    const p = props({ timeline }); // A-roll total is 30s
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /^B-roll clip drone\.mp4/ }),
+      { button: 0, pointerId: 71, clientX: 300 },
+    );
+    fireEvent.pointerMove(lane, { pointerId: 71, clientX: 3600 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    // Pointer at 36s, grabbed 1s into the clip: starts at 35s, well past
+    // the old total-duration clamp (30 - 4 = 26s).
+    expect(next.bRoll[0].timelineStartSec).toBeCloseTo(35, 5);
+  });
+
+  it("mutes and unmutes only the clicked avatar clip", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+        { id: "a2", sourceStartSec: 10, timelineStartSec: 20, durationSec: 5 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    const { rerender } = render(<VideoTimeline {...p} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Mute avatar clip at 0.0 seconds" }),
+    );
+    let next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips![0].muted).toBe(true);
+    expect(next.avatarClips![1].muted).toBeUndefined();
+
+    rerender(<VideoTimeline {...p} timeline={next} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Unmute avatar clip at 0.0 seconds" }),
+    );
+    next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips![0].muted).toBeUndefined();
+  });
+
+  it("mutes only the clicked B-roll clip from its lane button", () => {
+    const timeline = timelineWith({ bRoll: [makeClip()] });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Mute B-roll clip drone.mp4" }),
+    );
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.bRoll[0].muted).toBe(true);
+  });
+
+  it("mutes only the clicked A-roll segment", () => {
+    const timeline = timelineWith({
+      aRoll: {
+        trim: null,
+        segments: [
+          { id: "s1", startSec: 0, endSec: 10 },
+          { id: "s2", startSec: 10, endSec: 20 },
+        ],
+      },
+    });
+    const p = props({ timeline });
+    render(<VideoTimeline {...p} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mute segment 1" }));
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.aRoll.segments![0].muted).toBe(true);
+    expect(next.aRoll.segments![1].muted).toBeUndefined();
   });
 
   it("zooms the timeline in and out with buttons and slider", () => {
@@ -857,7 +932,7 @@ describe("VideoTimeline", () => {
     const p = props({ timeline, disabled: true });
     render(<VideoTimeline {...p} />);
 
-    const block = screen.getByRole("button", { name: /B-roll clip drone.mp4/ });
+    const block = screen.getByRole("button", { name: /^B-roll clip drone.mp4/ });
     fireEvent.pointerDown(block, { button: 0, pointerId: 11, clientX: 250 });
     fireEvent.keyDown(block, { key: "ArrowRight" });
 

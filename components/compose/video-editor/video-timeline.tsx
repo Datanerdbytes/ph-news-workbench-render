@@ -10,6 +10,8 @@ import {
   Play,
   Scissors,
   Trash2,
+  Volume2,
+  VolumeX,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -34,6 +36,7 @@ import {
   resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
+  segmentAtTimelineTime,
   sourceToTimeline,
   splitAvatarClipsAt,
   splitBRollClipsAt,
@@ -41,6 +44,7 @@ import {
   splitSegmentAt,
   splitTextOverlaysAt,
   timelineDuration,
+  timelineExtent,
   timelineToSource,
   type ARollSegment,
   type AvatarClip,
@@ -222,7 +226,7 @@ export function VideoTimeline({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   // Latest time/total for the imperative handle without stale closures.
-  const latestRef = useRef({ time: 0, totalDuration: 0 });
+  const latestRef = useRef({ time: 0, totalDuration: 0, extent: 0 });
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
   // Canonical ordered segments: a single legacy trim resolves to one segment,
@@ -255,9 +259,14 @@ export function VideoTimeline({
   // Outer bounds are no longer a separate concept: per-segment edge handles
   // trim the first segment's start / last segment's end in place.
   const segmentsRef = useRef(segments);
+  // Laid-out extent: the A-roll length extended by overlay clips placed
+  // past its end (tails the bake renders). The lane, ruler, seek range,
+  // and overlay drag bounds all use this so clips can be positioned
+  // anywhere — including after the A-roll stops talking.
+  const extent = timelineExtent(timeline, aRollDuration);
   // The lane is sized to the compacted timeline: segments lay end-to-end in
   // playback order, so the lane shows the sequence the bake will produce.
-  const contentWidth = Math.max(totalDuration * pixelsPerSecond, 1);
+  const contentWidth = Math.max(extent * pixelsPerSecond, 1);
   // Overlay lanes top→bottom = front→back (reverse of the bottom→top track
   // order the bake composites in). During a lane drag the local preview
   // order drives the lane positions; the drop commits once.
@@ -363,10 +372,10 @@ export function VideoTimeline({
 
   function zoomToFit() {
     const scroller = scrollRef.current;
-    if (!scroller || totalDuration <= 0) return;
+    if (!scroller || extent <= 0) return;
     setPixelsPerSecond(
       clamp(
-        Math.floor(scroller.clientWidth / totalDuration),
+        Math.floor(scroller.clientWidth / extent),
         MIN_PIXELS_PER_SECOND,
         MAX_PIXELS_PER_SECOND,
       ),
@@ -374,7 +383,7 @@ export function VideoTimeline({
   }
 
   function seekTo(t: number) {
-    const clamped = clamp(t, 0, totalDuration);
+    const clamped = clamp(t, 0, extent);
     setTime(clamped);
     scrollToPlayhead(clamped * pixelsPerSecond);
     const video = videoRef.current;
@@ -382,7 +391,7 @@ export function VideoTimeline({
   }
 
   useEffect(() => {
-    latestRef.current = { time, totalDuration };
+    latestRef.current = { time, totalDuration, extent };
   });
 
   useImperativeHandle(handleRef, () => ({
@@ -390,8 +399,8 @@ export function VideoTimeline({
       return latestRef.current.time;
     },
     seekTo(t: number) {
-      const { totalDuration: total } = latestRef.current;
-      const clamped = clamp(t, 0, total);
+      const { extent: ext } = latestRef.current;
+      const clamped = clamp(t, 0, ext);
       setTime(clamped);
       scrollToPlayhead(clamped * pixelsPerSecond);
       const video = videoRef.current;
@@ -403,11 +412,11 @@ export function VideoTimeline({
 
   /**
    * Pointer x → timeline time (the lane is in compacted timeline coords).
-   * Deliberately NOT clamped to [0, totalDuration]: segment edge drags are
-   * delta-based from the drag origin, and extending the first segment back
-   * into removed head footage (or the last past the current end) requires
-   * pointer positions outside the lane. Scrub/B-roll/text consumers clamp
-   * downstream to the timeline bounds.
+   * Deliberately NOT clamped to the current extent: segment edge drags are
+   * delta-based from the drag origin, and overlay clips must be draggable
+   * past the current end (extending the timeline as they go) — the pointer
+   * routinely sits outside the lane's current width mid-drag. The generous
+   * upper clamp only guards against runaway coordinates.
    */
   function timeAtClientX(clientX: number): number {
     const lane = laneRef.current;
@@ -417,7 +426,7 @@ export function VideoTimeline({
     return clamp(
       (clientX - rect.left) / pixelsPerSecond,
       -aRollDuration,
-      aRollDuration,
+      Math.max(aRollDuration, extent) + 3600,
     );
   }
 
@@ -455,6 +464,22 @@ export function VideoTimeline({
     // The lane is in compacted timeline coordinates, so the pointer already
     // gives timeline time directly.
     const t = timeAtClientX(event.clientX);
+    // Carry move drags toward the scrolled edge so a clip can be dragged
+    // past the visible pane (the extent grows as it moves).
+    if (drag.kind.endsWith("-move")) {
+      const scroller = scrollRef.current;
+      if (scroller && scroller.clientWidth > 0) {
+        const rect = scroller.getBoundingClientRect();
+        if (event.clientX > rect.right - 48) {
+          scroller.scrollLeft += event.clientX - (rect.right - 48);
+        } else if (event.clientX < rect.left + 48) {
+          scroller.scrollLeft = Math.max(
+            0,
+            scroller.scrollLeft - (rect.left + 48 - event.clientX),
+          );
+        }
+      }
+    }
 
     if (drag.kind === "scrub") {
       seekTo(t);
@@ -507,7 +532,7 @@ export function VideoTimeline({
       const clip = drag.clip;
       let next: BRollClip;
       if (drag.kind === "broll-move") {
-        const start = clamp(t - drag.grabOffsetSec, 0, Math.max(0, totalDuration - clip.durationSec));
+        const start = Math.max(0, t - drag.grabOffsetSec);
         next = { ...clip, timelineStartSec: start };
       } else if (drag.kind === "broll-start") {
         const start = clamp(t, 0, clip.timelineStartSec + clip.durationSec - MIN_CLIP_SECONDS);
@@ -518,7 +543,7 @@ export function VideoTimeline({
           durationSec: clip.durationSec - (start - clip.timelineStartSec),
         };
       } else {
-        const end = clamp(t, clip.timelineStartSec + MIN_CLIP_SECONDS, totalDuration);
+        const end = Math.max(clip.timelineStartSec + MIN_CLIP_SECONDS, t);
         next = { ...clip, durationSec: end - clip.timelineStartSec };
       }
       if (drag.kind === "broll-move") {
@@ -542,11 +567,7 @@ export function VideoTimeline({
       const clip = drag.clip;
       let next: AvatarClip;
       if (drag.kind === "avatar-move") {
-        const start = clamp(
-          t - drag.grabOffsetSec,
-          0,
-          Math.max(0, totalDuration - clip.durationSec),
-        );
+        const start = Math.max(0, t - drag.grabOffsetSec);
         next = { ...clip, timelineStartSec: start };
       } else if (drag.kind === "avatar-start") {
         const start = clamp(
@@ -570,7 +591,7 @@ export function VideoTimeline({
           ),
         };
       } else {
-        const end = clamp(t, clip.timelineStartSec + MIN_CLIP_SECONDS, totalDuration);
+        const end = Math.max(clip.timelineStartSec + MIN_CLIP_SECONDS, t);
         // The source end is the other bound: trimming right past the end of
         // the avatar footage would run the clip dry mid-window.
         const maxDuration = Math.max(
@@ -616,11 +637,7 @@ export function VideoTimeline({
       const clip = drag.clip;
       let next: ImageClip;
       if (drag.kind === "image-move") {
-        const start = clamp(
-          t - drag.grabOffsetSec,
-          0,
-          Math.max(0, totalDuration - clip.durationSec),
-        );
+        const start = Math.max(0, t - drag.grabOffsetSec);
         next = { ...clip, startSec: start };
       } else if (drag.kind === "image-start") {
         const start = clamp(
@@ -634,7 +651,7 @@ export function VideoTimeline({
           durationSec: clip.durationSec - (start - clip.startSec),
         };
       } else {
-        const end = clamp(t, clip.startSec + MIN_CLIP_SECONDS, totalDuration);
+        const end = Math.max(clip.startSec + MIN_CLIP_SECONDS, t);
         next = { ...clip, durationSec: end - clip.startSec };
       }
       onChange(
@@ -656,13 +673,13 @@ export function VideoTimeline({
     const duration = overlay.endSec - overlay.startSec;
     let next: TextOverlay;
     if (drag.kind === "text-move") {
-      const start = clamp(t - drag.grabOffsetSec, 0, Math.max(0, totalDuration - duration));
+      const start = Math.max(0, t - drag.grabOffsetSec);
       next = { ...overlay, startSec: start, endSec: start + duration };
     } else if (drag.kind === "text-start") {
       const start = clamp(t, 0, overlay.endSec - MIN_CLIP_SECONDS);
       next = { ...overlay, startSec: start };
     } else {
-      const end = clamp(t, overlay.startSec + MIN_CLIP_SECONDS, totalDuration);
+      const end = Math.max(overlay.startSec + MIN_CLIP_SECONDS, t);
       next = { ...overlay, endSec: end };
     }
     onChange(
@@ -768,7 +785,7 @@ export function VideoTimeline({
       video.pause();
       setPlaying(false);
     } else {
-      if (time >= totalDuration) seekTo(0);
+      if (time >= extent) seekTo(0);
       void video.play().catch(() => setPlaying(false));
       setPlaying(true);
     }
@@ -818,11 +835,14 @@ export function VideoTimeline({
     const onTime = () => {
       const sourceTime = video.currentTime;
       const current = segmentsRef.current;
-      const t = clamp(sourceToTimeline(current, sourceTime), 0, totalDuration);
+      const t = clamp(sourceToTimeline(current, sourceTime), 0, extent);
       setTime(t);
       if (t >= totalDuration - 0.02 && !video.paused) {
+        // A-roll finished. With an overlay tail beyond it, hold the last
+        // frame and let the tail clock (below) run the playhead on; this
+        // pause is element-internal, playback state stays on.
         video.pause();
-        setPlaying(false);
+        if (extent <= totalDuration + 0.02) setPlaying(false);
         return;
       }
       // Boundary jump: if the source clock has run past the segment it was
@@ -835,10 +855,41 @@ export function VideoTimeline({
       }
     };
     video.addEventListener("timeupdate", onTime);
-    const t = clamp(sourceToTimeline(segmentsRef.current, video.currentTime), 0, totalDuration);
+    const t = clamp(sourceToTimeline(segmentsRef.current, video.currentTime), 0, extent);
     setTime(t);
     return () => video.removeEventListener("timeupdate", onTime);
-  }, [totalDuration]);
+  }, [totalDuration, extent]);
+
+  // Tail clock: past the A-roll end the source element stops advancing, so
+  // walk the playhead on wall time until the extent. Overlay clips placed
+  // in the tail preview against this clock, exactly like the bake.
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      const { time: current, totalDuration: total, extent: ext } = latestRef.current;
+      if (current >= ext) {
+        setPlaying(false);
+        return;
+      }
+      if (current >= total - 0.02) {
+        setTime(Math.min(ext, current + Math.max(0, dt)));
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  /** Element ended/paused: keep tail playback running when a tail exists. */
+  function handleSourceEndedOrPaused() {
+    const { time: t, totalDuration: total, extent: ext } = latestRef.current;
+    if (ext > total && t >= total - 0.05 && t < ext) return;
+    setPlaying(false);
+  }
 
   // During playback the lane scrolls to keep the advancing playhead in
   // view (with a small right-edge inset so it doesn't hug the border).
@@ -874,12 +925,16 @@ export function VideoTimeline({
 
   // The hidden element is the preview's only audible A-roll source; keep its
   // mute property in sync with the clip (the JSX attribute alone does not
-  // update the property after mount).
+  // update the property after mount) and with per-segment mute at the
+  // current playhead.
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.muted = Boolean(timeline.aRoll.muted);
+      videoRef.current.muted = Boolean(
+        timeline.aRoll.muted ||
+          segmentAtTimelineTime(segmentsRef.current, time)?.muted,
+      );
     }
-  }, [timeline.aRoll.muted]);
+  }, [timeline.aRoll.muted, segments, time]);
 
   return (
     <div className="flex flex-col gap-2">
@@ -889,8 +944,8 @@ export function VideoTimeline({
         playsInline
         preload="metadata"
         muted={Boolean(timeline.aRoll.muted)}
-        onEnded={() => setPlaying(false)}
-        onPause={() => setPlaying(false)}
+        onEnded={handleSourceEndedOrPaused}
+        onPause={handleSourceEndedOrPaused}
         className="hidden"
         aria-hidden="true"
         data-testid="timeline-a-roll"
@@ -960,7 +1015,7 @@ export function VideoTimeline({
           Split
         </Button>
         <span className="tabular-nums">
-          {timeLabel(time)} / {timeLabel(totalDuration)}
+          {timeLabel(time)} / {timeLabel(extent)}
         </span>
         <div className="ml-auto flex items-center gap-1.5">
           <Button
@@ -1009,7 +1064,7 @@ export function VideoTimeline({
             variant="outline"
             size="sm"
             onClick={zoomToFit}
-            disabled={disabled || totalDuration <= 0}
+            disabled={disabled || extent <= 0}
             aria-label="Fit timeline to width"
             title="Fit the whole timeline to the visible width"
           >
@@ -1032,9 +1087,9 @@ export function VideoTimeline({
             tabIndex={disabled ? -1 : 0}
             aria-label="Timeline playhead"
             aria-valuemin={0}
-            aria-valuemax={Number(totalDuration.toFixed(1))}
+            aria-valuemax={Number(extent.toFixed(1))}
             aria-valuenow={Number(time.toFixed(1))}
-            aria-valuetext={`${timeLabel(time)} of ${timeLabel(totalDuration)}`}
+            aria-valuetext={`${timeLabel(time)} of ${timeLabel(extent)}`}
             aria-disabled={disabled}
             onPointerDown={(e) => {
               beginDrag(e, { kind: "scrub", pointerId: e.pointerId });
@@ -1047,7 +1102,7 @@ export function VideoTimeline({
             className="relative h-6 cursor-ew-resize touch-none select-none border-b border-border bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {Array.from(
-              { length: Math.floor(totalDuration / rulerStepSeconds) + 1 },
+              { length: Math.floor(extent / rulerStepSeconds) + 1 },
               (_, i) => i * rulerStepSeconds,
             ).map((sec) => (
               <span
@@ -1252,6 +1307,46 @@ export function VideoTimeline({
                         <Trash2 aria-hidden="true" />
                       </Button>
                     ) : null}
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      aria-label={
+                        segment.muted
+                          ? `Unmute segment ${index + 1}`
+                          : `Mute segment ${index + 1}`
+                      }
+                      title={
+                        segment.muted
+                          ? "Unmute this segment"
+                          : "Mute only this segment"
+                      }
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        onChange({
+                          ...timeline,
+                          aRoll: {
+                            ...timeline.aRoll,
+                            trim: null,
+                            segments: segments.map((s) => {
+                              if (s.id !== segment.id) return s;
+                              if (s.muted) {
+                                const { muted: _muted, ...rest } = s;
+                                return rest;
+                              }
+                              return { ...s, muted: true };
+                            }),
+                          },
+                        })
+                      }
+                    >
+                      {segment.muted ? (
+                        <VolumeX aria-hidden="true" />
+                      ) : (
+                        <Volume2 aria-hidden="true" />
+                      )}
+                    </Button>
                   </div>
                 );
               })}
@@ -1289,11 +1384,7 @@ export function VideoTimeline({
                     }
                     onKeyDown={(e) =>
                       nudge(e, (delta) => {
-                        const start = clamp(
-                          clip.timelineStartSec + delta,
-                          0,
-                          Math.max(0, totalDuration - clip.durationSec),
-                        );
+                        const start = Math.max(0, clip.timelineStartSec + delta);
                         onChange(
                           {
                             ...timeline,
@@ -1312,6 +1403,40 @@ export function VideoTimeline({
                     style={{ left, width }}
                   >
                     <span className="pointer-events-none truncate">{clip.file.name}</span>
+                    <button
+                      type="button"
+                      aria-label={
+                        clip.muted
+                          ? `Unmute B-roll clip ${clip.file.name}`
+                          : `Mute B-roll clip ${clip.file.name}`
+                      }
+                      title={clip.muted ? "Unmute this clip" : "Mute only this clip"}
+                      disabled={disabled}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        onChange(
+                          {
+                            ...timeline,
+                            bRoll: timeline.bRoll.map((c) => {
+                              if (c.id !== clip.id) return c;
+                              if (c.muted) {
+                                const { muted: _muted, ...rest } = c;
+                                return rest;
+                              }
+                              return { ...c, muted: true };
+                            }),
+                          },
+                          { kind: "bRoll", id: clip.id },
+                        )
+                      }
+                      className="absolute right-0.5 top-1/2 grid size-3.5 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-emerald-950/40 text-emerald-100 hover:bg-emerald-950/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {clip.muted ? (
+                        <VolumeX aria-hidden="true" className="size-2.5" />
+                      ) : (
+                        <Volume2 aria-hidden="true" className="size-2.5" />
+                      )}
+                    </button>
                     {(["start", "end"] as const).map((edge) => (
                       <span
                         key={edge}
@@ -1319,7 +1444,7 @@ export function VideoTimeline({
                         tabIndex={disabled ? -1 : 0}
                         aria-label={`Resize B-roll ${edge}`}
                         aria-valuemin={0}
-                        aria-valuemax={Number(totalDuration.toFixed(1))}
+                        aria-valuemax={Number(extent.toFixed(1))}
                         aria-valuenow={Number(
                           (edge === "start"
                             ? clip.timelineStartSec
@@ -1356,13 +1481,9 @@ export function VideoTimeline({
                             } else {
                               next = {
                                 ...clip,
-                                durationSec: clamp(
-                                  clip.durationSec + delta,
+                                durationSec: Math.max(
                                   MIN_CLIP_SECONDS,
-                                  Math.max(
-                                    MIN_CLIP_SECONDS,
-                                    totalDuration - clip.timelineStartSec,
-                                  ),
+                                  clip.durationSec + delta,
                                 ),
                               };
                             }
@@ -1421,11 +1542,7 @@ export function VideoTimeline({
                     onKeyDown={(e) =>
                       nudge(e, (delta) => {
                         const duration = overlay.endSec - overlay.startSec;
-                        const start = clamp(
-                          overlay.startSec + delta,
-                          0,
-                          Math.max(0, totalDuration - duration),
-                        );
+                        const start = Math.max(0, overlay.startSec + delta);
                         onChange(
                           {
                             ...timeline,
@@ -1455,7 +1572,7 @@ export function VideoTimeline({
                         tabIndex={disabled ? -1 : 0}
                         aria-label={`Resize text ${edge}`}
                         aria-valuemin={0}
-                        aria-valuemax={Number(totalDuration.toFixed(1))}
+                        aria-valuemax={Number(extent.toFixed(1))}
                         aria-valuenow={Number(
                           (edge === "start" ? overlay.startSec : overlay.endSec).toFixed(1),
                         )}
@@ -1482,10 +1599,9 @@ export function VideoTimeline({
                                   }
                                 : {
                                     ...overlay,
-                                    endSec: clamp(
-                                      overlay.endSec + delta,
+                                    endSec: Math.max(
                                       overlay.startSec + MIN_CLIP_SECONDS,
-                                      totalDuration,
+                                      overlay.endSec + delta,
                                     ),
                                   };
                             onChange(
@@ -1538,11 +1654,7 @@ export function VideoTimeline({
                     }
                     onKeyDown={(e) =>
                       nudge(e, (delta) => {
-                        const start = clamp(
-                          clip.startSec + delta,
-                          0,
-                          Math.max(0, totalDuration - clip.durationSec),
-                        );
+                        const start = Math.max(0, clip.startSec + delta);
                         onChange(
                           {
                             ...timeline,
@@ -1570,7 +1682,7 @@ export function VideoTimeline({
                         tabIndex={disabled ? -1 : 0}
                         aria-label={`Resize image ${edge}`}
                         aria-valuemin={0}
-                        aria-valuemax={Number(totalDuration.toFixed(1))}
+                        aria-valuemax={Number(extent.toFixed(1))}
                         aria-valuenow={Number(
                           (edge === "start"
                             ? clip.startSec
@@ -1606,13 +1718,9 @@ export function VideoTimeline({
                                   }
                                 : {
                                     ...clip,
-                                    durationSec: clamp(
-                                      clip.durationSec + delta,
+                                    durationSec: Math.max(
                                       MIN_CLIP_SECONDS,
-                                      Math.max(
-                                        MIN_CLIP_SECONDS,
-                                        totalDuration - clip.startSec,
-                                      ),
+                                      clip.durationSec + delta,
                                     ),
                                   };
                             onChange(
@@ -1672,11 +1780,7 @@ export function VideoTimeline({
                       }
                       onKeyDown={(e) =>
                         nudge(e, (delta) => {
-                          const start = clamp(
-                            clip.timelineStartSec + delta,
-                            0,
-                            Math.max(0, totalDuration - clip.durationSec),
-                          );
+                          const start = Math.max(0, clip.timelineStartSec + delta);
                           onChange(
                             {
                               ...timeline,
@@ -1747,15 +1851,14 @@ export function VideoTimeline({
                               } else {
                                 next = {
                                   ...clip,
-                                  durationSec: clamp(
-                                    clip.durationSec + delta,
-                                    MIN_CLIP_SECONDS,
+                                  durationSec: Math.min(
                                     Math.max(
                                       MIN_CLIP_SECONDS,
-                                      Math.min(
-                                        totalDuration - clip.timelineStartSec,
-                                        avatarSourceDuration - clip.sourceStartSec,
-                                      ),
+                                      clip.durationSec + delta,
+                                    ),
+                                    Math.max(
+                                      MIN_CLIP_SECONDS,
+                                      avatarSourceDuration - clip.sourceStartSec,
                                     ),
                                   ),
                                 };
@@ -1777,6 +1880,40 @@ export function VideoTimeline({
                           )}
                         />
                       ))}
+                      <button
+                        type="button"
+                        aria-label={
+                          clip.muted
+                            ? `Unmute avatar clip at ${clip.timelineStartSec.toFixed(1)} seconds`
+                            : `Mute avatar clip at ${clip.timelineStartSec.toFixed(1)} seconds`
+                        }
+                        title={clip.muted ? "Unmute this clip" : "Mute only this clip"}
+                        disabled={disabled}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() =>
+                          onChange(
+                            {
+                              ...timeline,
+                              avatarClips: avatarClips.map((c) => {
+                                if (c.id !== clip.id) return c;
+                                if (c.muted) {
+                                  const { muted: _muted, ...rest } = c;
+                                  return rest;
+                                }
+                                return { ...c, muted: true };
+                              }),
+                            },
+                            { kind: "avatar", id: clip.id },
+                          )
+                        }
+                        className="absolute right-[18px] top-1/2 grid size-3.5 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-violet-950/40 text-violet-100 hover:bg-violet-950/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {clip.muted ? (
+                          <VolumeX aria-hidden="true" className="size-2.5" />
+                        ) : (
+                          <Volume2 aria-hidden="true" className="size-2.5" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         aria-label={`Delete avatar clip at ${clip.timelineStartSec.toFixed(1)} seconds`}

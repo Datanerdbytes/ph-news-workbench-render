@@ -11,8 +11,12 @@ import {
   splitBRollClipsAt,
   splitImageClipsAt,
   splitTextOverlaysAt,
+  type ARollClip,
   type AvatarClip,
   activeTextsAt,
+  resolveSegments,
+  splitSegmentAt,
+  timelineExtent,
   adjustFirstSegmentStart,
   adjustLastSegmentEnd,
   adjustSegmentEnd,
@@ -530,6 +534,44 @@ describe("avatar clips", () => {
     expect(splitAvatarClipsAt(clips, 17)).toEqual(clips);
     expect(splitAvatarClipsAt(clips, 5)).toEqual(clips);
     expect(splitAvatarClipsAt([], 3)).toEqual([]);
+  });
+});
+
+describe("segment mute and timeline extent", () => {
+  it("preserves segment mute through resolution and splitting", () => {
+    const aRoll: ARollClip = {
+      trim: null,
+      segments: [{ id: "s1", startSec: 0, endSec: 10, muted: true }],
+    };
+    expect(resolveSegments(aRoll, 30)).toEqual([
+      { id: "s1", startSec: 0, endSec: 10, muted: true },
+    ]);
+    const split = splitSegmentAt(aRoll, 4, 30);
+    expect(split.segments).toHaveLength(2);
+    expect(split.segments!.every((s) => s.muted)).toBe(true);
+  });
+
+  it("isTrimOnly is false for a muted segment", () => {
+    const timeline = makeTimeline({
+      aRoll: {
+        trim: null,
+        segments: [{ id: "s1", startSec: 1, endSec: 9, muted: true }],
+      },
+    });
+    expect(isTrimOnly(timeline)).toBe(false);
+  });
+
+  it("extends past the A-roll end for clips placed in the tail", () => {
+    const timeline = makeTimeline({
+      bRoll: [makeBRoll({ timelineStartSec: 75, durationSec: 20 })],
+      texts: [makeText({ startSec: 0, endSec: 95 })],
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 80, durationSec: 30 },
+      ],
+    });
+    // A-roll untouched: 30s source -> extent driven by the avatar tail.
+    expect(timelineExtent(timeline, 30)).toBe(110);
+    expect(timelineExtent(makeTimeline(), 30)).toBe(30);
   });
 });
 

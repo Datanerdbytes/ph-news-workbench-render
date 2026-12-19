@@ -16,6 +16,7 @@ import {
 import { formatExportElapsed } from "@/lib/videos/export-format";
 import {
   aRollPlacement,
+  activeAvatarClipAt,
   activeBRollsAt,
   activeImagesAt,
   avatarSourceTimeAt,
@@ -26,6 +27,7 @@ import {
   resolveSegments,
   resolveTrackOrder,
   timelineDuration,
+  timelineExtent,
   timelineToSource,
   type ARollSegment,
   type EditorTimeline,
@@ -305,6 +307,10 @@ export default function VideoEditor({
   }, [open]);
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
+  // Full laid-out length incl. overlay tails past the A-roll end: drives
+  // the clock display and cross-post format derivation (the published
+  // video is this long).
+  const extent = timelineExtent(timeline, aRollDuration);
   // Avatar source time at the playhead, mapped through the placed avatar
   // clips (null in a gap between clips, where the preview hides the avatar
   // exactly like the bake). Before the preview reports the avatar duration,
@@ -325,6 +331,9 @@ export default function VideoEditor({
   const sharedAvatarClips = resolvedAvatarClips.filter((clip) => !clip.file);
   const avatarSourceTime = avatarUrl
     ? avatarSourceTimeAt(sharedAvatarClips, timelineTime)
+    : null;
+  const activeSharedAvatarClip = avatarUrl
+    ? activeAvatarClipAt(sharedAvatarClips, timelineTime)
     : null;
   const activeAvatarFileClips = resolvedAvatarClips.filter(
     (clip) =>
@@ -654,7 +663,7 @@ export default function VideoEditor({
                 facebook={facebookConnection}
                 frameWidth={framePreset.width}
                 frameHeight={framePreset.height}
-                durationSeconds={totalDuration}
+                durationSeconds={extent}
                 onPublishFacebook={onPublishFacebook}
                 busyPlatform={publishBusyPlatform}
                 disabled={editingDisabled || publishDisabled}
@@ -924,6 +933,7 @@ export default function VideoEditor({
                             transparent={avatarTransparent}
                             time={timelineTime}
                             sourceTime={avatarSourceTime}
+                            muted={Boolean(activeSharedAvatarClip?.muted)}
                             playing={playing}
                             onAspectChange={setLocalAvatarAspect}
                             onDurationChange={setAvatarDuration}
@@ -987,7 +997,7 @@ export default function VideoEditor({
             </div>
             <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
               <span>
-                {formatClock(timelineTime)} / {formatClock(totalDuration)}
+                {formatClock(timelineTime)} / {formatClock(extent)}
                 {activeBRoll ? " · B-roll active" : ""}
               </span>
               <span>

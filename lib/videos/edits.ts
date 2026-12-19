@@ -22,6 +22,8 @@ export type ARollSegment = {
   id: string;
   startSec: number;
   endSec: number;
+  /** Silence only this segment's portion of the A-roll audio. */
+  muted?: boolean;
 };
 
 export type ARollClip = {
@@ -255,6 +257,30 @@ export function timelineDuration(timeline: EditorTimeline, sourceDuration: numbe
   let total = 0;
   for (const segment of segments) total += Math.max(0, segment.endSec - segment.startSec);
   return total;
+}
+
+/**
+ * Full laid-out timeline length: the A-roll duration extended by any
+ * overlay clip (B-roll, text, image, avatar) placed past the A-roll end.
+ * The bake already renders such tails (renderDuration includes them);
+ * the editor uses this extent for its ruler, seek range, and drag bounds
+ * so clips can be positioned beyond where the A-roll stops talking.
+ */
+export function timelineExtent(timeline: EditorTimeline, sourceDuration: number): number {
+  let extent = timelineDuration(timeline, sourceDuration);
+  for (const clip of timeline.bRoll) {
+    extent = Math.max(extent, clip.timelineStartSec + clip.durationSec);
+  }
+  for (const overlay of timeline.texts) {
+    extent = Math.max(extent, overlay.endSec);
+  }
+  for (const clip of timeline.images ?? []) {
+    extent = Math.max(extent, clip.startSec + clip.durationSec);
+  }
+  for (const clip of timeline.avatarClips ?? []) {
+    extent = Math.max(extent, clip.timelineStartSec + clip.durationSec);
+  }
+  return extent;
 }
 
 /** The single b-roll clip covering timeline time t, else null. Topmost wins. */
@@ -524,6 +550,8 @@ export function isTrimOnly(timeline: EditorTimeline): boolean {
   // stream-copy path cannot render — they must go through the bake.
   if ((timeline.images?.length ?? 0) !== 0 || timeline.avatarClips !== undefined) return false;
   const segments = timeline.aRoll.segments;
+  // A per-segment mute needs gain automation the stream-copy path lacks.
+  if (segments?.some((segment) => segment.muted)) return false;
   // Legacy shape: a single trim.
   if (!segments || segments.length === 0) return timeline.aRoll.trim !== null;
   if (segments.length !== 1) return false;
@@ -571,7 +599,12 @@ export function resolveSegments(aRoll: ARollClip, sourceDuration: number): ARoll
     const startSec = Math.min(duration, Math.max(0, segment.startSec));
     const endSec = Math.min(duration, Math.max(0, segment.endSec));
     if (endSec <= startSec) continue; // drop empty/inverted
-    clamped.push({ id: segment.id, startSec, endSec });
+    clamped.push({
+      id: segment.id,
+      startSec,
+      endSec,
+      ...(segment.muted ? { muted: true } : {}),
+    });
   }
   if (clamped.length === 0) return [{ id: "full", startSec: 0, endSec: duration }];
   return clamped;
@@ -670,8 +703,9 @@ export function splitSegmentAt(
     const localT = t - cursor;
     if (!split && localT > 0 && localT < length) {
       const cutSource = segment.startSec + localT;
-      result.push({ id: segment.id, startSec: segment.startSec, endSec: cutSource });
-      result.push({ id: newSegmentId(), startSec: cutSource, endSec: segment.endSec });
+      const muted = segment.muted ? { muted: true } : {};
+      result.push({ id: segment.id, startSec: segment.startSec, endSec: cutSource, ...muted });
+      result.push({ id: newSegmentId(), startSec: cutSource, endSec: segment.endSec, ...muted });
       split = true;
     } else {
       result.push(segment);

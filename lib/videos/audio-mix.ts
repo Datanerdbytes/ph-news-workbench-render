@@ -12,6 +12,10 @@ export type AudioMix = {
   startNarration: () => void;
   startAvatar: () => void;
   restoreOriginalAudio: () => void;
+  /** Ramp the footage gain to an absolute 0..1 (per-segment mute automation). */
+  setOriginalGain: (value: number) => void;
+  /** Ramp the avatar gain to an absolute 0..1 (per-clip avatar mute). */
+  setAvatarGain: (value: number) => void;
   stop: () => void;
 };
 
@@ -156,6 +160,22 @@ export async function createAudioMix(
         mutesOriginalAudio ? 0 : 1,
         now + 0.2,
       );
+    },
+    setOriginalGain: (value: number) => {
+      if (!originalGain) return;
+      const now = context.currentTime;
+      const target = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+      originalGain.gain.cancelScheduledValues(now);
+      originalGain.gain.setValueAtTime(originalGain.gain.value, now);
+      originalGain.gain.linearRampToValueAtTime(target, now + 0.05);
+    },
+    setAvatarGain: (value: number) => {
+      if (!avatarGain) return;
+      const now = context.currentTime;
+      const target = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+      avatarGain.gain.cancelScheduledValues(now);
+      avatarGain.gain.setValueAtTime(avatarGain.gain.value, now);
+      avatarGain.gain.linearRampToValueAtTime(target, now + 0.05);
     },
     stop: () => {
       if (narrationStarted) narrationSource?.stop();
