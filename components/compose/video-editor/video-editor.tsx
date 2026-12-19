@@ -18,9 +18,11 @@ import {
   aRollPlacement,
   activeBRollsAt,
   activeImagesAt,
+  avatarSourceTimeAt,
   bRollPlacement,
   bRollSourceTime,
   imagePlacement,
+  resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
   timelineDuration,
@@ -198,6 +200,10 @@ export default function VideoEditor({
   const [placementGesture, setPlacementGesture] = useState<string | null>(null);
   const placementGestureRef = useRef<string | null>(null);
   const [localAvatarAspect, setLocalAvatarAspect] = useState<number | null>(null);
+  // Avatar source length, reported by the preview layer's metadata. Bounds
+  // avatar-clip resolution (and the timeline's trim handles) — 0 until the
+  // preview video has loaded metadata.
+  const [avatarDuration, setAvatarDuration] = useState(0);
   const effectiveAvatarPlacement = timeline.avatarPlacement ?? avatarPlacement;
   const avatarAspect = localAvatarAspect ?? 16 / 9;
   const [aRollAspect, setARollAspect] = useState(16 / 9);
@@ -297,6 +303,24 @@ export default function VideoEditor({
   }, [open]);
 
   const totalDuration = timelineDuration(timeline, aRollDuration);
+  // Avatar source time at the playhead, mapped through the placed avatar
+  // clips (null in a gap between clips, where the preview hides the avatar
+  // exactly like the bake). Before the preview reports the avatar duration,
+  // fall back to the furthest stored clip end / the timeline length so
+  // explicit clips still resolve instead of vanishing mid-load.
+  const avatarSourceDuration =
+    avatarDuration > 0
+      ? avatarDuration
+      : timeline.avatarClips?.length
+        ? timeline.avatarClips.reduce(
+            (max, clip) => Math.max(max, clip.sourceStartSec + clip.durationSec),
+            0,
+          )
+        : totalDuration;
+  const resolvedAvatarClips = resolveAvatarClips(timeline, avatarSourceDuration);
+  const avatarSourceTime = avatarUrl
+    ? avatarSourceTimeAt(resolvedAvatarClips, timelineTime)
+    : null;
   const frameRatio = aspectPresetRatio(frame.presetId);
   const frameBox = fitFrameBox(previewArea, frameRatio);
   const framePreset = aspectPreset(frame.presetId);
@@ -868,8 +892,10 @@ export default function VideoEditor({
                           avatarUrl={avatarUrl}
                           transparent={avatarTransparent}
                           time={timelineTime}
+                          sourceTime={avatarSourceTime}
                           playing={playing}
                           onAspectChange={setLocalAvatarAspect}
+                          onDurationChange={setAvatarDuration}
                         />
                       </VideoPlacementLayer>
                     </Fragment>
@@ -897,6 +923,9 @@ export default function VideoEditor({
               <p className="text-xs text-muted-foreground">{trimLabel}</p>
               <p className="text-xs leading-5 text-muted-foreground">
                 Drag the handles on the A-roll track to trim. Select a video layer to move or resize it.
+                {avatarUrl
+                  ? " Avatar clips drag, trim, and split like B-roll — gaps hide the avatar."
+                  : ""}
               </p>
               <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-xs font-medium">
                 <span>Mute A-roll audio</span>
@@ -991,6 +1020,7 @@ export default function VideoEditor({
             disabled={editingDisabled}
             handleRef={timelineHandleRef}
             avatarUrl={avatarUrl}
+            avatarDuration={avatarSourceDuration}
           />
         </div>
       </div>

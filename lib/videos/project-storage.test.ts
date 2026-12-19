@@ -181,6 +181,32 @@ describe("serializeTimeline", () => {
     expect(parsed!.bRoll[1].muted).toBeUndefined();
   });
 
+  it("round-trips avatar clips including an explicit empty list", () => {
+    const clips = [
+      { id: "a", sourceStartSec: 10, timelineStartSec: 15, durationSec: 8 },
+      { id: "b", sourceStartSec: 0, timelineStartSec: 30, durationSec: 5 },
+    ];
+    const timeline: EditorTimeline = { ...makeTimeline(), avatarClips: clips };
+    const parsed = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(timeline),
+    });
+    expect(parsed?.avatarClips).toEqual(clips);
+
+    const emptied = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline({ ...makeTimeline(), avatarClips: [] }),
+    });
+    expect(emptied?.avatarClips).toEqual([]);
+
+    // Absent on old drafts: stays undefined (implicit full-length clip).
+    const legacy = parseTimelineSnapshot({
+      version: TIMELINE_SNAPSHOT_VERSION,
+      ...serializeTimeline(makeTimeline()),
+    });
+    expect(legacy?.avatarClips).toBeUndefined();
+  });
+
   it("serializes the empty timeline to an empty snapshot", () => {
     const snap = serializeTimeline(emptyTimeline);
     expect(snap.aRoll.trim).toBeNull();

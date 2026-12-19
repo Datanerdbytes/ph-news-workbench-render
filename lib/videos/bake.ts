@@ -34,18 +34,22 @@ import {
 } from './presets';
 import {
   aRollPlacement,
+  activeAvatarClipAt,
   activeBRollAt,
   activeBRollsAt,
   activeImagesAt,
   activeTextsAt,
+  avatarSourceTimeAt,
   bRollPlacement,
   bRollSourceTime,
   imagePlacement,
+  resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
   sourceToTimeline,
   timelineToSource,
   type ARollSegment,
+  type AvatarClip,
   type BRollClip,
   type EditorTimeline,
   type ImageClip,
@@ -484,7 +488,13 @@ export async function bakeVideoAnimation(
   const trim = timeline?.aRoll.trim ?? null;
   const hasSegments = Boolean(timeline?.aRoll.segments?.length);
   const hasTimeline = Boolean(
-    timeline && (trim || hasSegments || timeline.bRoll.length || timeline.texts.length || timeline.aRoll.width !== undefined),
+    timeline &&
+      (trim ||
+        hasSegments ||
+        timeline.bRoll.length ||
+        timeline.texts.length ||
+        timeline.aRoll.width !== undefined ||
+        timeline.avatarClips !== undefined),
   );
   if (!usable && !hasNarration && !hasAvatar && !mutesOriginalAudio && !hasTimeline && !frame) {
     throw new Error('Unknown animation preset.');
@@ -634,6 +644,25 @@ export async function bakeVideoAnimation(
     avatar && Number.isFinite(avatar.duration) && avatar.duration > 0
       ? avatar.duration
       : 0;
+  // Placed avatar clips (drag/trim/split in the editor): resolved against
+  // the avatar source so playback below can seek/pause per clip window.
+  // No stored clips = the legacy implicit full-length clip.
+  const avatarClips: AvatarClip[] = avatar
+    ? resolveAvatarClips(timeline ?? {}, avatarDuration)
+    : [];
+  // Legacy bakes (no stored clips) wait for the avatar's ended event; only
+  // explicitly placed clips may finish by timeline position, because an
+  // element paused in a trailing gap never fires ended.
+  const avatarClipsExplicit = timeline?.avatarClips !== undefined;
+  const avatarTail = avatarClips.reduce(
+    (max, clip) => Math.max(max, clip.timelineStartSec + clip.durationSec),
+    0,
+  );
+  // The avatar only starts at take-off when a clip covers timeline 0;
+  // otherwise the tick loop starts it when its first window opens.
+  const avatarActiveAtStart = Boolean(
+    avatar && activeAvatarClipAt(avatarClips, 0),
+  );
   // Canonical ordered A-roll segments: a legacy single trim resolves to one
   // segment, an untouched clip to the full source. All playback below maps
   // through these so split/reordered segments bake correctly.
@@ -657,6 +686,7 @@ export async function bakeVideoAnimation(
     audioMix.duration,
     bRollTail,
     textTail,
+    avatarTail,
   );
   if ((hasNarration || hasAvatar) && renderDuration > MAX_NARRATED_SECONDS) {
     audioMix.stop();
@@ -715,7 +745,7 @@ export async function bakeVideoAnimation(
       el.currentTime = clip.sourceStartSec;
       el.pause();
     }
-    if (avatar) avatar.currentTime = 0;
+    if (avatar) avatar.currentTime = avatarClips[0]?.sourceStartSec ?? 0;
     // Check before attaching playback handlers: the tab can already be hidden
     // when the take starts, and no visibilitychange event will fire for it.
     if (document.hidden) {
@@ -776,10 +806,18 @@ export async function bakeVideoAnimation(
       let lastAvatarProgressAt = loopStartedAt;
       let lastPlayhead = 0;
       let lastAvatarPlayhead = 0;
+      // Latest timeline time the tick loop composited; finishIfReady (also
+      // called from element ended handlers) reads it to tell whether every
+      // avatar clip window has been rendered yet.
+      let lastTimelineTime = 0;
       let videoEnded = false;
       // The avatar can finish before its listener is installed when the
       // footage's play() resolves later.
       let avatarEnded = avatar?.ended ?? false;
+      // The clip that was active when the element fired ended. That same
+      // clip stays done (its source is exhausted); only a *later* clip
+      // replaying earlier source re-arms playback.
+      let avatarEndedClipId: string | null = null;
       let raf = 0;
       let settled = false;
       function finish(error?: Error) {
@@ -821,7 +859,15 @@ export async function bakeVideoAnimation(
             : renderDuration > timelineSourceDuration
               ? aRollDone && elapsed >= renderDuration - 0.02
               : aRollDone;
-        if (timelineDone && (!avatar || avatarEnded)) finish();
+        // The avatar is done when its element ended, when it has no clips,
+        // or once the composited timeline has passed the last clip window
+        // (an element paused in a trailing gap never fires `ended`).
+        const avatarDone =
+          !avatar ||
+          avatarClips.length === 0 ||
+          avatarEnded ||
+          (avatarClipsExplicit && lastTimelineTime >= avatarTail - 0.02);
+        if (timelineDone && avatarDone) finish();
       }
       function onVisibility() {
         if (document.hidden) {
@@ -868,6 +914,22 @@ export async function bakeVideoAnimation(
               : renderDuration > timelineSourceDuration && aRollReachedEnd
                 ? Math.min(elapsed, renderDuration)
                 : playhead;
+        lastTimelineTime = timelineTime;
+        // Avatar clip window at this timeline time (null in a gap and past
+        // the last clip). Drives playback control, drawing, and the stall
+        // guard below, so a paused avatar in a gap is never a "stall".
+        const rawAvatarActiveClip = avatar
+          ? activeAvatarClipAt(avatarClips, timelineTime)
+          : null;
+        // A clip whose source already ended stays inactive until a
+        // different clip window opens (handled by the re-arm below).
+        const avatarActiveClip =
+          rawAvatarActiveClip && avatarEnded && rawAvatarActiveClip.id === avatarEndedClipId
+            ? null
+            : rawAvatarActiveClip;
+        const avatarSourceTime = avatar
+          ? avatarSourceTimeAt(avatarClips, timelineTime)
+          : null;
         // Boundary seek: during real playback, when the element's source clock
         // runs into a cut (past the current segment's end), jump it to the next
         // kept segment's source start so removed footage is never baked.
@@ -913,6 +975,36 @@ export async function bakeVideoAnimation(
             } else if (!el.paused) {
               el.pause();
               el.currentTime = clip.sourceStartSec;
+            }
+          }
+          // Avatar playback control: play/seek inside clip windows, pause
+          // (and restore the footage volume) in the gaps between them. A
+          // later window may replay earlier source, so an ended element is
+          // re-armed by the seek below.
+          if (avatar) {
+            if (avatarActiveClip && avatarSourceTime !== null) {
+              if (avatarEnded) {
+                avatarEnded = false;
+                avatarEndedClipId = null;
+              }
+              if (avatar.paused) {
+                avatar.currentTime = avatarSourceTime;
+                void avatar
+                  .play()
+                  .then(() => {
+                    playbackStartedAt ??= performance.now();
+                    audioMix.startAvatar();
+                  })
+                  .catch(() => {});
+              } else if (Math.abs(avatar.currentTime - avatarSourceTime) > 0.25) {
+                avatar.currentTime = avatarSourceTime;
+              }
+              // Idempotent while ducked; re-ducks when a window reopens
+              // after a gap restored the footage volume.
+              audioMix.startAvatar();
+            } else if (!avatar.paused) {
+              avatar.pause();
+              audioMix.restoreOriginalAudio();
             }
           }
           // Background images always sit under the A-roll.
@@ -993,7 +1085,7 @@ export async function bakeVideoAnimation(
                   drawText(ctx, overlay, box);
                 }
               }
-            } else if (avatar && !avatarEnded) {
+            } else if (avatar && avatarActiveClip && !avatarEnded) {
               drawAvatarVideo(ctx, avatar, avatarPlacement, box.w, box.h);
             }
           }
@@ -1020,12 +1112,19 @@ export async function bakeVideoAnimation(
           finish(new Error('The attached video stopped playing during the bake.'));
           return;
         }
-        if (avatar && !avatarEnded && avatarPlayhead > lastAvatarPlayhead + 0.01) {
+        if (avatar && !avatarEnded && !avatarActiveClip) {
+          // Paused in a gap (or before/after every clip): not a stall.
+          // Keep the progress clock fresh so re-entering a window that
+          // replays earlier source isn't mistaken for stopped media.
+          lastAvatarPlayhead = avatarPlayhead;
+          lastAvatarProgressAt = now;
+        } else if (avatar && !avatarEnded && avatarPlayhead > lastAvatarPlayhead + 0.01) {
           lastAvatarPlayhead = avatarPlayhead;
           lastAvatarProgressAt = now;
         } else if (
           avatar &&
           !avatarEnded &&
+          avatarActiveClip &&
           playbackStartedAt !== null &&
           now - Math.max(lastAvatarProgressAt, progressStart) > 15_000
         ) {
@@ -1057,6 +1156,8 @@ export async function bakeVideoAnimation(
       if (avatar) {
         avatar.onended = () => {
           avatarEnded = true;
+          avatarEndedClipId =
+            activeAvatarClipAt(avatarClips, lastTimelineTime)?.id ?? null;
           // Restore the footage volume when the avatar actually ends rather
           // than at a wall-clock estimate from when play() was requested.
           audioMix.restoreOriginalAudio();
@@ -1074,10 +1175,11 @@ export async function bakeVideoAnimation(
           playbackStartedAt ??= performance.now();
         }),
       ];
-      if (avatar) {
+      if (avatar && avatarActiveAtStart) {
         // Duck once the avatar reports it is playing; play() can resolve well
         // after the request, and the ramp is anchored to the AudioContext
-        // clock.
+        // clock. When no clip covers timeline 0 the tick loop starts (and
+        // ducks) the avatar when its first window opens instead.
         plays.push(
           avatar.play().then(() => {
             playbackStartedAt ??= performance.now();

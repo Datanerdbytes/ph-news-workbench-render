@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeAvatarClipAt,
   activeBRollAt,
   activeImagesAt,
+  avatarSourceTimeAt,
+  resolveAvatarClips,
+  splitAvatarClipsAt,
+  type AvatarClip,
   activeTextsAt,
   adjustFirstSegmentStart,
   adjustLastSegmentEnd,
@@ -404,5 +409,73 @@ describe("track order and image windows", () => {
     expect(activeImagesAt(images, 6).map((i) => i.id)).toEqual(["bg", "ov"]);
     expect(activeImagesAt(images, 8).map((i) => i.id)).toEqual(["bg"]);
     expect(activeImagesAt(images, 20).map((i) => i.id)).toEqual(["late"]);
+  });
+});
+
+describe("avatar clips", () => {
+  const timelineWithClips = (avatarClips?: AvatarClip[]): EditorTimeline => ({
+    ...emptyTimeline,
+    ...(avatarClips ? { avatarClips } : {}),
+  });
+
+  it("resolves the implicit full-length clip when none are stored", () => {
+    expect(resolveAvatarClips(timelineWithClips(), 30)).toEqual([
+      { id: "avatar-full", sourceStartSec: 0, timelineStartSec: 0, durationSec: 30 },
+    ]);
+    expect(resolveAvatarClips(timelineWithClips(), 0)).toEqual([]);
+  });
+
+  it("keeps explicit clips and clamps them to the source duration", () => {
+    const clips = resolveAvatarClips(
+      timelineWithClips([
+        { id: "a", sourceStartSec: 25, timelineStartSec: 15, durationSec: 20 },
+        { id: "b", sourceStartSec: -5, timelineStartSec: -2, durationSec: 10 },
+        { id: "gone", sourceStartSec: 40, timelineStartSec: 0, durationSec: 5 },
+      ]),
+      30,
+    );
+
+    expect(clips).toEqual([
+      { id: "a", sourceStartSec: 25, timelineStartSec: 15, durationSec: 5 },
+      { id: "b", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+    ]);
+  });
+
+  it("does not clamp an explicit empty list (avatar deleted)", () => {
+    expect(resolveAvatarClips(timelineWithClips([]), 30)).toEqual([]);
+  });
+
+  it("finds the active clip and its source time, with gaps returning null", () => {
+    const clips: AvatarClip[] = [
+      { id: "a", sourceStartSec: 10, timelineStartSec: 5, durationSec: 10 },
+      { id: "b", sourceStartSec: 0, timelineStartSec: 20, durationSec: 5 },
+    ];
+
+    expect(activeAvatarClipAt(clips, 4)).toBeNull();
+    expect(activeAvatarClipAt(clips, 5)?.id).toBe("a");
+    expect(activeAvatarClipAt(clips, 15)).toBeNull();
+    expect(avatarSourceTimeAt(clips, 7)).toBe(12);
+    expect(avatarSourceTimeAt(clips, 17)).toBeNull();
+    expect(avatarSourceTimeAt(clips, 22)).toBe(2);
+  });
+
+  it("splits the clip containing the playhead, leaving others untouched", () => {
+    const clips: AvatarClip[] = [
+      { id: "a", sourceStartSec: 10, timelineStartSec: 5, durationSec: 10 },
+      { id: "b", sourceStartSec: 0, timelineStartSec: 20, durationSec: 5 },
+    ];
+
+    const split = splitAvatarClipsAt(clips, 9);
+    expect(split).toHaveLength(3);
+    expect(split[0]).toEqual({ id: "a", sourceStartSec: 10, timelineStartSec: 5, durationSec: 4 });
+    expect(split[1].sourceStartSec).toBe(14);
+    expect(split[1].timelineStartSec).toBe(9);
+    expect(split[1].durationSec).toBe(6);
+    expect(split[2]).toEqual(clips[1]);
+
+    // Outside every clip (or at its edges) nothing splits.
+    expect(splitAvatarClipsAt(clips, 17)).toEqual(clips);
+    expect(splitAvatarClipsAt(clips, 5)).toEqual(clips);
+    expect(splitAvatarClipsAt([], 3)).toEqual([]);
   });
 });

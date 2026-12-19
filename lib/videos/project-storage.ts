@@ -10,6 +10,7 @@
 
 import {
   resolveTrackOrder,
+  type AvatarClip,
   type BRollClip,
   type EditorTimeline,
   type ImageClip,
@@ -49,6 +50,7 @@ export type TimelineSnapshotPayload = {
   images: ImageSnapshot[];
   trackOrder?: TimelineLayerKind[];
   avatarPlacement?: EditorTimeline["avatarPlacement"];
+  avatarClips?: AvatarClip[];
 };
 
 export type TimelineSnapshot = TimelineSnapshotPayload & {
@@ -81,6 +83,11 @@ export function serializeTimeline(timeline: EditorTimeline): TimelineSnapshotPay
       : undefined,
     texts: timeline.texts.map((overlay) => ({ ...overlay })),
     avatarPlacement: timeline.avatarPlacement,
+    // Absent (legacy drafts) stays absent; an explicit [] (all clips deleted)
+    // round-trips as [] so the avatar doesn't resurrect full-length.
+    avatarClips: timeline.avatarClips
+      ? timeline.avatarClips.map((clip) => ({ ...clip }))
+      : undefined,
   };
 }
 
@@ -95,6 +102,17 @@ function clamp01(value: unknown, fallback: number): number {
 
 function dimension(value: unknown, fallback: number): number {
   return Math.min(16, Math.max(0.05, finiteOr(value, fallback)));
+}
+
+function parseAvatarClip(raw: unknown): AvatarClip | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  return {
+    id: typeof record.id === "string" ? record.id : `restored-${Math.random().toString(36).slice(2, 8)}`,
+    sourceStartSec: Math.max(0, finiteOr(record.sourceStartSec, 0)),
+    timelineStartSec: Math.max(0, finiteOr(record.timelineStartSec, 0)),
+    durationSec: Math.max(0.1, finiteOr(record.durationSec, 1)),
+  };
 }
 
 function parseBRoll(raw: unknown): BRollClip | null {
@@ -236,5 +254,22 @@ export function parseTimelineSnapshot(snapshot: unknown): EditorTimeline | null 
     y: clamp01(avatarRaw.y, 0.63),
     width: clamp01(avatarRaw.width, 0.34),
   } : undefined;
-  return { aRoll, bRoll, texts, images, trackOrder, avatarPlacement };
+
+  // Absent on pre-avatar-clip drafts: stays undefined so the implicit
+  // full-length clip applies. A stored list (even empty) is honored as-is.
+  const avatarClips = Array.isArray(record.avatarClips)
+    ? record.avatarClips
+        .map(parseAvatarClip)
+        .filter((clip): clip is AvatarClip => clip !== null)
+    : undefined;
+
+  return {
+    aRoll,
+    bRoll,
+    texts,
+    images,
+    trackOrder,
+    avatarPlacement,
+    ...(avatarClips !== undefined ? { avatarClips } : {}),
+  };
 }

@@ -625,6 +625,60 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     expect(avatar.src).toBe("");
   });
 
+  it("draws the avatar only inside its clip windows at the source offset", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    video.duration = 4;
+    (avatar as unknown as { paused: boolean }).paused = true;
+    const bake = bakeVideoAnimation({
+      videoUrl: "blob:test",
+      attachments: [],
+      values: {},
+      aspectRatio: "16:9",
+      avatarUrl: "blob:avatar",
+      avatarPlacement: { x: 0.1, y: 0.2, width: 0.5 },
+      originalAudioVolume: 0.25,
+      timeline: {
+        aRoll: { trim: null },
+        bRoll: [],
+        texts: [],
+        avatarClips: [
+          { id: "a1", sourceStartSec: 1, timelineStartSec: 1, durationSec: 1 },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(recorders).toHaveLength(1));
+
+    // t=0.5: before the clip window — avatar neither plays nor draws.
+    video.currentTime = 0.5;
+    now = 40;
+    frames.shift()?.(40);
+    expect(drawImageCalls.some((c) => c[0] === avatar)).toBe(false);
+    expect(avatar.play).not.toHaveBeenCalled();
+    drawImageCalls.length = 0;
+
+    // t=1.5: inside the window — seeked to source 1.5 and drawn.
+    video.currentTime = 1.5;
+    avatar.currentTime = 0;
+    now = 80;
+    frames.shift()?.(80);
+    expect(avatar.currentTime).toBeCloseTo(1.5);
+    expect(avatar.play).toHaveBeenCalled();
+    expect(drawImageCalls).toContainEqual([avatar, 192, 216, 960, 540]);
+    (avatar as unknown as { paused: boolean }).paused = false;
+    drawImageCalls.length = 0;
+
+    // t=2: window ended — avatar paused and not drawn.
+    video.currentTime = 2;
+    now = 120;
+    frames.shift()?.(120);
+    expect(avatar.pause).toHaveBeenCalled();
+    expect(drawImageCalls.some((c) => c[0] === avatar)).toBe(false);
+
+    video.onended?.();
+    await expect(bake).resolves.toBeInstanceOf(Blob);
+  });
+
   it("starts the recorder before either element plays and ducks with the avatar", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);

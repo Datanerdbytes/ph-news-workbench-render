@@ -49,6 +49,7 @@ function props(overrides: Record<string, unknown> = {}) {
   return {
     aRollUrl: "blob:a-roll",
     aRollDuration: 30,
+    avatarDuration: 30,
     timeline: timelineWith(),
     onChange: vi.fn(),
     disabled: false,
@@ -356,6 +357,89 @@ describe("VideoTimeline", () => {
     expect(scroller.scrollLeft).toBeGreaterThan(0);
     expect(2000).toBeGreaterThanOrEqual(scroller.scrollLeft);
     expect(2000).toBeLessThanOrEqual(scroller.scrollLeft + 500);
+  });
+
+  it("drags an avatar clip along the timeline", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const block = screen.getByRole("button", {
+      name: /Avatar clip starting at 0\.0 seconds/,
+    });
+    fireEvent.pointerDown(block, { button: 0, pointerId: 61, clientX: 100 });
+    fireEvent.pointerMove(lane, { pointerId: 61, clientX: 600 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips).toHaveLength(1);
+    expect(next.avatarClips![0].timelineStartSec).toBeCloseTo(5, 5);
+    expect(next.avatarClips![0].sourceStartSec).toBeCloseTo(0, 5);
+    expect(next.avatarClips![0].durationSec).toBeCloseTo(10, 5);
+  });
+
+  it("trims an avatar clip end with its edge handle", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    render(<VideoTimeline {...p} />);
+    const lane = mockLaneGeometry();
+
+    const edge = screen.getByRole("slider", {
+      name: "Trim avatar clip at 0.0s end",
+    });
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 62, clientX: 1000 });
+    fireEvent.pointerMove(lane, { pointerId: 62, clientX: 2000 });
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips![0].durationSec).toBeCloseTo(20, 5);
+    expect(next.avatarClips![0].timelineStartSec).toBeCloseTo(0, 5);
+  });
+
+  it("splits the avatar clip at the playhead with the Split button", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    render(<VideoTimeline {...p} />);
+    mockLaneGeometry();
+
+    fireEvent.pointerDown(
+      screen.getByRole("slider", { name: "Timeline playhead" }),
+      { button: 0, pointerId: 63, clientX: 600 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Split at playhead" }));
+
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips).toHaveLength(2);
+    expect(next.avatarClips![0].durationSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].timelineStartSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].sourceStartSec).toBeCloseTo(6, 5);
+    expect(next.avatarClips![1].durationSec).toBeCloseTo(4, 5);
+  });
+
+  it("deletes an avatar clip with its delete button", () => {
+    const timeline = timelineWith({
+      avatarClips: [
+        { id: "a1", sourceStartSec: 0, timelineStartSec: 0, durationSec: 10 },
+        { id: "a2", sourceStartSec: 10, timelineStartSec: 15, durationSec: 5 },
+      ],
+    });
+    const p = props({ timeline, avatarUrl: "blob:avatar" });
+    render(<VideoTimeline {...p} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Delete avatar clip at 0\.0 seconds/ }),
+    );
+    const next = p.onChange.mock.calls.at(-1)![0] as EditorTimeline;
+    expect(next.avatarClips?.map((c) => c.id)).toEqual(["a2"]);
   });
 
   it("zooms the timeline in and out with buttons and slider", () => {

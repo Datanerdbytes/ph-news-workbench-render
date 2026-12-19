@@ -29,13 +29,16 @@ import {
   adjustSegmentStart,
   moveSegment,
   removeSegment,
+  resolveAvatarClips,
   resolveSegments,
   resolveTrackOrder,
   sourceToTimeline,
+  splitAvatarClipsAt,
   splitSegmentAt,
   timelineDuration,
   timelineToSource,
   type ARollSegment,
+  type AvatarClip,
   type BRollClip,
   type EditorTimeline,
   type ImageClip,
@@ -48,7 +51,8 @@ export type TrackSelection =
   | { kind: "aRoll"; which: "start" | "end" }
   | { kind: "bRoll"; id: string }
   | { kind: "image"; id: string }
-  | { kind: "text"; id: string };
+  | { kind: "text"; id: string }
+  | { kind: "avatar"; id: string };
 
 export type TimelineHandle = {
   playhead: number;
@@ -81,6 +85,12 @@ type DragState =
       kind: "image-move" | "image-start" | "image-end";
       pointerId: number;
       clip: ImageClip;
+      grabOffsetSec: number;
+    }
+  | {
+      kind: "avatar-move" | "avatar-start" | "avatar-end";
+      pointerId: number;
+      clip: AvatarClip;
       grabOffsetSec: number;
     }
   | {
@@ -136,6 +146,7 @@ export function VideoTimeline({
   handleRef,
   pixelsPerSecond: initialPixelsPerSecond = 80,
   avatarUrl,
+  avatarDuration = 0,
 }: {
   aRollUrl: string;
   aRollDuration: number;
@@ -147,6 +158,8 @@ export function VideoTimeline({
   pixelsPerSecond?: number;
   /** When present, an Avatar lane joins the reorderable overlay tracks. */
   avatarUrl?: string;
+  /** Avatar source length in seconds; bounds avatar trim handles. */
+  avatarDuration?: number;
 }) {
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -179,6 +192,20 @@ export function VideoTimeline({
   // an untouched clip to the full source. All source-time mapping below goes
   // through these so split/reordered segments play back correctly.
   const segments = resolveSegments(timeline.aRoll, aRollDuration);
+  // Avatar clips resolved against the avatar source. Before the preview
+  // reports the avatar's duration (metadata pending), fall back to the
+  // furthest stored source end — or the timeline length for the implicit
+  // full-length clip — so the lane never flashes empty mid-load.
+  const avatarSourceDuration =
+    avatarDuration > 0
+      ? avatarDuration
+      : timeline.avatarClips?.length
+        ? timeline.avatarClips.reduce(
+            (max, clip) => Math.max(max, clip.sourceStartSec + clip.durationSec),
+            0,
+          )
+        : totalDuration;
+  const avatarClips = resolveAvatarClips(timeline, avatarSourceDuration);
   // Outer bounds are no longer a separate concept: per-segment edge handles
   // trim the first segment's start / last segment's end in place.
   const segmentsRef = useRef(segments);
@@ -416,6 +443,63 @@ export function VideoTimeline({
           bRoll: timeline.bRoll.map((c) => (c.id === clip.id ? next : c)),
         },
         { kind: "bRoll", id: clip.id },
+      );
+      return;
+    }
+    if (
+      drag.kind === "avatar-move" ||
+      drag.kind === "avatar-start" ||
+      drag.kind === "avatar-end"
+    ) {
+      const clip = drag.clip;
+      let next: AvatarClip;
+      if (drag.kind === "avatar-move") {
+        const start = clamp(
+          t - drag.grabOffsetSec,
+          0,
+          Math.max(0, totalDuration - clip.durationSec),
+        );
+        next = { ...clip, timelineStartSec: start };
+      } else if (drag.kind === "avatar-start") {
+        const start = clamp(
+          t,
+          0,
+          clip.timelineStartSec + clip.durationSec - MIN_CLIP_SECONDS,
+        );
+        const delta = start - clip.timelineStartSec;
+        const sourceStartSec = clamp(
+          clip.sourceStartSec + delta,
+          0,
+          Math.max(0, avatarSourceDuration - MIN_CLIP_SECONDS),
+        );
+        next = {
+          ...clip,
+          timelineStartSec: start,
+          sourceStartSec,
+          durationSec: Math.max(
+            MIN_CLIP_SECONDS,
+            clip.durationSec - (sourceStartSec - clip.sourceStartSec),
+          ),
+        };
+      } else {
+        const end = clamp(t, clip.timelineStartSec + MIN_CLIP_SECONDS, totalDuration);
+        // The source end is the other bound: trimming right past the end of
+        // the avatar footage would run the clip dry mid-window.
+        const maxDuration = Math.max(
+          MIN_CLIP_SECONDS,
+          avatarSourceDuration - clip.sourceStartSec,
+        );
+        next = {
+          ...clip,
+          durationSec: Math.min(end - clip.timelineStartSec, maxDuration),
+        };
+      }
+      onChange(
+        {
+          ...timeline,
+          avatarClips: avatarClips.map((c) => (c.id === clip.id ? next : c)),
+        },
+        { kind: "avatar", id: clip.id },
       );
       return;
     }
@@ -664,13 +748,23 @@ export function VideoTimeline({
           size="sm"
           disabled={disabled}
           aria-label="Split at playhead"
-          title="Split the segment at the playhead"
-          onClick={() =>
+          title="Split the segment and avatar clip at the playhead"
+          onClick={() => {
+            // One cut, both tracks: the A-roll segment under the playhead
+            // splits, and so does the avatar clip covering it, leaving two
+            // independently draggable pieces. Avatar splits only materialize
+            // when the playhead actually lands inside a clip.
+            const nextAvatarClips = avatarUrl
+              ? splitAvatarClipsAt(avatarClips, time)
+              : undefined;
             onChange({
               ...timeline,
               aRoll: splitSegmentAt(timeline.aRoll, time, aRollDuration),
-            })
-          }
+              ...(nextAvatarClips && nextAvatarClips !== avatarClips
+                ? { avatarClips: nextAvatarClips }
+                : {}),
+            });
+          }}
         >
           <Scissors aria-hidden="true" />
           Split
@@ -1312,20 +1406,161 @@ export function VideoTimeline({
               })}
             </div>
 
-            {/* Avatar track (presence only; timing is fixed to the job) */}
+            {/* Avatar track: placed clips like B-roll — drag to move along
+                the timeline, edge handles trim the source, Split breaks the
+                clip at the playhead, and gaps hide the avatar. */}
             {avatarUrl ? (
               <div
                 className="relative h-9 bg-card/20"
                 style={{ order: 1 + laneIndex("avatar") }}
               >
                 {renderLaneHeader("avatar", "Avatar")}
-                <div className="absolute top-[18px] flex h-[18px] items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[9px] font-medium text-violet-950"
-                  style={{ left: 0, width: Math.max(totalDuration * pixelsPerSecond, 12) }}
-                >
-                  <span className="pointer-events-none truncate">
-                    Talking avatar
-                  </span>
-                </div>
+                {avatarClips.map((clip) => {
+                  const left = clip.timelineStartSec * pixelsPerSecond;
+                  const width = Math.max(clip.durationSec * pixelsPerSecond, 12);
+                  return (
+                    <div
+                      key={clip.id}
+                      role="button"
+                      tabIndex={disabled ? -1 : 0}
+                      aria-label={`Avatar clip starting at ${clip.timelineStartSec.toFixed(1)} seconds. Arrow keys move.`}
+                      aria-roledescription="movable avatar clip"
+                      aria-disabled={disabled}
+                      onPointerDown={(e) =>
+                        beginDrag(e, {
+                          kind: "avatar-move",
+                          pointerId: e.pointerId,
+                          clip,
+                          grabOffsetSec:
+                            timeAtClientX(e.clientX) - clip.timelineStartSec,
+                        })
+                      }
+                      onKeyDown={(e) =>
+                        nudge(e, (delta) => {
+                          const start = clamp(
+                            clip.timelineStartSec + delta,
+                            0,
+                            Math.max(0, totalDuration - clip.durationSec),
+                          );
+                          onChange(
+                            {
+                              ...timeline,
+                              avatarClips: avatarClips.map((c) =>
+                                c.id === clip.id ? { ...c, timelineStartSec: start } : c,
+                              ),
+                            },
+                            { kind: "avatar", id: clip.id },
+                          );
+                        })
+                      }
+                      className={cn(
+                        "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[9px] font-medium text-violet-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        disabled && "cursor-not-allowed opacity-50",
+                      )}
+                      style={{ left, width }}
+                    >
+                      <span className="pointer-events-none truncate">
+                        Talking avatar
+                      </span>
+                      {(["start", "end"] as const).map((edge) => (
+                        <span
+                          key={edge}
+                          role="slider"
+                          tabIndex={disabled ? -1 : 0}
+                          aria-label={`Trim avatar clip at ${clip.timelineStartSec.toFixed(1)}s ${edge}`}
+                          aria-valuemin={0}
+                          aria-valuemax={Number(avatarSourceDuration.toFixed(1))}
+                          aria-valuenow={Number(
+                            (edge === "start"
+                              ? clip.sourceStartSec
+                              : clip.sourceStartSec + clip.durationSec
+                            ).toFixed(1),
+                          )}
+                          aria-disabled={disabled}
+                          onPointerDown={(e) =>
+                            beginDrag(e, {
+                              kind: edge === "start" ? "avatar-start" : "avatar-end",
+                              pointerId: e.pointerId,
+                              clip,
+                              grabOffsetSec: 0,
+                            })
+                          }
+                          onKeyDown={(e) =>
+                            nudge(e, (delta) => {
+                              let next: AvatarClip;
+                              if (edge === "start") {
+                                const start = clamp(
+                                  clip.timelineStartSec + delta,
+                                  0,
+                                  clip.timelineStartSec + clip.durationSec - MIN_CLIP_SECONDS,
+                                );
+                                const sourceDelta = start - clip.timelineStartSec;
+                                const sourceStartSec = clamp(
+                                  clip.sourceStartSec + sourceDelta,
+                                  0,
+                                  Math.max(0, avatarSourceDuration - MIN_CLIP_SECONDS),
+                                );
+                                next = {
+                                  ...clip,
+                                  timelineStartSec: start,
+                                  sourceStartSec,
+                                  durationSec: Math.max(
+                                    MIN_CLIP_SECONDS,
+                                    clip.durationSec - (sourceStartSec - clip.sourceStartSec),
+                                  ),
+                                };
+                              } else {
+                                next = {
+                                  ...clip,
+                                  durationSec: clamp(
+                                    clip.durationSec + delta,
+                                    MIN_CLIP_SECONDS,
+                                    Math.max(
+                                      MIN_CLIP_SECONDS,
+                                      Math.min(
+                                        totalDuration - clip.timelineStartSec,
+                                        avatarSourceDuration - clip.sourceStartSec,
+                                      ),
+                                    ),
+                                  ),
+                                };
+                              }
+                              onChange(
+                                {
+                                  ...timeline,
+                                  avatarClips: avatarClips.map((c) =>
+                                    c.id === clip.id ? next : c,
+                                  ),
+                                },
+                                { kind: "avatar", id: clip.id },
+                              );
+                            })
+                          }
+                          className={cn(
+                            "absolute top-0 h-full w-2 cursor-ew-resize touch-none bg-violet-900/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            edge === "start" ? "left-0" : "right-0",
+                          )}
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        aria-label={`Delete avatar clip at ${clip.timelineStartSec.toFixed(1)} seconds`}
+                        title="Delete this avatar clip"
+                        disabled={disabled}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() =>
+                          onChange({
+                            ...timeline,
+                            avatarClips: avatarClips.filter((c) => c.id !== clip.id),
+                          })
+                        }
+                        className="absolute right-0.5 top-1/2 grid size-3.5 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-violet-950/40 text-violet-100 hover:bg-violet-950/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 aria-hidden="true" className="size-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </div>

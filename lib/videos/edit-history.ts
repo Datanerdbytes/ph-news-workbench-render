@@ -122,6 +122,23 @@ function bRollEqual(a: EditorTimeline["bRoll"], b: EditorTimeline["bRoll"]): boo
   return true;
 }
 
+/** Avatar-clip equality: same ids, order, source trims, and placements. */
+function avatarClipsEqual(
+  a: EditorTimeline["avatarClips"],
+  b: EditorTimeline["avatarClips"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id) return false;
+    if (!numbersEqual(a[i].sourceStartSec, b[i].sourceStartSec)) return false;
+    if (!numbersEqual(a[i].timelineStartSec, b[i].timelineStartSec)) return false;
+    if (!numbersEqual(a[i].durationSec, b[i].durationSec)) return false;
+  }
+  return true;
+}
+
 /** Every overlay field except the draggable x/y anchor. */
 function textsEqualExceptPosition(a: EditorTimeline["texts"], b: EditorTimeline["texts"]): boolean {
   if (a === b) return true;
@@ -163,6 +180,7 @@ export function timelinesEqual(a: EditorTimeline, b: EditorTimeline): boolean {
   if (!textsEqualExceptPosition(a.texts, b.texts)) return false;
   if (!imagesEqualExceptPlacement(a.images ?? [], b.images ?? [])) return false;
   if (!trackOrdersEqual(a, b)) return false;
+  if (!avatarClipsEqual(a.avatarClips, b.avatarClips)) return false;
   if (!avatarPlacementEqual(a.avatarPlacement, b.avatarPlacement)) return false;
   if (!placementEqual(a.aRoll, b.aRoll)) return false;
   for (let i = 0; i < a.bRoll.length; i += 1) {
@@ -195,6 +213,9 @@ export function isPositionOnlyChange(previous: EditorTimeline, next: EditorTimel
   if (!textsEqualExceptPosition(previous.texts, next.texts)) return false;
   if (!imagesEqualExceptPlacement(previous.images ?? [], next.images ?? [])) return false;
   if (!trackOrdersEqual(previous, next)) return false;
+  // Avatar-clip timing is content, not a placement gesture: it never folds
+  // into a position-only drag coalesce.
+  if (!avatarClipsEqual(previous.avatarClips, next.avatarClips)) return false;
 
   // Video drag/resize gestures use the same coalescing rule as text anchors.
   if (!avatarPlacementEqual(previous.avatarPlacement, next.avatarPlacement)) return true;
