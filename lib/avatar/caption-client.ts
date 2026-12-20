@@ -1,8 +1,11 @@
 import type { NarrationCaptionStyleId } from "@/lib/narration-captions";
 import {
   readAvatarCaptionJobResponse,
+  type AvatarCaptionOutputFormat,
   type PublicAvatarCaptionJob,
 } from "./caption-jobs";
+
+export type { AvatarCaptionOutputFormat };
 
 /**
  * Browser client for server-side avatar caption renders. The render
@@ -14,17 +17,18 @@ export async function enqueueAvatarCaptionJob(
   avatarJobId: string,
   captionStyleId: NarrationCaptionStyleId,
   captionFontScale?: number,
+  outputFormat?: AvatarCaptionOutputFormat,
 ): Promise<PublicAvatarCaptionJob> {
   const response = await fetch(
     `/api/avatar/syntheses/${encodeURIComponent(avatarJobId)}/captions`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        captionFontScale === undefined
-          ? { captionStyleId }
-          : { captionStyleId, captionFontScale },
-      ),
+      body: JSON.stringify({
+        captionStyleId,
+        ...(captionFontScale === undefined ? {} : { captionFontScale }),
+        ...(outputFormat === undefined ? {} : { outputFormat }),
+      }),
       credentials: "same-origin",
       cache: "no-store",
     },
@@ -50,9 +54,11 @@ export async function fetchAvatarCaptionJob(
 
 export async function fetchLatestAvatarCaptionJob(
   avatarJobId: string,
+  outputFormat?: AvatarCaptionOutputFormat,
 ): Promise<PublicAvatarCaptionJob | null> {
+  const query = outputFormat ? `?format=${outputFormat}` : "";
   const response = await fetch(
-    `/api/avatar/syntheses/${encodeURIComponent(avatarJobId)}/captions`,
+    `/api/avatar/syntheses/${encodeURIComponent(avatarJobId)}/captions${query}`,
     { credentials: "same-origin", cache: "no-store" },
   );
   const data = (await response.json().catch(() => null)) as {

@@ -7,10 +7,20 @@ import {
  * Server-side captioned-render jobs: an avatar caption job takes a
  * completed transparent avatar source, burns the animated subtitles in
  * on the worker (headless Chromium frame rendering + native ffmpeg
- * VP9-with-alpha encode), and stores the resulting WebM for download.
+ * encode), and stores the result for download. Two formats: WebM
+ * (compact VP9 alpha, default) and MOV (ProRes 4444 alpha, for desktop
+ * editors that ignore VP9 alpha — at ~150 Mbps it is enormous).
  * This replaces the in-browser realtime bake, which needed the tab
  * open/visible and only worked in Chromium.
  */
+
+export type AvatarCaptionOutputFormat = "webm" | "mov";
+
+export function normalizeCaptionOutputFormat(
+  value: unknown,
+): AvatarCaptionOutputFormat {
+  return value === "mov" ? "mov" : "webm";
+}
 
 export type AvatarCaptionJobStatus =
   | "queued"
@@ -32,6 +42,8 @@ export type AvatarCaptionJobRow = {
   caption_style_id: string;
   /** Subtitle-size scale chosen at enqueue; NULL on pre-scale rows reads as 1. */
   caption_font_scale: number | null;
+  /** Deliverable container; absent on pre-format rows reads as webm. */
+  output_format?: string | null;
   status: AvatarCaptionJobStatus;
   progress: number | null;
   status_message: string;
@@ -52,6 +64,8 @@ export type PublicAvatarCaptionJob = {
   captionStyleId: NarrationCaptionStyleId;
   /** Subtitle-size scale this render was (or will be) drawn at. */
   captionFontScale: number;
+  /** Container this render produces: compact WebM or ProRes MOV. */
+  outputFormat: AvatarCaptionOutputFormat;
   status: AvatarCaptionJobStatus;
   statusMessage: string;
   progress: number | null;
@@ -80,6 +94,7 @@ export function publicAvatarCaptionJob(
         ? undefined
         : Number(row.caption_font_scale),
     ),
+    outputFormat: normalizeCaptionOutputFormat(row.output_format),
     status: row.status,
     statusMessage: row.status_message,
     progress: row.progress === null ? null : Number(row.progress),

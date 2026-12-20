@@ -40,6 +40,9 @@ const MAX_CAPTION_SECONDS = 600;
 // legitimate render (the old ProRes 4444 encode blew through 2 GB on a
 // ~1-minute avatar and every job failed at staging).
 const MAX_CAPTION_OUTPUT_BYTES = 1024 * 1024 * 1024;
+/** ProRes 4444 has no bitrate control (~150 Mbps at 1080p30): a 10-minute
+ * render is ~11 GB, so the MOV cap is sized to the duration limit. */
+const MAX_CAPTION_MOV_OUTPUT_BYTES = 12 * 1024 * 1024 * 1024;
 const CANCELLED_MESSAGE = "Caption render cancelled.";
 
 class CaptionRenderError extends Error {
@@ -178,9 +181,33 @@ function startCaptionEncode(options: {
   sourcePath: string;
   outputPath: string;
   durationSeconds: number;
+  /** mov = ProRes 4444 (huge, desktop-editor alpha); webm = compact VP9 alpha. */
+  outputFormat: "webm" | "mov";
   onProgress: (ratio: number) => void;
   isCancelled: () => Promise<boolean>;
 }): CaptionEncode {
+  const isMov = options.outputFormat === "mov";
+  const videoArgs = isMov
+    ? ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]
+    : [
+        "-c:v",
+        "libvpx-vp9",
+        "-pix_fmt",
+        "yuva420p",
+        "-crf",
+        "30",
+        "-b:v",
+        "0",
+        "-deadline",
+        "good",
+        "-cpu-used",
+        "2",
+        "-row-mt",
+        "1",
+      ];
+  const audioArgs = isMov
+    ? ["-c:a", "pcm_s16le"]
+    : ["-c:a", "libopus", "-b:a", "128k"];
   const child = spawn(
     "ffmpeg",
     [
@@ -199,24 +226,8 @@ function startCaptionEncode(options: {
       "0:v:0",
       "-map",
       "1:a:0?",
-      "-c:v",
-      "libvpx-vp9",
-      "-pix_fmt",
-      "yuva420p",
-      "-crf",
-      "30",
-      "-b:v",
-      "0",
-      "-deadline",
-      "good",
-      "-cpu-used",
-      "2",
-      "-row-mt",
-      "1",
-      "-c:a",
-      "libopus",
-      "-b:a",
-      "128k",
+      ...videoArgs,
+      ...audioArgs,
       "-progress",
       "pipe:1",
       "-nostats",
@@ -527,10 +538,12 @@ export async function processAvatarCaptionJob(
       { timeout: 30_000 },
     );
 
-    const outputPath = path.join(workDir, "output.webm");
+    const outputFormat = job.output_format === "mov" ? "mov" : "webm";
+    const outputPath = path.join(workDir, `output.${outputFormat}`);
     encode = startCaptionEncode({
       sourcePath,
       outputPath,
+      outputFormat,
       durationSeconds: duration,
       onProgress: (ratio) => {
         void progress(0.7 + ratio * 0.27, "Encoding captioned video…");
@@ -590,10 +603,12 @@ export async function processAvatarCaptionJob(
       throw new CaptionRenderError("Caption encoding produced no output.", true);
     }
     const stagedOut = await stageServerFile(
-      `avatars/${job.workspace_id}/${avatar.id}/captions/${job.id}.webm`,
+      `avatars/${job.workspace_id}/${avatar.id}/captions/${job.id}.${outputFormat}`,
       outputPath,
-      "video/webm",
-      MAX_CAPTION_OUTPUT_BYTES,
+      outputFormat === "mov" ? "video/quicktime" : "video/webm",
+      outputFormat === "mov"
+        ? MAX_CAPTION_MOV_OUTPUT_BYTES
+        : MAX_CAPTION_OUTPUT_BYTES,
     );
     stagedUrl = stagedOut.url;
     completionAttempted = true;

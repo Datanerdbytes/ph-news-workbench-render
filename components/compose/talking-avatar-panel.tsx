@@ -40,7 +40,10 @@ import {
   fetchLatestAvatarCaptionJob,
   triggerAvatarCaptionDownload,
 } from "@/lib/avatar/caption-client";
-import type { PublicAvatarCaptionJob } from "@/lib/avatar/caption-jobs";
+import type {
+  AvatarCaptionOutputFormat,
+  PublicAvatarCaptionJob,
+} from "@/lib/avatar/caption-jobs";
 import { downloadVideoFile } from "@/lib/videos/download";
 import {
   normalizeCaptionFontScale,
@@ -158,8 +161,16 @@ export function TalkingAvatarPanel({
   const [captionLocalError, setCaptionLocalError] = useState<string | null>(
     null,
   );
+  // Deliverable container: compact VP9 WebM by default; ProRes MOV for
+  // desktop editors that ignore VP9 alpha (at ~150 Mbps, very large).
+  const [captionFormat, setCaptionFormat] =
+    useState<AvatarCaptionOutputFormat>("webm");
   const captionForCurrentJob =
-    jobId && captionJob?.avatarJobId === jobId ? captionJob : null;
+    jobId &&
+    captionJob?.avatarJobId === jobId &&
+    (captionJob.outputFormat ?? "webm") === captionFormat
+      ? captionJob
+      : null;
   const captionedActive = Boolean(
     captionForCurrentJob?.status === "queued" ||
       captionForCurrentJob?.status === "running",
@@ -214,7 +225,7 @@ export function TalkingAvatarPanel({
     if (!jobId || !transparentPreview || job?.status !== "completed") return;
     let cancelled = false;
     const sequence = ++captionedSequence.current;
-    void fetchLatestAvatarCaptionJob(jobId)
+    void fetchLatestAvatarCaptionJob(jobId, captionFormat)
       .then((latest) => {
         if (
           cancelled ||
@@ -230,7 +241,7 @@ export function TalkingAvatarPanel({
       cancelled = true;
       captionedSequence.current += 1;
     };
-  }, [jobId, transparentPreview, job?.status]);
+  }, [jobId, transparentPreview, job?.status, captionFormat]);
 
   // Poll while a server render is queued/running; on completion, trigger
   // the download the user asked for (and only then — never auto-download
@@ -337,6 +348,7 @@ export function TalkingAvatarPanel({
         job.id,
         captionStyleId ?? "bounce",
         captionFontScale,
+        captionFormat,
       );
       if (!isCurrent()) return;
       pendingCaptionDownloadRef.current = enqueued.id;
@@ -716,6 +728,30 @@ export function TalkingAvatarPanel({
             {canDownloadCaptioned || captionedActive ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Captioned download format"
+                    className="flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+                  >
+                    {(
+                      [
+                        ["webm", "WebM"],
+                        ["mov", "MOV ProRes"],
+                      ] as const
+                    ).map(([format, label]) => (
+                      <Button
+                        key={format}
+                        type="button"
+                        size="sm"
+                        variant={captionFormat === format ? "secondary" : "ghost"}
+                        aria-pressed={captionFormat === format}
+                        disabled={disabled || busy || downloading || captionedActive}
+                        onClick={() => setCaptionFormat(format)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
@@ -733,7 +769,7 @@ export function TalkingAvatarPanel({
                     )}
                     {captionedActive
                       ? `Rendering avatar with subtitles… ${Math.round((captionedProgress ?? 0) * 100)}%`
-                      : "Download avatar with subtitles (.webm)"}
+                      : `Download avatar with subtitles (.${captionFormat})`}
                   </Button>
                   {captionedActive ? (
                     <Button
@@ -753,10 +789,9 @@ export function TalkingAvatarPanel({
                   id="avatar-captioned-download-help"
                   className="text-xs leading-5 text-muted-foreground"
                 >
-                  Rendered on the server with the animated subtitles burned
-                  in and alpha preserved, as a compact VP9 WebM. Progress
-                  updates here while this page stays open; a finished
-                  render stays available to download.
+                  {captionFormat === "mov"
+                    ? "Rendered on the server with subtitles burned in and alpha preserved, as ProRes 4444 MOV for desktop editors that ignore WebM alpha (e.g. CapCut desktop, DaVinci). Large: about 1 GB per minute at 1080p. Progress updates here while this page stays open; a finished render stays available to download."
+                    : "Rendered on the server with the animated subtitles burned in and alpha preserved, as a compact VP9 WebM. Progress updates here while this page stays open; a finished render stays available to download."}
                 </p>
               </>
             ) : null}

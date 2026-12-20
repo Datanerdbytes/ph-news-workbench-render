@@ -5,6 +5,7 @@ import {
   enqueueAvatarCaptionJob,
   getLatestAvatarCaptionJob,
 } from "@/lib/avatar/caption-queue";
+import { normalizeCaptionOutputFormat } from "@/lib/avatar/caption-jobs";
 import { publicAvatarCaptionJob } from "@/lib/avatar/caption-jobs";
 import { getAvatarJob } from "@/lib/avatar/queue";
 import { requireWorkspace, unauthorized } from "@/lib/session";
@@ -34,7 +35,10 @@ export async function GET(request: Request, context: Context) {
   const access = await requireWorkspace(request);
   if (!access) return unauthorized();
   const { id } = await context.params;
-  const job = await getLatestAvatarCaptionJob(id, access.workspace.id);
+  const formatParam = new URL(request.url).searchParams.get("format");
+  const outputFormat =
+    formatParam === null ? undefined : normalizeCaptionOutputFormat(formatParam);
+  const job = await getLatestAvatarCaptionJob(id, access.workspace.id, outputFormat);
   return NextResponse.json(
     { job: job ? publicAvatarCaptionJob(job) : null },
     { headers: { "Cache-Control": "no-store" } },
@@ -61,6 +65,19 @@ export async function POST(request: Request, context: Context) {
       400,
       "invalid_caption_style",
       "Choose a supported subtitle animation.",
+      correlationId,
+    );
+  }
+  const formatValue = payload.outputFormat;
+  if (
+    formatValue !== undefined &&
+    formatValue !== "webm" &&
+    formatValue !== "mov"
+  ) {
+    return failure(
+      400,
+      "invalid_caption_format",
+      "Choose WebM or MOV for the captioned download.",
       correlationId,
     );
   }
@@ -102,6 +119,7 @@ export async function POST(request: Request, context: Context) {
       avatarJobId: id,
       captionStyleId: styleValue as NarrationCaptionStyleId,
       captionFontScale: normalizeCaptionFontScale(scaleValue),
+      outputFormat: normalizeCaptionOutputFormat(formatValue),
     });
     return NextResponse.json(publicAvatarCaptionJob(job), {
       status: 202,

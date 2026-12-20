@@ -124,6 +124,7 @@ describe("POST /api/avatar/syntheses/[id]/captions", () => {
       avatarJobId: "avatar-1",
       captionStyleId: "wave",
       captionFontScale: 1,
+      outputFormat: "webm",
     });
   });
 
@@ -135,6 +136,18 @@ describe("POST /api/avatar/syntheses/[id]/captions", () => {
     expect(enqueueMock).toHaveBeenCalledWith(
       expect.objectContaining({ captionFontScale: 1.5 }),
     );
+  });
+
+  it("passes the requested MOV format through and rejects unknown formats", async () => {
+    const res = await post({ captionStyleId: "bounce", outputFormat: "mov" });
+    expect(res.status).toBe(202);
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ outputFormat: "mov" }),
+    );
+
+    const bad = await post({ captionStyleId: "bounce", outputFormat: "avi" });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).code).toBe("invalid_caption_format");
   });
 
   it("rejects a non-numeric caption font scale", async () => {

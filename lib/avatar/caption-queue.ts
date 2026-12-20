@@ -6,8 +6,10 @@ import {
 } from "@/lib/narration-captions";
 import {
   ACTIVE_CAPTION_STATUSES,
+  normalizeCaptionOutputFormat,
   type AvatarCaptionJobRow,
   type AvatarCaptionJobStatus,
+  type AvatarCaptionOutputFormat,
 } from "./caption-jobs";
 
 const MAX_ATTEMPTS = 3;
@@ -39,18 +41,22 @@ type EnqueueInput = {
   captionStyleId: NarrationCaptionStyleId;
   /** Subtitle-size scale; defaults/clamps via normalizeCaptionFontScale. */
   captionFontScale?: number;
+  /** Deliverable container; defaults to compact WebM. */
+  outputFormat?: AvatarCaptionOutputFormat;
 };
 
 async function selectExistingCaptionJob(
   avatarJobId: string,
   captionStyleId: string,
   captionFontScale: number,
+  outputFormat: AvatarCaptionOutputFormat,
 ): Promise<AvatarCaptionJobRow | null> {
   const rows = (await sql`
     SELECT * FROM avatar_caption_jobs
     WHERE avatar_job_id = ${avatarJobId}
       AND caption_style_id = ${captionStyleId}
       AND COALESCE(caption_font_scale, 1) = ${captionFontScale}
+      AND COALESCE(output_format, 'webm') = ${outputFormat}
       AND status IN ('queued', 'running', 'completed')
     ORDER BY created_at DESC
     LIMIT 1`) as unknown as AvatarCaptionJobRow[];
@@ -67,10 +73,12 @@ export async function enqueueAvatarCaptionJob(
   input: EnqueueInput,
 ): Promise<AvatarCaptionJobRow> {
   const captionFontScale = normalizeCaptionFontScale(input.captionFontScale);
+  const outputFormat = normalizeCaptionOutputFormat(input.outputFormat);
   const existing = await selectExistingCaptionJob(
     input.avatarJobId,
     input.captionStyleId,
     captionFontScale,
+    outputFormat,
   );
   if (existing) return existing;
 
@@ -92,9 +100,9 @@ export async function enqueueAvatarCaptionJob(
   try {
     const rows = (await sql`
       INSERT INTO avatar_caption_jobs
-        (id, workspace_id, user_id, avatar_job_id, caption_style_id, caption_font_scale)
+        (id, workspace_id, user_id, avatar_job_id, caption_style_id, caption_font_scale, output_format)
       VALUES
-        (${id}, ${input.workspaceId}, ${input.userId}, ${input.avatarJobId}, ${input.captionStyleId}, ${captionFontScale})
+        (${id}, ${input.workspaceId}, ${input.userId}, ${input.avatarJobId}, ${input.captionStyleId}, ${captionFontScale}, ${outputFormat})
       RETURNING *`) as unknown as AvatarCaptionJobRow[];
     if (rows[0]) return rows[0];
   } catch (error) {
@@ -110,6 +118,7 @@ export async function enqueueAvatarCaptionJob(
     input.avatarJobId,
     input.captionStyleId,
     captionFontScale,
+    outputFormat,
   );
   if (raced) return raced;
   throw new AvatarCaptionQueueError(
@@ -132,8 +141,16 @@ export async function getAvatarCaptionJob(
 export async function getLatestAvatarCaptionJob(
   avatarJobId: string,
   workspaceId: string,
+  outputFormat?: AvatarCaptionOutputFormat,
 ): Promise<AvatarCaptionJobRow | null> {
-  const rows = (await sql`
+  const rows = (outputFormat
+    ? await sql`
+    SELECT * FROM avatar_caption_jobs
+    WHERE avatar_job_id = ${avatarJobId} AND workspace_id = ${workspaceId}
+      AND COALESCE(output_format, 'webm') = ${outputFormat}
+    ORDER BY created_at DESC
+    LIMIT 1`
+    : await sql`
     SELECT * FROM avatar_caption_jobs
     WHERE avatar_job_id = ${avatarJobId} AND workspace_id = ${workspaceId}
     ORDER BY created_at DESC

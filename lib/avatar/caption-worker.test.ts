@@ -276,6 +276,21 @@ describe("processAvatarCaptionJob", () => {
     expect(browserClose).toHaveBeenCalled();
   });
 
+  it("encodes ProRes MOV when the job's output format is mov", async () => {
+    await processAvatarCaptionJob(captionRow({ output_format: "mov" }));
+
+    const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg")!;
+    expect(ffmpegChild.args.join(" ")).toContain("prores_ks");
+    expect(ffmpegChild.args.join(" ")).toContain("yuva444p10le");
+    expect(stageServerFileMock).toHaveBeenCalledWith(
+      "avatars/ws-1/avatar-1/captions/cap-1.mov",
+      expect.stringContaining("output.mov"),
+      "video/quicktime",
+      expect.any(Number),
+    );
+    expect(failMock).not.toHaveBeenCalled();
+  });
+
   it("passes the job's caption font scale to the frame renderer", async () => {
     await processAvatarCaptionJob(captionRow({ caption_font_scale: 1.5 }));
     const arg = (fakePage.evaluate.mock.calls[0] as unknown[])[1] as {
