@@ -95,6 +95,12 @@ class FakeChild extends EventEmitter {
         );
         this.emit("close", 0);
       });
+    } else if (cmd === "ffmpeg" && args.includes("s16le")) {
+      // Audio-decode spawn for subtitle alignment: emit a short tone then close.
+      queueMicrotask(() => {
+        this.stdout.write(Buffer.alloc(8000 * 2));
+        this.emit("close", 0);
+      });
     } else if (cmd === "ffmpeg") {
       this.stdin.on("finish", () => {
         const out = args[args.length - 1];
@@ -254,7 +260,7 @@ describe("processAvatarCaptionJob", () => {
     );
     // 2s at 30fps = 60 frames in 4 batches of 15
     expect(fakePage.evaluate).toHaveBeenCalledTimes(4);
-    const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg")!;
+    const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg" && c.args.includes("image2pipe"))!;
     expect(ffmpegChild.stdinBytes).toBe(60 * "png-bytes".length);
     expect(ffmpegChild.args.join(" ")).toContain("libvpx-vp9");
     expect(ffmpegChild.args.join(" ")).not.toContain("prores_ks");
@@ -279,7 +285,7 @@ describe("processAvatarCaptionJob", () => {
   it("encodes ProRes MOV when the job's output format is mov", async () => {
     await processAvatarCaptionJob(captionRow({ output_format: "mov" }));
 
-    const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg")!;
+    const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg" && c.args.includes("image2pipe"))!;
     expect(ffmpegChild.args.join(" ")).toContain("prores_ks");
     expect(ffmpegChild.args.join(" ")).toContain("yuva444p10le");
     expect(stageServerFileMock).toHaveBeenCalledWith(

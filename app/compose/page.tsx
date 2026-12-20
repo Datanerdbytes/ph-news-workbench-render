@@ -141,7 +141,14 @@ import {
 import { MAX_BROWSER_AUDIO_STRIP_BYTES } from '@/lib/reels/limits';
 import { isTrimOnly, timelineDuration, type EditorTimeline } from '@/lib/videos/edits';
 import VideoEditor from '@/components/compose/video-editor/video-editor';
-import { flattenTransparentAvatar } from '@/lib/videos/avatar-video';
+import {
+  fetchValidatedAvatarBlob,
+  flattenTransparentAvatar,
+} from '@/lib/videos/avatar-video';
+import {
+  alignWordBoundariesToSilences,
+  detectSilences,
+} from '@/lib/avatar/caption-alignment';
 import { bakeAndFinalizeNarratedSlideshow } from '@/lib/videos/slideshow';
 import { downloadVideoFile } from '@/lib/videos/download';
 import { DEFAULT_SLIDESHOW_PRESET_ID } from '@/lib/videos/slideshow-presets';
@@ -630,14 +637,55 @@ function ComposeWorkspace() {
         }
         if (cancelled) return;
         let boundaries: TtsWordBoundary[] | undefined;
+        let referenceAudio: Blob | null = null;
         if (response.headers.get('Content-Type')?.includes('multipart/form-data')) {
           const formData = await response.formData();
+          const audioPart = formData.get('audio');
+          if (audioPart instanceof Blob) referenceAudio = audioPart;
           const metadata = formData.get('metadata');
           if (typeof metadata === 'string') {
             let parsed: { wordBoundaries?: unknown };
             try { parsed = JSON.parse(metadata) as { wordBoundaries?: unknown }; }
             catch { clearIfCurrent(); return; }
             boundaries = normalizeTtsWordBoundaries(parsed.wordBoundaries);
+          }
+        }
+        // The provider's take runs ~2% faster than this reference TTS
+        // (plus a small intro offset), so raw timings drift seconds out
+        // of sync by the end. Warp them onto the avatar audio clock via
+        // matched pause landmarks; fall back to raw timings on failure.
+        if (!cancelled && boundaries?.length && referenceAudio) {
+          try {
+            const audioCtx = new AudioContext();
+            try {
+              const synthBuffer = await audioCtx.decodeAudioData(
+                await referenceAudio.arrayBuffer(),
+              );
+              const synthSilences = detectSilences(
+                synthBuffer.getChannelData(0),
+                synthBuffer.sampleRate,
+              );
+              const avatarBlob = await fetchValidatedAvatarBlob(
+                avatarMediaUrl(jobId),
+              );
+              const avatarBuffer = await audioCtx.decodeAudioData(
+                await avatarBlob.arrayBuffer(),
+              );
+              boundaries = alignWordBoundariesToSilences(
+                boundaries,
+                synthSilences,
+                detectSilences(
+                  avatarBuffer.getChannelData(0),
+                  avatarBuffer.sampleRate,
+                ),
+                synthBuffer.duration,
+                avatarBuffer.duration,
+              );
+            } finally {
+              await audioCtx.close().catch(() => {});
+            }
+          } catch {
+            // Keep the raw reference timings.
           }
         }
         if (!cancelled && avatarJobRef.current?.id === jobId) {
