@@ -137,8 +137,22 @@ type DragState =
 
 const MIN_CLIP_SECONDS = 0.1;
 
-/** Lane height in px (the h-9 lanes below); lane-reorder drag math divides by this. */
-const LANE_HEIGHT_PX = 36;
+/** Default lane height in px; the toolbar slider grows lanes up to MAX. */
+const DEFAULT_LANE_HEIGHT_PX = 36;
+const MIN_LANE_HEIGHT_PX = 36;
+const MAX_LANE_HEIGHT_PX = 96;
+const LANE_HEIGHT_STEP_PX = 12;
+const LANE_HEIGHT_STORAGE_KEY = "ph-news-timeline-lane-height";
+
+function snapLaneHeight(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_LANE_HEIGHT_PX;
+  const snapped =
+    Math.round((value - MIN_LANE_HEIGHT_PX) / LANE_HEIGHT_STEP_PX) *
+      LANE_HEIGHT_STEP_PX +
+    MIN_LANE_HEIGHT_PX;
+  return Math.min(MAX_LANE_HEIGHT_PX, Math.max(MIN_LANE_HEIGHT_PX, snapped));
+}
+
 const MIN_PIXELS_PER_SECOND = 4;
 const MAX_PIXELS_PER_SECOND = 320;
 const ZOOM_STEP = 1.25;
@@ -205,6 +219,19 @@ export function VideoTimeline({
   const [hoverLane, setHoverLane] = useState<SplitLane | null>(null);
   // Segment id order previewed during a segment body drag-reorder.
   const [segmentDragOrder, setSegmentDragOrder] = useState<string[] | null>(null);
+  // Track lane height (toolbar slider, persisted): taller lanes are far
+  // easier to grab and trim precisely.
+  const [laneHeightPx, setLaneHeightPx] = useState<number>(() => {
+    try {
+      const stored = window.localStorage.getItem(LANE_HEIGHT_STORAGE_KEY);
+      return stored === null
+        ? DEFAULT_LANE_HEIGHT_PX
+        : snapLaneHeight(Number(stored));
+    } catch {
+      return DEFAULT_LANE_HEIGHT_PX;
+    }
+  });
+  const clipHeightPx = Math.max(12, laneHeightPx - 18);
   const [pixelsPerSecond, setPixelsPerSecond] = useState(() =>
     clamp(
       initialPixelsPerSecond,
@@ -221,6 +248,13 @@ export function VideoTimeline({
       ),
     );
   }, [initialPixelsPerSecond]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LANE_HEIGHT_STORAGE_KEY, String(laneHeightPx));
+    } catch {
+      // Storage unavailable (private mode/quota): height just won't persist.
+    }
+  }, [laneHeightPx]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -618,7 +652,7 @@ export function VideoTimeline({
     }
     if (drag.kind === "lane-reorder") {
       const target = clamp(
-        drag.startIndex + Math.round((event.clientY - drag.startY) / LANE_HEIGHT_PX),
+        drag.startIndex + Math.round((event.clientY - drag.startY) / laneHeightPx),
         0,
         displayLanes.length - 1,
       );
@@ -1018,6 +1052,21 @@ export function VideoTimeline({
           {timeLabel(time)} / {timeLabel(extent)}
         </span>
         <div className="ml-auto flex items-center gap-1.5">
+          <span className="text-[10px] font-medium text-muted-foreground">Tracks</span>
+          <input
+            type="range"
+            min={MIN_LANE_HEIGHT_PX}
+            max={MAX_LANE_HEIGHT_PX}
+            step={LANE_HEIGHT_STEP_PX}
+            value={laneHeightPx}
+            disabled={disabled}
+            aria-label="Track height"
+            title="Track height"
+            className="h-1.5 w-16 accent-primary"
+            onChange={(event) =>
+              setLaneHeightPx(snapLaneHeight(Number(event.target.value)))
+            }
+          />
           <Button
             type="button"
             variant="outline"
@@ -1142,8 +1191,8 @@ export function VideoTimeline({
                 segment's edges drag its own source bounds. */}
             <div
               data-lane="aRoll"
-              className="relative h-9 border-b border-border/60 bg-card/40"
-              style={{ order: 0 }}
+              className="relative border-b border-border/60 bg-card/40"
+              style={{ order: 0, height: laneHeightPx }}
             >
               <span className="pointer-events-none absolute left-1 top-1 z-10 text-[9px] font-medium text-muted-foreground">
                 A-roll
@@ -1185,7 +1234,7 @@ export function VideoTimeline({
                       });
                     }}
                     className="absolute top-[18px] z-10 flex h-[18px] cursor-move touch-none items-center gap-0.5 rounded bg-primary/40 px-0.5"
-                    style={{ left, width }}
+                    style={{ left, width, top: 18, height: clipHeightPx }}
                   >
                     {(["start", "end"] as const).map((edge) => (
                       <span
@@ -1356,10 +1405,10 @@ export function VideoTimeline({
             <div
               data-lane="broll"
               className={cn(
-                "relative h-9 border-b border-border/60 bg-card/20",
+                "relative border-b border-border/60 bg-card/20",
                 hoverLane === "broll" && "bg-primary/10 ring-2 ring-inset ring-primary/60",
               )}
-              style={{ order: 1 + laneIndex("broll") }}
+              style={{ order: 1 + laneIndex("broll"), height: laneHeightPx }}
             >
               {renderLaneHeader("broll", "B-roll")}
               {timeline.bRoll.map((clip) => {
@@ -1400,7 +1449,7 @@ export function VideoTimeline({
                       "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-emerald-500/70 px-3 text-[9px] font-medium text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
-                    style={{ left, width }}
+                    style={{ left, width, top: 18, height: clipHeightPx }}
                   >
                     <span className="pointer-events-none truncate">{clip.file.name}</span>
                     <button
@@ -1512,8 +1561,8 @@ export function VideoTimeline({
             {/* Text track */}
             <div
               data-lane="text"
-              className="relative h-9 border-b border-border/60 bg-card/20"
-              style={{ order: 1 + laneIndex("text") }}
+              className="relative border-b border-border/60 bg-card/20"
+              style={{ order: 1 + laneIndex("text"), height: laneHeightPx }}
             >
               {renderLaneHeader("text", "Text")}
               {timeline.texts.map((overlay) => {
@@ -1560,7 +1609,7 @@ export function VideoTimeline({
                       "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-amber-400/80 px-3 text-[9px] font-medium text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
-                    style={{ left, width }}
+                    style={{ left, width, top: 18, height: clipHeightPx }}
                   >
                     <span className="pointer-events-none truncate">
                       {overlay.text || "Text"}
@@ -1629,8 +1678,8 @@ export function VideoTimeline({
             {/* Images track */}
             <div
               data-lane="image"
-              className="relative h-9 border-b border-border/60 bg-card/20"
-              style={{ order: 1 + laneIndex("image") }}
+              className="relative border-b border-border/60 bg-card/20"
+              style={{ order: 1 + laneIndex("image"), height: laneHeightPx }}
             >
               {renderLaneHeader("image", "Images")}
               {(timeline.images ?? []).map((clip) => {
@@ -1670,7 +1719,7 @@ export function VideoTimeline({
                       "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-sky-400/80 px-3 text-[9px] font-medium text-sky-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       disabled && "cursor-not-allowed opacity-50",
                     )}
-                    style={{ left, width }}
+                    style={{ left, width, top: 18, height: clipHeightPx }}
                   >
                     <span className="pointer-events-none truncate">
                       {clip.file.name}
@@ -1752,10 +1801,10 @@ export function VideoTimeline({
               <div
                 data-lane="avatar"
                 className={cn(
-                  "relative h-9 bg-card/20",
+                  "relative bg-card/20",
                   hoverLane === "avatar" && "bg-primary/10 ring-2 ring-inset ring-primary/60",
                 )}
-                style={{ order: 1 + laneIndex("avatar") }}
+                style={{ order: 1 + laneIndex("avatar"), height: laneHeightPx }}
               >
                 {renderLaneHeader("avatar", "Avatar")}
                 {avatarClips.map((clip) => {
@@ -1796,7 +1845,7 @@ export function VideoTimeline({
                         "absolute top-[18px] flex h-[18px] cursor-move touch-none select-none items-center overflow-hidden rounded bg-violet-400/70 px-3 text-[9px] font-medium text-violet-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         disabled && "cursor-not-allowed opacity-50",
                       )}
-                      style={{ left, width }}
+                      style={{ left, width, top: 18, height: clipHeightPx }}
                     >
                       <span className="pointer-events-none truncate">
                         Talking avatar

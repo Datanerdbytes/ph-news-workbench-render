@@ -229,6 +229,12 @@ export type BakeVideoOptions = {
   onProgress?: (fraction: number) => void;
   /** Longest output side; defaults to 1920. */
   maxSide?: number;
+  /**
+   * MediaRecorder video bitrate, bits/sec; defaults to 8 Mbps (publish
+   * quality). Download/export callers pass a lower rate so a one-minute
+   * file stays a reasonable size (~8 Mbps is ~60 MB/min before audio).
+   */
+  videoBitrate?: number;
   aspectRatio?: 'source' | '16:9';
   /**
    * Explicit output frame (Phase 3): preset dimensions + fit. When present it
@@ -773,7 +779,8 @@ export async function bakeVideoAnimation(
   try {
     const recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: 8_000_000,
+      videoBitsPerSecond: options.videoBitrate ?? 8_000_000,
+      audioBitsPerSecond: 128_000,
     });
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (event) => {
@@ -1062,8 +1069,14 @@ export async function bakeVideoAnimation(
             if (isActive) {
               const sourceTime = bRollSourceTime(clip, timelineTime);
               if (el.paused) {
-                el.currentTime = sourceTime;
-                void el.play().catch(() => {});
+                // Seek first, play once settled: re-seeking every frame
+                // while play() is pending makes each play() abort, leaving
+                // re-entered windows (split pieces) paused and silent.
+                if (Math.abs(el.currentTime - sourceTime) > 0.25) {
+                  el.currentTime = sourceTime;
+                } else {
+                  void el.play().catch(() => {});
+                }
               } else if (Math.abs(el.currentTime - sourceTime) > 0.25) {
                 // Drift correction against the wall/timeline clock.
                 el.currentTime = sourceTime;
@@ -1084,14 +1097,20 @@ export async function bakeVideoAnimation(
                 avatarEndedClipId = null;
               }
               if (avatar.paused) {
-                avatar.currentTime = avatarSourceTime;
-                void avatar
-                  .play()
-                  .then(() => {
-                    playbackStartedAt ??= performance.now();
-                    audioMix.startAvatar();
-                  })
-                  .catch(() => {});
+                // Same seek-then-play settling as B-roll above: seeking
+                // on every frame while play() is pending aborts each
+                // play() and the window stays silent.
+                if (Math.abs(avatar.currentTime - avatarSourceTime) > 0.25) {
+                  avatar.currentTime = avatarSourceTime;
+                } else {
+                  void avatar
+                    .play()
+                    .then(() => {
+                      playbackStartedAt ??= performance.now();
+                      audioMix.startAvatar();
+                    })
+                    .catch(() => {});
+                }
               } else if (Math.abs(avatar.currentTime - avatarSourceTime) > 0.25) {
                 avatar.currentTime = avatarSourceTime;
               }
@@ -1113,8 +1132,11 @@ export async function bakeVideoAnimation(
               const sourceTime =
                 clip.sourceStartSec + (timelineTime - clip.timelineStartSec);
               if (el.paused) {
-                el.currentTime = sourceTime;
-                void el.play().catch(() => {});
+                if (Math.abs(el.currentTime - sourceTime) > 0.25) {
+                  el.currentTime = sourceTime;
+                } else {
+                  void el.play().catch(() => {});
+                }
               } else if (Math.abs(el.currentTime - sourceTime) > 0.25) {
                 el.currentTime = sourceTime;
               }

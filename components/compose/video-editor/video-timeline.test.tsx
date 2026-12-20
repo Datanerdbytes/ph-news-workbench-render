@@ -684,6 +684,21 @@ describe("VideoTimeline", () => {
     expect(next.aRoll.segments![1].muted).toBeUndefined();
   });
 
+  it("grows track lanes with the track-height slider", () => {
+    const p = props();
+    const { container } = render(<VideoTimeline {...p} />);
+    const lane = container.querySelector<HTMLElement>('[data-lane="broll"]');
+    expect(lane?.style.height).toBe("36px");
+
+    fireEvent.change(screen.getByRole("slider", { name: "Track height" }), {
+      target: { value: "72" },
+    });
+    expect(lane?.style.height).toBe("72px");
+    expect(window.localStorage.getItem("ph-news-timeline-lane-height")).toBe("72");
+    // Don't leak the persisted height into later tests in this file.
+    window.localStorage.removeItem("ph-news-timeline-lane-height");
+  });
+
   it("zooms the timeline in and out with buttons and slider", () => {
     const p = props(); // 30s at 100px/s
     render(<VideoTimeline {...p} />);

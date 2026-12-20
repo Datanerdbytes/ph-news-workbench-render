@@ -657,12 +657,16 @@ describe("bakeVideoAnimation playback lifecycle", () => {
     expect(avatar.play).not.toHaveBeenCalled();
     drawImageCalls.length = 0;
 
-    // t=1.5: inside the window — seeked to source 1.5 and drawn.
+    // t=1.5: inside the window — first frame seeks to source 1.5 (play is
+    // deferred until the seek settles, not fired into it), next frame plays.
     video.currentTime = 1.5;
     avatar.currentTime = 0;
     now = 80;
     frames.shift()?.(80);
     expect(avatar.currentTime).toBeCloseTo(1.5);
+    expect(avatar.play).not.toHaveBeenCalled();
+    now = 120;
+    frames.shift()?.(120);
     expect(avatar.play).toHaveBeenCalled();
     expect(drawImageCalls).toContainEqual([avatar, 192, 216, 960, 540]);
     (avatar as unknown as { paused: boolean }).paused = false;
@@ -670,8 +674,8 @@ describe("bakeVideoAnimation playback lifecycle", () => {
 
     // t=2: window ended — avatar paused and not drawn.
     video.currentTime = 2;
-    now = 120;
-    frames.shift()?.(120);
+    now = 160;
+    frames.shift()?.(160);
     expect(avatar.pause).toHaveBeenCalled();
     expect(drawImageCalls.some((c) => c[0] === avatar)).toBe(false);
 
@@ -1639,19 +1643,23 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
     drawImageCalls.length = 0;
 
-    // t=1.5: inside the window — seeked to source 0.75, playing, drawn.
+    // t=1.5: inside the window — first frame seeks to source 0.75, the
+    // next frame plays once settled; drawn either way.
     aRoll.currentTime = 1.5;
     now = 80;
     frames.shift()?.(80);
     expect(pieceEl.currentTime).toBeCloseTo(0.75);
+    expect(pieceEl.play).not.toHaveBeenCalled();
+    now = 120;
+    frames.shift()?.(120);
     expect(pieceEl.play).toHaveBeenCalled();
     expect(drawImageCalls).toContainEqual([pieceEl, 0, 0, 1920, 1080]);
     drawImageCalls.length = 0;
 
     // t=2: window ended — paused and not drawn.
     aRoll.currentTime = 2;
-    now = 120;
-    frames.shift()?.(120);
+    now = 160;
+    frames.shift()?.(160);
     expect(pieceEl.pause).toHaveBeenCalled();
     expect(drawImageCalls.some((c) => c[0] === pieceEl)).toBe(false);
 
@@ -1757,11 +1765,14 @@ describe("bakeVideoAnimation multi-source timeline", () => {
     frames.shift()?.(40);
     expect(drawImageCalls.at(-1)?.[0]).toBe(aRoll);
 
-    // t=1.5 → inside b-roll window: b-roll drawn, b-roll playing.
+    // t=1.5 → inside b-roll window: first frame seeks, next plays.
     aRoll.currentTime = 1.5;
     now = 1_600;
     frames.shift()?.(1_600);
     expect(drawImageCalls.at(-1)?.[0]).toBe(bEl);
+    expect(bEl.play).not.toHaveBeenCalled();
+    now = 1_700;
+    frames.shift()?.(1_700);
     expect(bEl.play).toHaveBeenCalled();
 
     // t=3 → past the b-roll window: back to A-roll; b-roll paused + rewound.

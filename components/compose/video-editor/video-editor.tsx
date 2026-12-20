@@ -445,8 +445,10 @@ export default function VideoEditor({
   }, [open]);
 
   // Sync every active B-roll <video> to its own clip's source time and mirror
-  // play/pause with the timeline's A-roll element.
+  // play/pause with the timeline's A-roll element. Inactive clips pause too
+  // — otherwise a split piece keeps playing its audio past its window.
   useEffect(() => {
+    const activeIds = new Set(activeBRolls.map((clip) => clip.id));
     for (const clip of activeBRolls) {
       const video = bRollVideosRef.current.get(clip.id);
       if (!video) continue;
@@ -460,11 +462,15 @@ export default function VideoEditor({
         video.pause();
       }
     }
+    for (const [id, video] of bRollVideosRef.current) {
+      if (!activeIds.has(id) && !video.paused) video.pause();
+    }
   }, [activeBRolls, timelineTime, playing]);
 
   // Sync file-backed avatar clips to their own source times, mirroring
-  // the B-roll sync above.
+  // the B-roll sync above (including pausing inactive clips).
   useEffect(() => {
+    const activeIds = new Set(activeAvatarFileClips.map((clip) => clip.id));
     for (const clip of activeAvatarFileClips) {
       const video = avatarFileVideosRef.current.get(clip.id);
       if (!video) continue;
@@ -477,6 +483,9 @@ export default function VideoEditor({
       } else if (!video.paused) {
         video.pause();
       }
+    }
+    for (const [id, video] of avatarFileVideosRef.current) {
+      if (!activeIds.has(id) && !video.paused) video.pause();
     }
   }, [activeAvatarFileClips, timelineTime, playing]);
 
