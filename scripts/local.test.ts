@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildLocalEnv,
+  findUntrackedWorkers,
   isPidAlive,
+  parseProcessTable,
+  parseWorkerProcesses,
   pidFilePath,
   readPidFile,
   serviceDefinitions,
@@ -86,6 +89,39 @@ describe("serviceDefinitions", () => {
     expect(web.args.join(" ")).toContain("3100");
     const avatar = services.find((s) => s.name === "avatar")!;
     expect(avatar.args.join(" ")).toContain("avatar-worker.ts");
+    // Workers run under the restart-on-code-change wrapper.
+    expect(avatar.args[0]).toContain("worker-supervise.mjs");
+    const download = services.find((s) => s.name === "download")!;
+    expect(download.args[0]).toContain("worker-supervise.mjs");
+    expect(download.args.join(" ")).toContain("download-worker.ts");
+  });
+
+  it("detects untracked worker processes from ps output", () => {
+    const psOutput = [
+      "  100     1 node /repo/avatar-worker.ts",
+      "  300     1 node /repo/download-worker.ts",
+      "  400     1 /usr/bin/python3 -m yt_dlp",
+      "  500     1 node /repo/scripts/worker-supervise.mjs -- tsx /repo/avatar-worker.ts",
+      "  501   500 node /repo/node_modules/.bin/tsx /repo/avatar-worker.ts",
+      "  502   501 node --import tsx /repo/avatar-worker.ts",
+    ].join("\n");
+    const processes = parseWorkerProcesses(psOutput);
+    expect(processes.map((p) => [p.pid, p.kind])).toEqual([
+      [100, "avatar"],
+      [300, "download"],
+      [500, "avatar"],
+      [501, "avatar"],
+      [502, "avatar"],
+    ]);
+    // Tracked supervisor 500 owns descendants 501 and 502 (tsx shim chain);
+    // the two launchd-style workers (ppid 1) are untracked.
+    const parentByPid = new Map(
+      parseProcessTable(psOutput).map((row) => [row.pid, row.ppid]),
+    );
+    expect(findUntrackedWorkers(processes, [500], parentByPid).map((p: { pid: number }) => p.pid)).toEqual([
+      100, 300,
+    ]);
+    expect(findUntrackedWorkers(processes, [100, 300, 500], parentByPid)).toEqual([]);
   });
 });
 

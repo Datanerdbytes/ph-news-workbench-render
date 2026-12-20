@@ -6,7 +6,14 @@
 //   node scripts/local.mjs worker:download  download worker (foreground)
 //   node scripts/local.mjs start            all three, detached, pidfiles + logs
 //   node scripts/local.mjs stop             stop the pidfile services
-//   node scripts/local.mjs status           pidfiles + web HTTP probe
+//   node scripts/local.mjs status           pidfiles + web HTTP probe + untracked-worker warning
+//
+// Workers exit 75 when their source files change under them and are
+// restarted in place (worker-supervise wrapper here; launchd KeepAlive
+// for the plist services), so a long-lived worker can never silently
+// keep serving stale code after a deploy. Running BOTH this supervisor
+// and the launchd workers at once still works (shared queues) but is
+// redundant — `status` warns about the untracked duplicates.
 //
 // Local mode forces the local storage driver (STORAGE_DRIVER=local) and a
 // localhost auth surface; DATABASE_URL comes from .env.local / the shell env
@@ -119,6 +126,13 @@ export function serviceDefinitions(rootDir, env, port = 3100) {
     ? [`--env-file=${path.join(rootDir, ".env.local")}`]
     : [];
   const workerEnv = { ...env, NODE_OPTIONS: `--import ${preload}` };
+  // Workers exit 75 when their source changes under them (code-freshness);
+  // the supervise wrapper restarts them on current code in place.
+  const supervisePath = path.join(rootDir, "scripts/worker-supervise.mjs");
+  const supervised = (command, args) => ({
+    command: process.execPath,
+    args: [supervisePath, "--", command, ...args],
+  });
   return [
     {
       name: "web",
@@ -142,16 +156,17 @@ export function serviceDefinitions(rootDir, env, port = 3100) {
     {
       name: "avatar",
       marker: "avatar-worker.ts",
-      command: path.join(rootDir, "node_modules/.bin/tsx"),
-      args: [...envFileArg, "avatar-worker.ts"],
+      ...supervised(path.join(rootDir, "node_modules/.bin/tsx"), [
+        ...envFileArg,
+        "avatar-worker.ts",
+      ]),
       cwd: rootDir,
       env: workerEnv,
     },
     {
       name: "download",
       marker: "download-worker.ts",
-      command: process.execPath,
-      args: [...envFileArg, "download-worker.ts"],
+      ...supervised(process.execPath, [...envFileArg, "download-worker.ts"]),
       cwd: rootDir,
       env: workerEnv,
     },
@@ -221,6 +236,57 @@ export function pidMatchesMarker(pid, marker) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Parse `ps -axo pid=,ppid=,command=` output into worker processes. Other
+ * supervisors (launchd agents) can run the same worker entries against
+ * the same queues; those are "untracked" here and at best duplicate work,
+ * at worst run stale code until their freshness check restarts them.
+ */
+export function parseProcessTable(output) {
+  const rows = [];
+  for (const line of String(output).split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+    if (!match) continue;
+    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] });
+  }
+  return rows;
+}
+
+export function parseWorkerProcesses(output) {
+  const processes = [];
+  for (const row of parseProcessTable(output)) {
+    const kind = row.command.includes("avatar-worker.ts")
+      ? "avatar"
+      : row.command.includes("download-worker.ts")
+        ? "download"
+        : null;
+    if (!kind) continue;
+    processes.push({ ...row, kind });
+  }
+  return processes;
+}
+
+/**
+ * Worker processes not owned by this supervisor: pid not tracked, and no
+ * ancestor (via parentByPid, when given) is tracked either — supervised
+ * workers run as grandchildren (wrapper → tsx shim → node loader), so a
+ * one-level parent check would false-flag our own children.
+ */
+export function findUntrackedWorkers(processes, trackedPids, parentByPid) {
+  const tracked = new Set(trackedPids);
+  const isOwned = (pid, ppid) => {
+    if (tracked.has(pid) || tracked.has(ppid)) return true;
+    if (!parentByPid) return false;
+    let cursor = ppid;
+    for (let depth = 0; depth < 8 && cursor > 1; depth += 1) {
+      if (tracked.has(cursor)) return true;
+      cursor = parentByPid.get(cursor) ?? 0;
+    }
+    return false;
+  };
+  return processes.filter((p) => !isOwned(p.pid, p.ppid));
 }
 
 export async function stopService(rootDir, name, marker) {
@@ -350,6 +416,32 @@ async function main() {
       console.log(
         `[${definition.name}] ${alive ? `running (pid ${pid})` : pid ? "stale pidfile" : "not running"}`,
       );
+    }
+    try {
+      const psOutput = execFileSync("ps", ["-axo", "pid=,ppid=,command="], {
+        encoding: "utf8",
+      });
+      const trackedPids = definitions
+        .map((definition) => readPidFile(rootDir, definition.name))
+        .filter((pid) => pid !== null);
+      const parentByPid = new Map(
+        parseProcessTable(psOutput).map((row) => [row.pid, row.ppid]),
+      );
+      const foreign = findUntrackedWorkers(
+        parseWorkerProcesses(psOutput),
+        trackedPids,
+        parentByPid,
+      );
+      if (foreign.length > 0) {
+        console.log(
+          `[workers] WARNING: ${foreign.length} untracked worker process(es) (${foreign
+            .map((w) => `${w.kind} pid ${w.pid}`)
+            .join(", ")}) share the same queues. They restart on code changes, ` +
+            `but prefer running only one supervisor (this one or launchd), not both.`,
+        );
+      }
+    } catch {
+      // ps unavailable: status without the duplicate check.
     }
     try {
       const response = await fetch(`http://localhost:${port}/login`, {

@@ -15,6 +15,11 @@ import {
   listLocalStagedFiles,
   stageLocalPath,
 } from "./lib/storage.ts";
+import {
+  CODE_CHANGE_EXIT_CODE,
+  collectWatchedSourceFiles,
+  findFilesChangedSince,
+} from "./lib/workers/code-freshness.ts";
 
 // Local companion to the hosted app: claims queued download_jobs rows from the
 // shared database, runs yt-dlp on this machine, and uploads the finished file
@@ -1176,6 +1181,13 @@ export async function requeueWorkerDatabase(database: WorkerDatabase): Promise<v
 }
 
 async function main() {
+  // Restart (via supervisor/launchd) when source code changes under this
+  // long-lived process — see lib/workers/code-freshness.ts.
+  const processStartedAt = Date.now();
+  const watchedFiles = await collectWatchedSourceFiles(
+    path.dirname(fileURLToPath(import.meta.url))
+  );
+  let codeChanged = false;
   if (workerDatabaseUrls().length === 0) {
     fail("DATABASE_URL is required. Run with: node --env-file=.env.local download-worker.ts");
   }
@@ -1244,6 +1256,18 @@ async function main() {
   // Docker stack therefore cannot postpone polling the other queue.
   await Promise.all(databases.map(async (database) => {
     while (!shuttingDown) {
+      const changed = await findFilesChangedSince(watchedFiles, processStartedAt);
+      if (changed.length > 0) {
+        if (!codeChanged) {
+          codeChanged = true;
+          logLine(
+            "info",
+            `Source code changed since startup (${changed.map((f) => path.relative(path.dirname(fileURLToPath(import.meta.url)), f)).join(", ")}); restarting worker…`
+          );
+        }
+        shuttingDown = true;
+        break;
+      }
       if (!ytdlpReady) {
         await bootstrapYtdlp();
         ytdlpReady = await canRunYtdlp();
@@ -1269,6 +1293,15 @@ async function main() {
       });
     }
   }));
+
+  if (codeChanged) {
+    // Hand active downloads back to the queue, then exit 75 so the
+    // supervisor (launchd KeepAlive / worker-supervise) restarts us on
+    // current code instead of the stale copy loaded at startup.
+    releaseSleepGuard();
+    await Promise.all(databases.map(requeueWorkerDatabase));
+    process.exitCode = CODE_CHANGE_EXIT_CODE;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
