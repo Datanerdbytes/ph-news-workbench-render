@@ -7,7 +7,7 @@ import {
  * Server-side captioned-render jobs: an avatar caption job takes a
  * completed transparent avatar source, burns the animated subtitles in
  * on the worker (headless Chromium frame rendering + native ffmpeg
- * ProRes 4444 encode), and stores the resulting MOV for download.
+ * VP9-with-alpha encode), and stores the resulting WebM for download.
  * This replaces the in-browser realtime bake, which needed the tab
  * open/visible and only worked in Chromium.
  */

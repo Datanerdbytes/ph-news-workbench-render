@@ -75,7 +75,7 @@ type TalkingAvatarPanelProps = {
   onRemove: () => void;
   captionStyleId?: NarrationCaptionStyleId;
   /**
-   * Subtitle-size scale for the server-side captioned MOV, matching the
+   * Subtitle-size scale for the server-side captioned WebM, matching the
    * preview slider. Omitted renders at the 100% default.
    */
   captionFontScale?: number;
@@ -209,7 +209,7 @@ export function TalkingAvatarPanel({
   }, [jobId]);
 
   // Load any existing server render for this job (e.g. started from
-  // another browser) so a finished MOV is immediately downloadable.
+  // another browser) so a finished render is immediately downloadable.
   useEffect(() => {
     if (!jobId || !transparentPreview || job?.status !== "completed") return;
     let cancelled = false;
@@ -330,7 +330,7 @@ export function TalkingAvatarPanel({
     setCaptionLocalError(null);
     try {
       // The worker fetches word timings itself, renders frames in
-      // headless Chromium, and encodes ProRes 4444 MOV with native
+      // headless Chromium, and encodes VP9 WebM with alpha using native
       // ffmpeg — the tab only polls status (see effect above), which
       // triggers the download when the render completes.
       const enqueued = await enqueueAvatarCaptionJob(
@@ -709,9 +709,8 @@ export function TalkingAvatarPanel({
             {transparentPreview ? (
               <p className="text-xs leading-5 text-muted-foreground">
                 WebM keeps the transparent background. Some players and editors
-                (including DaVinci Resolve) show its alpha channel as black;
-                use the ProRes download below for those, or an alpha-aware
-                editor for this WebM.
+                (including older DaVinci Resolve versions) show its alpha
+                channel as black — check your editor supports VP9 alpha.
               </p>
             ) : null}
             {canDownloadCaptioned || captionedActive ? (
@@ -734,7 +733,7 @@ export function TalkingAvatarPanel({
                     )}
                     {captionedActive
                       ? `Rendering avatar with subtitles… ${Math.round((captionedProgress ?? 0) * 100)}%`
-                      : "Download avatar with subtitles (.mov)"}
+                      : "Download avatar with subtitles (.webm)"}
                   </Button>
                   {captionedActive ? (
                     <Button
@@ -755,10 +754,9 @@ export function TalkingAvatarPanel({
                   className="text-xs leading-5 text-muted-foreground"
                 >
                   Rendered on the server with the animated subtitles burned
-                  in and alpha preserved, as a ProRes 4444 MOV for editors
-                  such as DaVinci Resolve or Premiere. Progress updates here
-                  while this page stays open; a finished render stays
-                  available to download.
+                  in and alpha preserved, as a compact VP9 WebM. Progress
+                  updates here while this page stays open; a finished
+                  render stays available to download.
                 </p>
               </>
             ) : null}
@@ -777,7 +775,7 @@ export function TalkingAvatarPanel({
                 This avatar&apos;s voice has no word timing, so animated
                 subtitles can&apos;t be burned in. Pick a voice with word
                 timing (like Ava or Christopher) above and regenerate — the
-                captioned ProRes download will appear here.
+                captioned WebM download will appear here.
               </p>
             ) : null}
           </div>

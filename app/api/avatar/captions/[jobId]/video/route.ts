@@ -37,10 +37,15 @@ export async function GET(request: Request, context: Context) {
         { status: 413, headers: { "Cache-Control": "private, no-store" } },
       );
     }
+    // Renders before the VP9 switch are ProRes .mov; serve either by the
+    // stored blob's extension (staged keys append a random suffix after
+    // the extension, so match ".mov"/".webm" anywhere in the final segment).
+    const finalSegment = job.blob_url.split(/[?#]/)[0].split("/").pop() ?? "";
+    const isMov = /\.mov($|[-.])/i.test(finalSegment);
     const headers = new Headers({
-      "Content-Type": "video/quicktime",
+      "Content-Type": isMov ? "video/quicktime" : "video/webm",
       "Content-Disposition":
-        `attachment; filename="avatar-${job.avatar_job_id}-subtitles.mov"`,
+        `attachment; filename="avatar-${job.avatar_job_id}-subtitles.${isMov ? "mov" : "webm"}"`,
       // Completed renders are immutable at this job-scoped URL; cache
       // hard so repeat downloads/seeks don't re-read Blob egress.
       "Cache-Control": "private, max-age=31536000, immutable",

@@ -203,9 +203,9 @@ beforeEach(() => {
     return { workDir: dir, path: file, size: 104 };
   });
   stageServerFileMock.mockResolvedValue({
-    url: "https://store.test/caption.mov",
-    pathname: "caption.mov",
-    contentType: "video/quicktime",
+    url: "https://store.test/caption.webm",
+    pathname: "caption.webm",
+    contentType: "video/webm",
   });
   deleteStagedBlobsMock.mockResolvedValue(undefined);
 
@@ -242,7 +242,7 @@ afterEach(() => {
 });
 
 describe("processAvatarCaptionJob", () => {
-  it("renders frames, encodes ProRes MOV, stages and completes it", async () => {
+  it("renders frames, encodes VP9 WebM, stages and completes it", async () => {
     await processAvatarCaptionJob(captionRow());
 
     expect(synthesizeMock).toHaveBeenCalledWith(
@@ -256,17 +256,18 @@ describe("processAvatarCaptionJob", () => {
     expect(fakePage.evaluate).toHaveBeenCalledTimes(4);
     const ffmpegChild = fakeChildren.find((c) => c.cmd === "ffmpeg")!;
     expect(ffmpegChild.stdinBytes).toBe(60 * "png-bytes".length);
-    expect(ffmpegChild.args.join(" ")).toContain("prores_ks");
+    expect(ffmpegChild.args.join(" ")).toContain("libvpx-vp9");
+    expect(ffmpegChild.args.join(" ")).not.toContain("prores_ks");
     expect(stageServerFileMock).toHaveBeenCalledWith(
-      "avatars/ws-1/avatar-1/captions/cap-1.mov",
-      expect.stringContaining("output.mov"),
-      "video/quicktime",
+      "avatars/ws-1/avatar-1/captions/cap-1.webm",
+      expect.stringContaining("output.webm"),
+      "video/webm",
       expect.any(Number),
     );
     expect(completeMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: "cap-1" }),
       expect.objectContaining({
-        blobUrl: "https://store.test/caption.mov",
+        blobUrl: "https://store.test/caption.webm",
         fileSize: 123,
         durationSeconds: 2,
       }),

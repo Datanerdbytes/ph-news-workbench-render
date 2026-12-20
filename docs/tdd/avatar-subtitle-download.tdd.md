@@ -229,3 +229,18 @@ server-side for re-download.
 - **Raw WebM in DaVinci:** the raw source download remains VP9 WebM,
   which DaVinci renders black (alpha sidecar ignored) — the panel text
   now says so explicitly and points editors to the ProRes download.
+
+## Revision 2026-12-20: ProRes MOV → VP9 WebM (size failure)
+
+Production logs showed every captioned render failing at staging with
+"The staged upload has an invalid file size": `prores_ks` profile 4 has
+no effective bitrate control (measured locally: `-b:v 12M` produced a
+byte-identical file), so 1080p30 runs ~150 Mbps — a ~1-minute avatar
+exceeds the 2 GB staging cap (~1.1 GB/min) and the job dies after
+rendering. The deliverable is now VP9 WebM with alpha (`libvpx-vp9`,
+CRF 30, Opus audio; verified `alpha_mode=1` and ~1.4 MB for a 3 s 720p
+synthetic clip vs 52 MB for the same clip in ProRes). Tradeoff: older
+DaVinci Resolve ignores VP9 alpha (the original reason for choosing
+ProRes) — the panel copy now says so. Legacy completed MOV jobs remain
+downloadable: the video route derives content type/extension from the
+stored blob URL.

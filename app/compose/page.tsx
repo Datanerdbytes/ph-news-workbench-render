@@ -1895,6 +1895,12 @@ function ComposeWorkspace() {
               attachments: animations,
               values: animValues,
               frame: videoFrame,
+              // Same timeline as publishing (splits/moves/mutes/B-roll), so
+              // the downloaded overlay matches the edited preview — this
+              // path previously dropped every timeline edit. Downloads
+              // also record at a lower bitrate to keep the file usable.
+              timeline: hasEdits ? timeline : undefined,
+              videoBitrate: 2_500_000,
               avatarUrl: avatarMediaUrl(avatarJob.id),
               avatarPlacement,
               captionCues: previewSubtitles ? captionCues : undefined,
@@ -1976,6 +1982,9 @@ function ComposeWorkspace() {
         values: animValues,
         frame: videoFrame,
         timeline: hasEdits ? timeline : undefined,
+        // Export downloads are size-sensitive: ~19 MB/min at 2.5 Mbps
+        // instead of ~60 MB/min at the publish-quality 8 Mbps.
+        videoBitrate: 2_500_000,
         avatarUrl: avatarReady && avatarJob?.videoUrl ? avatarMediaUrl(avatarJob.id) : undefined,
         avatarPlacement,
         captionCues: previewSubtitles ? captionCues : undefined,

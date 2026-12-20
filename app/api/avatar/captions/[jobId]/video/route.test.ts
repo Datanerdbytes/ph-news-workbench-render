@@ -35,7 +35,7 @@ function captionRow(overrides: Record<string, unknown> = {}) {
     status: "completed",
     progress: 1,
     status_message: "Captioned video is ready.",
-    blob_url: "https://store.test/caption.mov",
+    blob_url: "https://store.test/caption.webm",
     file_size: 9,
     duration_seconds: 8,
     error: null,
@@ -60,7 +60,7 @@ beforeEach(() => {
   requireWorkspaceMock.mockResolvedValue(access);
   getCaptionMock.mockResolvedValue(captionRow());
   openBlobMock.mockResolvedValue(
-    new Response("mov-bytes", {
+    new Response("webm-bytes", {
       status: 200,
       headers: { "content-length": "9" },
     }),
@@ -68,19 +68,31 @@ beforeEach(() => {
 });
 
 describe("GET /api/avatar/captions/[jobId]/video", () => {
-  it("streams the finished MOV as an attachment", async () => {
+  it("streams the finished WebM as an attachment", async () => {
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("video/webm");
+    expect(res.headers.get("content-disposition")).toContain(
+      'attachment; filename="avatar-avatar-1-subtitles.webm"',
+    );
+    expect(res.headers.get("content-length")).toBe("9");
+    expect(res.headers.get("cache-control")).toBe(
+      "private, max-age=31536000, immutable",
+    );
+    expect(await res.text()).toBe("webm-bytes");
+    expect(openBlobMock).toHaveBeenCalledWith("https://store.test/caption.webm");
+  });
+
+  it("still serves legacy ProRes MOV renders as QuickTime", async () => {
+    getCaptionMock.mockResolvedValue(
+      captionRow({ blob_url: "https://store.test/caption.mov" }),
+    );
     const res = await get();
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("video/quicktime");
     expect(res.headers.get("content-disposition")).toContain(
       'attachment; filename="avatar-avatar-1-subtitles.mov"',
     );
-    expect(res.headers.get("content-length")).toBe("9");
-    expect(res.headers.get("cache-control")).toBe(
-      "private, max-age=31536000, immutable",
-    );
-    expect(await res.text()).toBe("mov-bytes");
-    expect(openBlobMock).toHaveBeenCalledWith("https://store.test/caption.mov");
   });
 
   it("404s while the render is still running", async () => {

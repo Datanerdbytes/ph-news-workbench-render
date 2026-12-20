@@ -36,7 +36,10 @@ const FPS = 30;
 const FRAME_BATCH = 15;
 const HEARTBEAT_MS = 30_000;
 const MAX_CAPTION_SECONDS = 600;
-const MAX_CAPTION_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024;
+// VP9 output is bounded by CRF, so this is a sanity ceiling far above any
+// legitimate render (the old ProRes 4444 encode blew through 2 GB on a
+// ~1-minute avatar and every job failed at staging).
+const MAX_CAPTION_OUTPUT_BYTES = 1024 * 1024 * 1024;
 const CANCELLED_MESSAGE = "Caption render cancelled.";
 
 class CaptionRenderError extends Error {
@@ -158,7 +161,11 @@ async function renderFrameBatch(
   return pngBase64.map((b64) => Buffer.from(b64, "base64"));
 }
 
-// --- Native ffmpeg encode (PNG pipe → ProRes 4444 MOV) ----------------------
+// --- Native ffmpeg encode (PNG pipe → VP9 WebM with alpha) -----------------
+// ProRes 4444 was the original deliverable, but prores_ks has no effective
+// bitrate control: 1080p30 runs ~150 Mbps regardless, so a one-minute
+// avatar produced >2 GB and failed staging outright. VP9 at CRF 30 keeps
+// the alpha channel (alpha_mode=1) at a small fraction of the size.
 
 type CaptionEncode = {
   writePng: (png: Buffer) => Promise<void>;
@@ -193,13 +200,23 @@ function startCaptionEncode(options: {
       "-map",
       "1:a:0?",
       "-c:v",
-      "prores_ks",
-      "-profile:v",
-      "4",
+      "libvpx-vp9",
       "-pix_fmt",
-      "yuva444p10le",
+      "yuva420p",
+      "-crf",
+      "30",
+      "-b:v",
+      "0",
+      "-deadline",
+      "good",
+      "-cpu-used",
+      "2",
+      "-row-mt",
+      "1",
       "-c:a",
-      "pcm_s16le",
+      "libopus",
+      "-b:a",
+      "128k",
       "-progress",
       "pipe:1",
       "-nostats",
@@ -510,13 +527,13 @@ export async function processAvatarCaptionJob(
       { timeout: 30_000 },
     );
 
-    const outputPath = path.join(workDir, "output.mov");
+    const outputPath = path.join(workDir, "output.webm");
     encode = startCaptionEncode({
       sourcePath,
       outputPath,
       durationSeconds: duration,
       onProgress: (ratio) => {
-        void progress(0.7 + ratio * 0.27, "Encoding ProRes video…");
+        void progress(0.7 + ratio * 0.27, "Encoding captioned video…");
       },
       isCancelled: async () => {
         const row = await getAvatarCaptionJob(job.id, job.workspace_id).catch(() => null);
@@ -573,9 +590,9 @@ export async function processAvatarCaptionJob(
       throw new CaptionRenderError("Caption encoding produced no output.", true);
     }
     const stagedOut = await stageServerFile(
-      `avatars/${job.workspace_id}/${avatar.id}/captions/${job.id}.mov`,
+      `avatars/${job.workspace_id}/${avatar.id}/captions/${job.id}.webm`,
       outputPath,
-      "video/quicktime",
+      "video/webm",
       MAX_CAPTION_OUTPUT_BYTES,
     );
     stagedUrl = stagedOut.url;

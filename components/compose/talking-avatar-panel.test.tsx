@@ -457,7 +457,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() =>
@@ -486,7 +486,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() =>
@@ -511,7 +511,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() =>
@@ -535,7 +535,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     expect(triggerCaptionMock).toHaveBeenCalledWith(
@@ -555,7 +555,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     expect(
@@ -573,7 +573,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() =>
@@ -585,7 +585,7 @@ describe("TalkingAvatarPanel", () => {
     expect(
       (
         screen.getByRole("button", {
-          name: "Download avatar with subtitles (.mov)",
+          name: "Download avatar with subtitles (.webm)",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
@@ -607,7 +607,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() =>
@@ -629,7 +629,7 @@ describe("TalkingAvatarPanel", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     fireEvent.click(
@@ -638,7 +638,7 @@ describe("TalkingAvatarPanel", () => {
     expect(cancelCaptionMock).toHaveBeenCalledWith("cap-1");
     expect(
       await screen.findByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     ).toBeTruthy();
     expect(triggerCaptionMock).not.toHaveBeenCalled();
@@ -648,7 +648,7 @@ describe("TalkingAvatarPanel", () => {
     enqueueCaptionMock.mockImplementation(() => new Promise(() => {}));
     render(<TalkingAvatarPanel {...props({ job: alphaJob })} />);
     const button = screen.getByRole("button", {
-      name: "Download avatar with subtitles (.mov)",
+      name: "Download avatar with subtitles (.webm)",
     });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -668,7 +668,7 @@ describe("TalkingAvatarPanel", () => {
     );
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() => expect(enqueueCaptionMock).toHaveBeenCalledTimes(1));
@@ -685,7 +685,7 @@ describe("TalkingAvatarPanel", () => {
     expect(
       (
         screen.getByRole("button", {
-          name: "Download avatar with subtitles (.mov)",
+          name: "Download avatar with subtitles (.webm)",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
@@ -704,7 +704,7 @@ describe("TalkingAvatarPanel", () => {
     );
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     );
     await waitFor(() => expect(enqueueCaptionMock).toHaveBeenCalledTimes(1));
@@ -720,7 +720,7 @@ describe("TalkingAvatarPanel", () => {
     render(<TalkingAvatarPanel {...props({ job: readyJob })} />);
     expect(
       screen.queryByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     ).toBeNull();
   });
@@ -746,7 +746,7 @@ describe("TalkingAvatarPanel", () => {
     );
     expect(
       screen.getByRole("button", {
-        name: "Download avatar with subtitles (.mov)",
+        name: "Download avatar with subtitles (.webm)",
       }),
     ).toBeTruthy();
   });
