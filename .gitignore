@@ -45,6 +45,11 @@ next-env.d.ts
 # local storage driver data (STORAGE_DRIVER=local)
 storage-data/
 
+# local agent/tool artifacts (plans, UI previews, Orca session prep)
+.claude/plans/
+.claude/previews/
+.orca-preparing/
+
 # playwright (regression suite)
 /test-results
 /playwright-report
